@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Demo parser test (module A)</title>
+<style>
+  body { margin: 0; background: #1b1b1b; color: #d8ded3; font: 12px Tahoma, Verdana, sans-serif; }
+  #bar { padding: 6px 8px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: #4c5844; }
+  #out { white-space: pre; font: 12px Consolas, monospace; padding: 8px; }
+  progress { width: 240px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <label>Demo <select id="demo"></select></label>
+  <button id="go">Parse in worker</button>
+  <span id="status">listing demos...</span>
+  <progress id="prog" max="1" value="0"></progress>
+</div>
+<div id="out"></div>
+<script type="module" src="./demo.ts"></script>
+</body>
+</html>

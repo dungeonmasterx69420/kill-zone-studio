@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Kill-Zone Demo Studio UI test (game not found)</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <!-- The real app as it starts on a PC where the game folder was not found: /api/config answers
+         gameFound: false and every game file answers 404 (?old=1: the config has no gameFound field,
+         as from an older server, so the game-file probe decides). Nothing is saved (PUT /api/config
+         is refused here) and the kill-zone routes answer empty lists, so the page never reaches the
+         network. Open with ?mute=1.
+         Expected: the Settings dialog opens first with the "not found" line; Cancel shows Open Demo. -->
+    <script type="module">
+      const real = window.fetch.bind(window);
+      const old = new URLSearchParams(location.search).get('old') === '1';
+      window.__calls = [];
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const path = url.replace(/^https?:\/\/[^/]+/, '');
+        const method = (init && init.method) || (typeof input === 'object' && 'method' in input ? input.method : 'GET');
+        window.__calls.push(`${method} ${path}`);
+        const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+        if (path.startsWith('/api/file?')) return json(404, { error: 'not found' });
+        if (path.includes('/api/kz/')) return json(200, []);
+        if (path.startsWith('/api/config') && method !== 'GET') return json(400, { error: 'Test page: settings are not saved.' });
+        if (path.startsWith('/api/config')) {
+          const cfg = await (await real(input, init)).json();
+          if (old) delete cfg.gameFound; else cfg.gameFound = false;
+          return json(200, cfg);
+        }
+        return real(input, init);
+      };
+      await import('/src/main.ts');
+    </script>
+  </body>
+</html>

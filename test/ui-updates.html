@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Kill-Zone Demo Studio UI test (update while exporting)</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <!-- The real app with a made-up desktop bridge (window.kzds) and the made-up demo of
+         test/ui-mock.ts. Version 9.9.9 "finishes downloading" while a held export runs (its
+         exportBegin waits until the test lets it fail): the question waits for the export, "Restart
+         now" while another export runs does not restart and asks again after it, and the restart
+         comes after the reels are written. The same for Settings, "Restart and update".
+         Nothing is installed (installUpdate only counts), nothing is saved (PUT /api/config is
+         refused) and the kill-zone routes answer empty lists. Open with ?mute=1; ?selftest=1 writes
+         the results as JSON into <pre id="result">. -->
+    <script type="module">
+      const real = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const path = url.replace(/^https?:\/\/[^/]+/, '');
+        const method = (init && init.method) || (typeof input === 'object' && 'method' in input ? input.method : 'GET');
+        const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+        if (path.includes('/api/kz/')) return json(200, []);
+        if (path.startsWith('/api/config') && method !== 'GET') return json(400, { error: 'Test page: settings are not saved.' });
+        return real(input, init);
+      };
+
+      const log = [];
+      const now = () => Math.round(performance.now());
+      const listeners = new Set();
+      let status = { state: 'idle', current: '1.0.0' };
+      const bridge = { log, installs: 0 };
+      window.__bridge = bridge;
+      window.kzds = {
+        version: '1.0.0',
+        pickFolder: async () => null,
+        pickFile: async () => null,
+        checkForUpdates: async () => {},
+        installUpdate: () => { bridge.installs++; log.push(['install', now()]); },
+        getUpdateStatus: async () => ({ ...status }),
+        onUpdate: (cb) => { listeners.add(cb); return () => listeners.delete(cb); },
+        openExternal: () => {},
+      };
+      const emit = (s) => { status = s; for (const cb of [...listeners]) cb({ ...s }); };
+
+      await import('/src/main.ts');
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (fn, ms = 5000) => {
+        const t0 = performance.now();
+        while (!fn()) { if (performance.now() - t0 > ms) return false; await sleep(50); }
+        return true;
+      };
+      while (!window.studio) await sleep(50);
+      await sleep(600);
+      document.querySelector('.vg-modal-layer .vg-frame-close')?.click();
+      const { mockTimeline } = await import('/test/ui-mock.ts');
+      studio.setDemo(mockTimeline(), null, null, 'mock.dem');
+
+      if (new URLSearchParams(location.search).get('selftest') === '1') {
+        const res = {};
+        try {
+          const reels = await import('/src/clips/reels.ts');
+          const exporter = await import('/src/clips/exporter.ts');
+          const store = await import('/src/clips/store.ts');
+          res.panelMounted = await until(() => !!document.querySelector('.clips-panel'));
+          const tl = studio.timeline;
+          const style = { ...reels.DEFAULT_STYLE };
+          const at = tl.rounds[9].freezeEndTime + 20;
+          /** An export that runs until end() is called (then it fails at exportBegin). */
+          const holdExport = () => {
+            let fail;
+            const hold = new Promise((_, reject) => { fail = () => reject(new Error('test: export ended')); });
+            const project = reels.emptyReel(tl, 'test', style, { intro: false, outro: false });
+            project.clips.push(reels.manualClip(tl, 1, at, style));
+            // no file routes in this api: the ffmpeg path, which waits for exportBegin
+            const app = Object.create(studio, { api: { value: { exportBegin: () => hold } } });
+            const done = exporter.exportReel(project, app, () => {}).then(() => 'finished', (e) => e.message);
+            return { end: () => { fail(); return done; } };
+          };
+          const boxes = (title) => [...document.querySelectorAll('.vg-modal-layer')]
+            .filter((l) => l.querySelector('.vg-frame-title')?.firstChild?.textContent === title);
+          const press = (layer, label) => [...(layer?.querySelectorAll('.vg-frame-buttons button') ?? [])].find((x) => x.textContent === label)?.click();
+          // the restart must wait for the reels: the flush starts a write (a delete of a key that does not exist)
+          store.onFlushReelSaves(() => {
+            log.push(['flush', now()]);
+            void store.saveReels('kzds-ui-updates-test', { version: 1, fileName: '', endTime: 0, reel: -1, reels: [], pristine: [] })
+              .then(() => log.push(['saved', now()]));
+          });
+
+          // 1. the update is ready while an export runs: no question until it ends
+          const ex1 = holdExport();
+          res.exportRunning = exporter.exportRunning();
+          emit({ state: 'ready', current: '1.0.0', version: '9.9.9', notes: 'Test notes.' });
+          await sleep(2500);
+          res.askedDuringExport = boxes('Update ready').length;
+          res.ex1 = await ex1.end();
+          res.askedAfterExport = await until(() => boxes('Update ready').length === 1, 4000);
+          res.questionText = boxes('Update ready')[0]?.querySelector('.vg-frame-body .vg-label')?.textContent ?? null;
+
+          // 2. an export starts while the question is open: "Restart now" does not restart, asks again after it
+          const ex2 = holdExport();
+          press(boxes('Update ready')[0], 'Restart now');
+          await sleep(2500);
+          res.installsDuringExport2 = bridge.installs;
+          res.askedDuringExport2 = boxes('Update ready').length;
+          res.ex2 = await ex2.end();
+          res.askedAgain = await until(() => boxes('Update ready').length === 1, 4000);
+          press(boxes('Update ready')[0], 'Restart now');
+          res.installed = await until(() => bridge.installs === 1, 20000);
+          // in the order they happened (a restart that did not wait would log "install" before "saved")
+          const i = (k) => log.findIndex((e) => e[0] === k);
+          res.flushThenSavedThenInstall = i('flush') >= 0 && i('flush') < i('saved') && i('saved') < i('install');
+
+          // 3. Settings, "Restart and update"
+          [...document.querySelectorAll('.studio-top button')].find((x) => x.textContent === 'Settings...')?.click();
+          res.settingsOpen = await until(() => boxes('Settings').length === 1);
+          const restartBtn = () => [...(boxes('Settings')[0]?.querySelectorAll('button') ?? [])].find((x) => x.textContent === 'Restart and update');
+          res.restartButtonShown = await until(() => !!restartBtn() && !restartBtn().hidden);
+          const ex3 = holdExport();
+          restartBtn()?.click();
+          res.refusedBox = await until(() => boxes('Restart and update').length === 1);
+          res.refusedText = boxes('Restart and update')[0]?.querySelector('.vg-frame-body .vg-label')?.textContent ?? null;
+          res.installsDuringExport3 = bridge.installs;
+          press(boxes('Restart and update')[0], 'OK');
+          res.ex3 = await ex3.end();
+          await until(() => !restartBtn()?.disabled);
+          restartBtn()?.click();
+          res.installedFromSettings = await until(() => bridge.installs === 2, 20000);
+          press(boxes('Settings')[0], 'Cancel');
+          res.exportRunningAtEnd = exporter.exportRunning();
+        } catch (err) {
+          res.error = String(err?.stack ?? err);
+        }
+        res.log = log;
+        const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(res, null, 1); document.body.append(pre);
+      }
+    </script>
+  </body>
+</html>

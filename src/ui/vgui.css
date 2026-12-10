@@ -1,0 +1,480 @@
+/* CS 1.6 VGUI2 "Tracker" scheme (valve/resource/TrackerScheme.res), as used by the game's
+   Steam-era menus and dialogs. Every module builds its DOM with these classes.
+   Borders follow the scheme: RaisedBorder = bright top/left, dark bottom/right; InsetBorder and
+   ButtonDepressedBorder = the reverse. No rounded corners, no drop shadows, no gradients. */
+
+:root {
+  --ControlBG: rgb(76 88 68);
+  --ControlDarkBG: rgb(90 106 80);
+  --WindowBG: rgb(62 70 55);
+  --ListBG: rgb(62 70 55);
+  --SelectionBG: rgb(149 136 49);
+  --SelectionBG2: rgb(40 46 34);
+  --BaseText: rgb(216 222 211);
+  --BrightBaseText: rgb(255 255 255);
+  --SelectedText: rgb(255 255 255);
+  --DimBaseText: rgb(160 170 149);
+  --BrightControlText: rgb(196 181 80);
+  --DisabledText1: rgb(117 128 111);
+  --DisabledText2: rgb(40 46 34);
+  --DimListText: rgb(117 134 102);
+  --BorderBright: rgb(136 145 128);
+  --BorderDark: rgb(40 46 34);
+  --BorderSelection: rgb(0 0 0);
+  --TitleText: rgb(255 255 255);
+  --TitleDimText: rgb(136 145 128);
+  --SliderTrack: rgb(31 31 31);
+  --SliderTick: rgb(127 140 127);
+  --team-t: rgb(255 64 64);
+  --team-ct: rgb(153 204 255);
+  --hud: rgb(255 160 0);
+  /* muted winner tints for the round strip / round list (team colour over ControlBG) */
+  --tint-t: rgb(110 68 56);
+  --tint-ct: rgb(72 92 100);
+  --font: Tahoma, Verdana, 'Segoe UI', sans-serif;
+  --marlett: 'VGUI Marlett', Marlett;
+  --raised: var(--BorderBright) var(--BorderDark) var(--BorderDark) var(--BorderBright);
+  --sunken: var(--BorderDark) var(--BorderBright) var(--BorderBright) var(--BorderDark);
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--ControlBG);
+  color: var(--BaseText);
+  font: 13px/1.25 var(--font);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+*, *::before, *::after { box-sizing: border-box; }
+::selection { background: var(--SelectionBG); color: var(--SelectedText); }
+button, input, select, textarea { font: inherit; color: inherit; }
+
+/* ------------------------------------------------------------------ scrollbars (VGUI ScrollBar) */
+::-webkit-scrollbar { width: 15px; height: 15px; background: var(--ControlDarkBG); }
+::-webkit-scrollbar-track { background: var(--ControlDarkBG); }
+::-webkit-scrollbar-thumb {
+  background: var(--ControlBG);
+  border: 1px solid;
+  border-color: var(--raised);
+  min-height: 16px;
+}
+::-webkit-scrollbar-corner { background: var(--ControlBG); }
+::-webkit-scrollbar-button:single-button {
+  display: block;
+  width: 15px;
+  height: 15px;
+  background-color: var(--ControlBG);
+  border: 1px solid;
+  border-color: var(--raised);
+  background-repeat: no-repeat;
+  background-position: center;
+}
+::-webkit-scrollbar-button:single-button:active { border-color: var(--sunken); background-position: 5px 5px; }
+::-webkit-scrollbar-button:single-button:vertical:decrement {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='4'%3E%3Cpath d='M0 4h7L3.5 0z' fill='rgb(160,170,149)'/%3E%3C/svg%3E");
+}
+::-webkit-scrollbar-button:single-button:vertical:increment {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='4'%3E%3Cpath d='M0 0h7L3.5 4z' fill='rgb(160,170,149)'/%3E%3C/svg%3E");
+}
+::-webkit-scrollbar-button:single-button:horizontal:decrement {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='7'%3E%3Cpath d='M4 0v7L0 3.5z' fill='rgb(160,170,149)'/%3E%3C/svg%3E");
+}
+::-webkit-scrollbar-button:single-button:horizontal:increment {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='7'%3E%3Cpath d='M0 0v7L4 3.5z' fill='rgb(160,170,149)'/%3E%3C/svg%3E");
+}
+.vg-scroll { overflow: auto; }
+
+/* ------------------------------------------------------------------ panels and frames */
+.vg-panel { background: var(--ControlBG); color: var(--BaseText); }
+
+.vg-inset {
+  background: var(--WindowBG);
+  border: 1px solid;
+  border-color: var(--sunken);
+}
+
+.vg-frame {
+  display: flex;
+  flex-direction: column;
+  background: var(--ControlBG);
+  border: 1px solid;
+  border-color: var(--raised);
+  color: var(--BaseText);
+  min-width: 120px;
+}
+.vg-frame-title {
+  position: relative;
+  flex: none;
+  height: 26px;
+  padding: 6px 30px 0 10px;
+  color: var(--TitleText);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vg-frame.is-inactive .vg-frame-title { color: var(--TitleDimText); }
+.vg-frame-close {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  background: var(--ControlBG);
+  border: 1px solid;
+  border-color: var(--raised);
+  color: var(--BorderBright);
+  font: 11px/14px var(--marlett);
+  text-align: center;
+}
+.vg-frame-close::before { content: 'r'; }
+.vg-frame-close:active { border-color: var(--sunken); padding: 1px 0 0 1px; }
+.vg-frame-body { flex: 1 1 auto; min-height: 0; padding: 4px 12px 12px; }
+.vg-frame-buttons { display: flex; justify-content: flex-end; gap: 6px; padding-top: 10px; }
+
+/* modal dialog layer (no dimming: the game draws dialogs straight over the menu) */
+.vg-modal-layer { position: fixed; inset: 0; z-index: 100; }
+.vg-modal-layer > .vg-frame { position: absolute; }
+
+/* ------------------------------------------------------------------ text */
+.vg-label { color: var(--BaseText); }
+.vg-label-dim { color: var(--DimBaseText); }
+.vg-label-bright { color: var(--BrightControlText); }
+.vg-label-disabled { color: var(--DisabledText1); text-shadow: 1px 1px 0 var(--DisabledText2); }
+.vg-divider {
+  height: 2px;
+  margin: 6px 0;
+  border-top: 1px solid var(--BorderDark);
+  border-bottom: 1px solid var(--BorderBright);
+}
+.vg-divider.is-vertical {
+  width: 2px; height: auto; align-self: stretch; margin: 0 4px;
+  border: 0; border-left: 1px solid var(--BorderDark); border-right: 1px solid var(--BorderBright);
+}
+.team-t { color: var(--team-t); }
+.team-ct { color: var(--team-ct); }
+
+/* ------------------------------------------------------------------ buttons */
+.vg-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 10px;
+  background: var(--ControlBG);
+  border: 1px solid;
+  border-color: var(--raised);
+  color: var(--BaseText);
+  white-space: nowrap;
+  outline: none;
+  cursor: default;
+}
+.vg-button:focus-visible { outline: 1px dotted var(--DimBaseText); outline-offset: -4px; }
+.vg-button.is-default { outline: 1px solid var(--BorderSelection); outline-offset: 0; }
+.vg-button.is-default:focus-visible { outline: 1px solid var(--BorderSelection); }
+.vg-button:active:not(:disabled),
+.vg-button.is-pressed:not(:disabled) {
+  border-color: var(--sunken);
+  padding-top: 2px;
+  padding-left: 12px;
+  padding-right: 8px;
+}
+.vg-button.is-active {
+  border-color: var(--sunken);
+  color: var(--BrightControlText);
+  padding-top: 2px;
+  padding-left: 12px;
+  padding-right: 8px;
+}
+.vg-button:disabled { color: var(--DisabledText1); text-shadow: 1px 1px 0 var(--DisabledText2); }
+.vg-button:disabled img, .vg-button:disabled canvas { opacity: 0.45; }
+.vg-button.is-icon { padding: 0 4px; }
+.vg-button.is-icon:active:not(:disabled), .vg-button.is-icon.is-active { padding: 2px 2px 0 6px; }
+.vg-button.is-small { height: 20px; padding: 0 6px; font-size: 12px; }
+.vg-button.is-small:active:not(:disabled), .vg-button.is-small.is-active { padding: 1px 4px 0 8px; }
+.vg-button img, .vg-button canvas { display: block; image-rendering: pixelated; }
+.vg-button-group { display: inline-flex; gap: 0; }
+.vg-button-group > .vg-button + .vg-button { margin-left: -1px; }
+
+/* ------------------------------------------------------------------ check boxes (CheckButton) */
+.vg-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--BaseText);
+  white-space: nowrap;
+}
+.vg-check input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  background: var(--ListBG);
+  border: 1px solid;
+  border-color: var(--sunken);
+  outline: none;
+}
+.vg-check input[type='checkbox']:checked::after {
+  content: 'a';
+  position: absolute;
+  left: -1px;
+  top: -2px;
+  font: 13px/13px var(--marlett);
+  color: var(--BrightControlText);
+}
+.vg-check input[type='checkbox']:focus-visible { outline: 1px dotted var(--DimBaseText); outline-offset: 1px; }
+.vg-check input[type='checkbox']:disabled { background: var(--ControlBG); }
+.vg-check:has(input:disabled) { color: var(--DisabledText1); text-shadow: 1px 1px 0 var(--DisabledText2); }
+.vg-check input[type='radio'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 12px; height: 12px; margin: 0;
+  background: var(--ListBG);
+  border: 1px solid; border-color: var(--sunken);
+  border-radius: 50%; /* the game's radio buttons are round (Marlett "n") */
+  position: relative;
+}
+.vg-check input[type='radio']:checked::after {
+  content: ''; position: absolute; left: 3px; top: 3px; width: 4px; height: 4px;
+  background: var(--BrightControlText); border-radius: 50%;
+}
+
+/* ------------------------------------------------------------------ text entry, combo box, slider */
+.vg-input {
+  height: 22px;
+  padding: 0 4px;
+  background: var(--WindowBG);
+  border: 1px solid;
+  border-color: var(--sunken);
+  color: var(--BaseText);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  caret-color: var(--BaseText);
+}
+textarea.vg-input { height: auto; padding: 3px 4px; resize: none; line-height: 16px; }
+.vg-input:disabled { color: var(--DimBaseText); background: var(--ListBG); }
+.vg-input::placeholder { color: var(--DisabledText1); }
+
+.vg-select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 22px;
+  padding: 0 22px 0 4px;
+  background-color: var(--WindowBG);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='4'%3E%3Cpath d='M0 0h7L3.5 4z' fill='rgb(160,170,149)'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  border: 1px solid;
+  border-color: var(--sunken);
+  color: var(--BaseText);
+  outline: none;
+}
+.vg-select:hover { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='4'%3E%3Cpath d='M0 0h7L3.5 4z' fill='white'/%3E%3C/svg%3E"); }
+.vg-select:focus-visible { outline: 1px dotted var(--DimBaseText); outline-offset: -4px; }
+.vg-select option { background: var(--ControlBG); color: var(--BaseText); }
+
+.vg-slider {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  outline: none;
+}
+.vg-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  background: var(--SliderTrack);
+  border: 1px solid;
+  border-color: var(--sunken);
+}
+.vg-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 8px;
+  height: 16px;
+  margin-top: -7px;
+  background: var(--ControlBG);
+  border: 1px solid;
+  border-color: var(--raised);
+}
+.vg-slider:active::-webkit-slider-thumb { border-color: var(--sunken); }
+.vg-slider:focus-visible::-webkit-slider-thumb { outline: 1px dotted var(--DimBaseText); }
+.vg-slider:disabled::-webkit-slider-thumb { background: var(--ControlDarkBG); }
+
+.vg-field { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.vg-field > .vg-label, .vg-field > label:first-child { flex: none; width: 120px; color: var(--BaseText); }
+.vg-field > .vg-input, .vg-field > .vg-select, .vg-field > .vg-slider { flex: 1 1 auto; min-width: 0; }
+
+/* ------------------------------------------------------------------ list panel (ListPanel) */
+.vg-list {
+  background: var(--ListBG);
+  border: 1px solid;
+  border-color: var(--sunken);
+  overflow: auto;
+  color: var(--BaseText);
+  font-size: 12px;
+}
+.vg-list:focus { outline: none; }
+table.vg-list { border-collapse: collapse; border-spacing: 0; display: table; overflow: visible; }
+.vg-list-header, .vg-list-row { display: flex; align-items: stretch; min-width: 0; }
+.vg-list-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ControlBG);
+}
+.vg-list-header > * {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 20px;
+  padding: 2px 5px 0;
+  background: var(--ControlBG);
+  border: 1px solid;
+  border-color: var(--raised);
+  color: var(--BaseText);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  font-size: 12px;
+}
+.vg-list-header > .is-sortable:active { border-color: var(--sunken); padding: 3px 4px 0 6px; }
+.vg-list-header > .is-sorted::after {
+  content: 'u';
+  float: right;
+  margin-left: 4px;
+  font: 11px/16px var(--marlett);
+  color: var(--DimBaseText);
+}
+.vg-list-header > .is-sorted.is-asc::after { content: 't'; }
+.vg-list-row > * {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 2px 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vg-list-row { min-height: 18px; }
+.vg-list-row.is-selected { background: var(--SelectionBG); color: var(--SelectedText); }
+.vg-list-row.is-selected .team-t, .vg-list-row.is-selected .team-ct, .vg-list-row.is-selected .vg-label-dim { color: var(--SelectedText); }
+.vg-list-row.is-dim { color: var(--DimListText); }
+.vg-list .num, .vg-list-row > .num, .vg-list-header > .num { text-align: right; flex: none; }
+tr.vg-list-header, tr.vg-list-row { display: table-row; }
+tr.vg-list-header > th { display: table-cell; position: sticky; top: 0; height: 20px; }
+tr.vg-list-row > td { display: table-cell; }
+.vg-list-empty { padding: 8px; color: var(--DimBaseText); }
+
+/* ------------------------------------------------------------------ property sheet tabs */
+.vg-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  padding: 0 0 0 4px;
+  border-bottom: 1px solid var(--BorderBright);
+  flex: none;
+}
+.vg-tab {
+  position: relative;
+  height: 22px;
+  margin-top: 3px;
+  padding: 0 12px;
+  background: var(--ControlBG);
+  border: 1px solid;
+  border-color: var(--raised);
+  border-bottom: 0;
+  color: var(--DimBaseText);
+  white-space: nowrap;
+  outline: none;
+}
+.vg-tab.is-active {
+  height: 25px;
+  margin-top: 0;
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+  color: var(--BaseText);
+  z-index: 1;
+}
+.vg-tab:focus-visible { outline: 1px dotted var(--DimBaseText); outline-offset: -4px; }
+.vg-tabpanel {
+  border: 1px solid;
+  border-color: var(--raised);
+  border-top: 0;
+  padding: 8px;
+  background: var(--ControlBG);
+  min-height: 0;
+}
+.vg-tabpanel[hidden] { display: none; }
+
+/* ------------------------------------------------------------------ progress bar (ProgressBar) */
+.vg-progress {
+  position: relative;
+  height: 24px;
+  padding: 4px 3px;
+  background: var(--WindowBG);
+  border: 1px solid;
+  border-color: var(--sunken);
+  overflow: hidden;
+}
+.vg-progress-bar {
+  height: 100%;
+  max-width: 100%;
+  background: repeating-linear-gradient(to right, var(--BrightControlText) 0 6px, transparent 6px 8px);
+}
+.vg-progress.is-small { height: 16px; padding: 3px 2px; }
+
+/* ------------------------------------------------------------------ group box, badge */
+.vg-group {
+  position: relative;
+  margin: 10px 0 4px;
+  padding: 12px 8px 8px;
+  border: 1px solid var(--BorderDark);
+  box-shadow: 1px 1px 0 var(--BorderBright), inset 1px 1px 0 var(--BorderBright);
+}
+.vg-group-title {
+  position: absolute;
+  top: -8px;
+  left: 8px;
+  padding: 0 4px;
+  background: var(--ControlBG);
+  color: var(--BaseText);
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+.vg-badge {
+  display: inline-block;
+  padding: 0 3px;
+  background: var(--WindowBG);
+  border: 1px solid;
+  border-color: var(--sunken);
+  color: var(--BrightControlText);
+  font: bold 10px/13px var(--font);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.vg-badge.is-ace { color: var(--hud); }
+
+/* ------------------------------------------------------------------ menus (right click / drop down) */
+.vg-menu {
+  position: fixed;
+  z-index: 200;
+  min-width: 120px;
+  padding: 1px;
+  background: var(--ControlBG);
+  border: 1px solid;
+  border-color: var(--raised);
+}
+.vg-menu-item { padding: 2px 12px 2px 6px; color: var(--DimBaseText); white-space: nowrap; }
+.vg-menu-item:hover { background: var(--SelectionBG); color: var(--BrightBaseText); }
+.vg-menu-divider { height: 1px; margin: 2px 0; background: var(--BorderDark); }

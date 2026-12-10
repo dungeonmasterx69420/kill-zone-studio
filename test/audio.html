@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Game sound test (module E)</title>
+<style>
+  body { margin: 0; background: #1b1b1b; color: #d8ded3; font: 12px Tahoma, Verdana, sans-serif; }
+  #bar { padding: 6px 8px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: #4c5844; }
+  #bar label { white-space: nowrap; }
+  #wrap { padding: 8px; }
+  canvas { display: block; max-width: 100%; height: auto; background: #101010; }
+  #out { white-space: pre; font: 12px Consolas, monospace; padding: 8px; }
+  #legend span { margin-right: 14px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span>Renders game sound offline (OfflineAudioContext). Nothing is played on the speakers.</span>
+  <label>Start (demo s) <input id="start" type="number" step="0.1" style="width:80px"></label>
+  <button id="run">Render again</button>
+</div>
+<div id="wrap">
+  <canvas id="wave" width="1200" height="300"></canvas>
+  <div id="legend">
+    <span style="color:#e8b04a">| fire sound from a shot</span>
+    <span style="color:#7fb3e0">| sound from the demo (svc_sound / local)</span>
+    <span style="color:#e070d0">| radio line</span>
+    <span>top: left channel, bottom: right channel</span>
+  </div>
+</div>
+<div id="out"></div>
+<script type="module" src="./audio.ts"></script>
+</body>
+</html>

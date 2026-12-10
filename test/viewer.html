@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Viewer test (module C)</title>
+<style>
+  body { margin: 0; background: #1b1d18; color: #d8ded3; font: 12px Tahoma, Verdana, sans-serif; display: flex; height: 100vh; overflow: hidden; }
+  #side { width: 300px; padding: 8px; overflow-y: auto; background: #4c5844; box-sizing: border-box; }
+  #side h3 { margin: 10px 0 4px; font-size: 12px; color: #c4b550; }
+  #side label { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+  #side label > span { width: 92px; flex: none; color: #a0aa95; }
+  #side input[type=range] { flex: 1; min-width: 0; }
+  #side select { flex: 1; min-width: 0; background: #3e4637; color: #d8ded3; border: 1px solid #282e22; }
+  #side button { background: #4c5844; color: #d8ded3; border: 1px solid; border-color: #889180 #282e22 #282e22 #889180; padding: 2px 8px; margin: 2px 2px 2px 0; }
+  #main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative; }
+  #view { background: #000; }
+  #status { position: absolute; left: 8px; top: 6px; font: 11px monospace; color: #ffa000; white-space: pre; pointer-events: none; text-shadow: 1px 1px 0 #000; }
+  .row { display: flex; flex-wrap: wrap; }
+  .hidden { display: none; }
+  #log { font: 11px monospace; white-space: pre-wrap; color: #a0aa95; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div id="side">
+  <h3>Mode</h3>
+  <div class="row">
+    <button data-mode="models">Player models</button>
+    <button data-mode="fp">First person</button>
+    <button data-mode="demo">Demo</button>
+  </div>
+  <label><span>Map</span><select id="map"><option value="">(none: grid)</option><option>de_inferno</option><option>de_dust2</option><option>de_lite</option></select></label>
+  <label><span>Size</span><select id="size"><option value="960x720">960x720 (4:3)</option><option value="1280x720">1280x720 (16:9)</option><option value="1280x960">1280x960 (4:3)</option></select></label>
+  <label><span>X-ray</span><input type="checkbox" id="xray" /></label>
+  <label><span>Time</span><input type="range" id="time" min="0" max="10" step="0.01" value="0" /></label>
+  <label><span>Play</span><input type="checkbox" id="play" checked /></label>
+
+  <div id="models-ui">
+    <h3>Player models</h3>
+    <label><span>Legs (gait)</span><select id="gait"></select></label>
+    <label><span>Upper body</span><select id="seq"></select></label>
+    <label><span>Weapon</span><select id="weapon"></select></label>
+    <label><span>View pitch</span><input type="range" id="pitch" min="-89" max="89" step="1" value="0" /></label>
+    <label><span>View yaw</span><input type="range" id="yaw" min="-180" max="180" step="1" value="-90" /></label>
+    <label><span>Move dir</span><input type="range" id="movedir" min="-180" max="180" step="1" value="-90" /></label>
+    <label><span>Wall in front</span><input type="checkbox" id="wall" checked /></label>
+    <label><span>Cam yaw</span><input type="range" id="camyaw" min="-180" max="180" step="1" value="90" /></label>
+    <label><span>Cam pitch</span><input type="range" id="campitch" min="-60" max="80" step="1" value="8" /></label>
+    <label><span>Cam dist</span><input type="range" id="camdist" min="40" max="900" step="1" value="420" /></label>
+  </div>
+
+  <div id="fp-ui">
+    <h3>First-person weapon</h3>
+    <label><span>View model</span><select id="vmodel"></select></label>
+    <div class="row" id="vmseqs"></div>
+    <label><span>Fov</span><input type="range" id="fov" min="20" max="110" step="1" value="90" /></label>
+  </div>
+
+  <div id="demo-ui">
+    <h3>Demo</h3>
+    <label><span>File</span><select id="demo"></select></label>
+    <button id="loaddemo">Load</button>
+    <label><span>Round</span><select id="round"></select></label>
+    <label><span>Camera</span><select id="cam"><option>pov</option><option>chase</option><option>free</option></select></label>
+    <label><span>Player</span><select id="slot"></select></label>
+    <label><span>Speed</span><select id="speed"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select></label>
+    <label><span>View model</span><input type="checkbox" id="showvm" checked /></label>
+  </div>
+  <div id="log"></div>
+</div>
+<div id="main">
+  <canvas id="view" width="960" height="720"></canvas>
+  <div id="status"></div>
+</div>
+<script type="module" src="./viewer.ts"></script>
+</body>
+</html>

@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish the Windows release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Check that the tag matches package.json
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match package.json version $version" }
+          if (-not (Test-Path "docs/release-notes/$env:GITHUB_REF_NAME.md")) { throw "Missing docs/release-notes/$env:GITHUB_REF_NAME.md" }
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build installer and portable zip
+        run: npm run dist
+
+      - name: Launch the built program (portable build)
+        shell: pwsh
+        run: ./tools/smoke-windows.ps1 -Exe "release/win-unpacked/Kill-Zone Demo Studio.exe" -Version $env:VERSION
+
+      - name: Install silently and launch the installed program
+        shell: pwsh
+        run: |
+          Start-Process -FilePath "release/Kill-Zone-Demo-Studio-Setup-$env:VERSION.exe" -ArgumentList '/S' -Wait
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\killzone-demo-studio\Kill-Zone Demo Studio.exe'
+          ./tools/smoke-windows.ps1 -Exe $exe -Version $env:VERSION
+
+      - name: Publish the GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $files = @(
+            "release/Kill-Zone-Demo-Studio-Setup-$env:VERSION.exe",
+            "release/Kill-Zone-Demo-Studio-Setup-$env:VERSION.exe.blockmap",
+            "release/latest.yml",
+            "release/Kill-Zone-Demo-Studio-$env:VERSION-portable.zip"
+          )
+          foreach ($f in $files) { if (-not (Test-Path -LiteralPath $f)) { throw "Missing build file $f" } }
+          gh release create $env:GITHUB_REF_NAME @files --title "Kill-Zone Demo Studio $env:VERSION" --notes-file "docs/release-notes/$env:GITHUB_REF_NAME.md" --verify-tag

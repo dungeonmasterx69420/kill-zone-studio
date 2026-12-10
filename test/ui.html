@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Kill-Zone Demo Studio UI test (made-up demo)</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <!-- The real app with test/ui-mock.ts as the demo, for checking the shell without the parser.
+         ?round=N&t=S seeks to S seconds after round N's freeze end; ?watch=slot; ?dialog=1 keeps the
+         demo browser open; ?selftest=1 runs the playback/keyboard/camera checks and writes the
+         results as JSON into <pre id="result"> (read it with msedge --headless --dump-dom). -->
+    <script type="module">
+      import '/src/main.ts';
+      import { mockTimeline } from '/test/ui-mock.ts';
+      const q = new URLSearchParams(location.search);
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      while (!window.studio) await sleep(50);
+      await sleep(600);
+      if (q.get('dialog') !== '1') document.querySelector('.vg-modal-layer .vg-frame-close')?.click();
+      studio.setDemo(mockTimeline(), null, null, 'mock.dem');
+      const round = studio.timeline.rounds[Number(q.get('round') ?? 9)];
+      studio.seek(round.freezeEndTime + Number(q.get('t') ?? 30));
+      if (q.get('watch')) studio.watch(Number(q.get('watch')));
+      if (q.get('selftest') === '1') {
+        const key = (k, o = {}) => window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o }));
+        const keyup = (k) => window.dispatchEvent(new KeyboardEvent('keyup', { key: k, bubbles: true }));
+        const res = {};
+        const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        let frames = 0; studio.on('tick', () => frames++);
+        await sleep(200);
+        // free camera: W for 0.5 s at 320 u/s should move about 160 units, Shift x3
+        key('f');
+        const o0 = [...studio.state.camera.origin];
+        key('w'); await sleep(500); keyup('w');
+        const o1 = [...studio.state.camera.origin];
+        key('Shift'); key('w'); await sleep(500); keyup('w'); keyup('Shift');
+        const o2 = [...studio.state.camera.origin];
+        key('e'); await sleep(500); keyup('e');
+        res.freeW = +dist(o0, o1).toFixed(1);
+        res.freeShiftW = +dist(o1, o2).toFixed(1);
+        res.freeUpE = +(studio.state.camera.origin[2] - o2[2]).toFixed(1);
+        key('f');
+        res.camAfterSecondF = studio.state.camera.mode;
+        // playback speed
+        let t = studio.state.time; key(' '); await sleep(1000); key(' ');
+        res.play1s_1x = +(studio.state.time - t).toFixed(2);
+        studio.set({ speed: 4 }); t = studio.state.time; studio.play(); await sleep(1000); studio.pause();
+        res.play1s_4x = +(studio.state.time - t).toFixed(2);
+        studio.set({ speed: 0.25 }); t = studio.state.time; studio.play(); await sleep(1000); studio.pause();
+        res.play1s_quarter = +(studio.state.time - t).toFixed(2);
+        studio.set({ speed: 1 });
+        // stops at the end
+        studio.seek(studio.timeline.info.endTime - 0.5); studio.play(); await sleep(1000);
+        res.endStops = !studio.state.playing && studio.state.time === studio.timeline.info.endTime;
+        // play at the end restarts from the start
+        studio.play(); res.playAtEndRestarts = studio.state.time === studio.timeline.info.startTime; studio.pause();
+        // chase: wheel changes distance
+        studio.seek(round.freezeEndTime + 10); key('c');
+        const view = document.querySelector('.view-area');
+        view.dispatchEvent(new WheelEvent('wheel', { deltaY: 300, bubbles: true, cancelable: true }));
+        res.chaseDistance = Math.round(studio.state.camera.distance);
+        key('c');
+        // frame source takes over and gives back
+        let drawn = 0;
+        studio.setFrameSource({ duration: 2, draw: (ctx, w, h, tt) => { drawn++; ctx.fillStyle = '#123'; ctx.fillRect(0, 0, w, h); } }, 0.5);
+        await sleep(500);
+        res.frameSourceDraws = drawn > 5;
+        res.frameSourceTime = +studio.frameTime.toFixed(2);
+        studio.setFrameSource(null);
+        res.frameSourceOff = studio.frameSource === null && !studio.state.playing;
+        res.ticksPerSecond = Math.round(frames / ((performance.now() - (window.__t0 ?? 0)) / 1000));
+        res.problems = studio.problems;
+        const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(res); document.body.append(pre);
+      }
+    </script>
+  </body>
+</html>

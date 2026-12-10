@@ -1,0 +1,109 @@
+{
+  "name": "killzone-demo-studio",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Watch Counter-Strike 1.6 demos in 3D and cut raw clips from them, with optional editing tools",
+  "license": "MIT",
+  "author": "dungeonmasterx69420",
+  "homepage": "https://github.com/dungeonmasterx69420/kill-zone-studio#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dungeonmasterx69420/kill-zone-studio.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dungeonmasterx69420/kill-zone-studio/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:electron": "vite build --config vite.electron.config.ts",
+    "start": "node server/main.ts",
+    "app": "npm run build && npm run build:electron && electron .",
+    "dist": "npm run build && npm run build:electron && electron-builder --win --publish never",
+    "typecheck": "tsc --noEmit",
+    "parse": "node tools/parse-demo.ts",
+    "test": "node test/run-all.ts"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "three": "^0.187.0"
+  },
+  "productName": "Kill-Zone Demo Studio",
+  "main": "dist-electron/main.mjs",
+  "build": {
+    "appId": "io.github.dungeonmasterx69420.killzonedemostudio",
+    "productName": "Kill-Zone Demo Studio",
+    "copyright": "Copyright 2026 dungeonmasterx69420",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "electron/preload.cjs",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "extraFiles": [
+      {
+        "from": "LICENSE",
+        "to": "LICENSE.txt"
+      },
+      {
+        "from": "THIRD_PARTY_NOTICES.md",
+        "to": "THIRD_PARTY_NOTICES.md"
+      }
+    ],
+    "asar": true,
+    "electronLanguages": [
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Kill-Zone-Demo-Studio-${version}-portable.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "Kill-Zone Demo Studio",
+      "uninstallDisplayName": "Kill-Zone Demo Studio",
+      "artifactName": "Kill-Zone-Demo-Studio-Setup-${version}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "dungeonmasterx69420",
+        "repo": "kill-zone-studio",
+        "releaseType": "release"
+      }
+    ]
+  }
+}

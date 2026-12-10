@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to this project are listed here. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [1.0.0] - 2026-12-10
+
+First public open-source release.
+
+### Added
+
+- 3D demo viewer for Counter-Strike 1.6 demos (own recordings and HLTV demos, protocol 48), drawn
+  from the user's installed game files: map, players, weapons, grenades, effects and the CS 1.6 HUD.
+  First person, chase and free cameras, x-ray, round strip, kill and round navigation.
+- Automatic clip detection per player: multi-kills (2K, 3K, 4K, ACE), won clutches and special kills
+  (headshot, wallbang, noscope, through smoke, jump shot), plus clips marked by hand.
+- Raw clip export to MP4 (H.264 + AAC) at 1920x1080, 1280x720 or 1440x1080, 60 or 30 fps, and export
+  as a trimmed `.dem` demo file.
+- Optional editing tools: trim, split, delete pieces, x-ray, zoom, slow motion and speed ramps, HUD
+  and camera changes over a range, and stitching clips with transitions.
+- Windows installer (per user, updates itself from GitHub Releases) and portable zip.
+- kill-zone.net tab in Open Demo: lists the matches of the kill-zone.net pug stats site and downloads
+  and opens their HLTV demos, with progress and Stop.
+- No account or sign-in needed. Own demos open and export without any connection; the only network
+  requests are the kill-zone.net tab and the update check of the installed version.
+
+[1.0.0]: https://github.com/dungeonmasterx69420/kill-zone-studio/releases/tag/v1.0.0
