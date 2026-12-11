@@ -1,7 +1,7 @@
 // DemoTimeline: random access to a parsed demo. sample(t) interpolates players, entities and the
 // recorder's camera between the two network frames around t. No allocation beyond the returned snapshot.
 import type {
-  BombEvent, ChatEvent, DemoInfo, DemoTimeline, EffectEvent, EntityState, KillEvent, PlayerInfo, PlayerState, PovState,
+  BombEvent, ChatEvent, DemoInfo, DemoTimeline, EffectEvent, EntityState, KillEvent, PlayerAnimEvent, PlayerInfo, PlayerState, PovState,
   RecorderHud, RoundClock, RoundInfo, ScreenFadeEvent, ShotEvent, Snapshot, SoundEvent, Team,
 } from '../contract/types.ts';
 import { ENT_BLOCK } from './data.ts';
@@ -269,6 +269,34 @@ export class Timeline implements DemoTimeline {
       weaponAnim: wi >= 0 ? { sequence: wa.seq[wi], body: wa.body[wi], startTime: wa.t[wi] } : null,
       spectating: obs !== 0,
     };
+  }
+
+  private animEvents = new Map<number, PlayerAnimEvent[]>();
+
+  playerAnimEvents(slot: number): readonly PlayerAnimEvent[] {
+    let out = this.animEvents.get(slot);
+    if (out) return out;
+    out = [];
+    this.animEvents.set(slot, out);
+    const tr = this.trackBySlot[slot];
+    if (!tr) return out;
+    const models = this.resources.models;
+    let ps = -1, pw = -1, pf = 0, pPresent = false;
+    for (let f = 0; f < this.n; f++) {
+      if (!tr.present[f]) { pPresent = false; continue; }
+      const s = tr.seq[f], w = tr.wmodel[f], fr = tr.frame[f];
+      // A sequence starting over: the frame (0..255) falls back by more than a jitter.
+      const restart = s === ps && fr < pf - 8;
+      if (!pPresent || s !== ps || w !== pw || restart) {
+        const mi = tr.model[f];
+        out.push({
+          time: this.ft[f], sequence: s, model: (mi ? models[mi] : '') || this.playerModel[slot] || '',
+          weaponModel: w ? models[w] || null : null, seen: pPresent,
+        });
+      }
+      ps = s; pw = w; pf = fr; pPresent = true;
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- rounds, teams, names

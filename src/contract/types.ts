@@ -294,5 +294,23 @@ export interface DemoTimeline {
    * team), or null before the demo's first TeamScore. Optional.
    */
   teamScoreAt?(time: number): { T: number; CT: number } | null;
+  /**
+   * Changes of a player's model animation and held weapon, in time order: one entry where the
+   * sequence or held p_ model changes, or the sequence starts over (its frame drops back). Drives
+   * the first-person weapon animations of players the demo has no view model data for. Optional.
+   */
+  playerAnimEvents?(slot: number): readonly PlayerAnimEvent[];
+}
+
+/** See DemoTimeline.playerAnimEvents. */
+export interface PlayerAnimEvent {
+  time: number;
+  /** Player model sequence index (names come from the player model). */
+  sequence: number;
+  /** Player model at that time ("models/player/leet/leet.mdl"). */
+  model: string;
+  weaponModel: string | null;
+  /** The player was in the packets in the frame before too (false: back from outside the recorder's view). */
+  seen: boolean;
 }
 
