@@ -1,64 +1,87 @@
-// GoldSrc colour pipeline (OpenGL renderer), the structure of the engine's BuildGammaTable /
-// R_BuildLightMap:
+// GoldSrc colour pipeline (OpenGL renderer), as hw.dll (2024 build) does it in BuildGammaTable /
+// R_BuildLightMap / V_CheckGamma:
 //
 //   texture texel  -> 255 * (c/255) ^ (texGamma / gamma)
-//   lightmap texel -> f = (c/255) ^ lightGamma, then the "brightness" curve (dark values lifted:
-//                     g3 = 0.125 - brightness^2 * 0.075), then 255 * f ^ (1 / gamma)
-//   every light style of a face adds its gamma-corrected sample, the sum is multiplied by
-//   lightScale and clamped to 255, and the result multiplies the texture (GL_MODULATE).
+//   lightmap texel -> the samples of every light style are summed (each times 264, style "m"),
+//                     times 338 (gl_overbright 0) and shifted right by 14: an index into the 1024
+//                     entry lightgammatable, so raw light is scaled by 255 * 264 * 338 / (16384 * 1023)
+//                     = 1.358 and clamped to 1 before the curve. lightgammatable[i]: f = (i/1023) ^
+//                     lightGamma, times brightness when brightness > 1, then the "brightness" curve
+//                     (dark values lifted: g3 = 0.125 - brightness^2 * 0.075), then f ^ (1 / gamma).
+//                     The result multiplies the texture.
 //
-// The defaults were calibrated against two real CS 1.6 frames of de_inferno (a demo rendered from
-// the exact recorder camera of those frames, 20x20-pixel block averages over everything but the
-// HUD/weapon):
-//   gamma 2.1, brightness 0, texGamma 2.0, lightGamma 2.5, lightScale 1.5
-//     -> block RMSE 5.3 and 5.9 grey levels, mean colour within 1.5 levels.
-//   The engine's documented values with a typical config.cfg (gamma 3, brightness 1, lightScale
-//   264/128 = 2.06) are far too bright: RMSE 61 (the lightmap saturates to white).
+// V_CheckGamma runs every frame: it clamps gamma to 1.8 .. 3.0 and brightness to 0 .. 2 (online)
+// and rebuilds the tables and lightmaps whenever one of the cvars changes, so what a player sees
+// follows their own config.cfg. loadMap reads the player's gamma and brightness the same way
+// (readGammaCvars); without a config the engine defaults (gamma 2.2, brightness 0) are used.
 //
-// What hw.dll (2024 build) does: lightgammatable has 1024 entries, built as above from i / 1023;
-// R_BuildLightMap sums sample * 264 (style "m") over the styles, multiplies by `scale` and shifts
-// right by 14 to index it, and uploads entry >> 2. scale is 256 with gl_overbright 1 (the lightmap
-// is then blended at 2x) and round(2^(1 / lightgamma) * 256) = 338 with gl_overbright 0. Studio
-// models use lightgammatable[illum * 4] / 1023 without that scale. With the dll's defaults (gamma
-// 2.2, brightness 0, lightgamma 2.5, texgamma 2.0) and gl_overbright 0, this exact math gives block
-// RMSE 5.8 / 6.3 on frames a / b (these defaults: 5.7 / 5.9, same 640x480 renders); gamma 3 with
-// brightness 1 gives 32 / 38 and gl_overbright 1 (gamma 2.2) gives 61 / 24, so the frames were not taken with
-// those. Blocks whose raw lightmap is 20-30: real 10.2, these defaults 10.2, exact math 11.1.
+// Checked against two real CS 1.6 frames of de_inferno rendered with gamma 2.2 and brightness 0
+// (20x20-pixel block averages): block RMSE 5.8 / 6.3 grey levels. Gamma 3 with brightness 1 (a
+// common config) lifts dark areas about 2.6 times: a raw lightmap of 0.1 shows as 0.26, not 0.10.
 
 export interface GammaSettings {
   gamma: number;            // "gamma" cvar, 1.8 .. 3.0
   brightness: number;       // "brightness" cvar, 0 = no lift of dark values
   texGamma: number;         // "texgamma"
   lightGamma: number;       // "lightgamma"
-  /** Multiplier of the summed light styles before the clamp (the engine's style value / 128). */
+  /** Scale of the summed raw light (0..1 per style) before it is clamped and goes through the curve. */
   lightScale: number;
 }
 
-export const DEFAULT_GAMMA: GammaSettings = { gamma: 2.1, brightness: 0, texGamma: 2.0, lightGamma: 2.5, lightScale: 1.5 };
+/** 255 * 264 * 338 / (16384 * 1023): raw lightmap sample (0..1) -> lightgammatable position (gl_overbright 0). */
+export const ENGINE_LIGHT_SCALE = (255 * 264 * 338) / (16384 * 1023);
+
+/** The engine's own defaults (hw.dll registers gamma 2.2, brightness 0, lightgamma 2.5, texgamma 2.0). */
+export const DEFAULT_GAMMA: GammaSettings = { gamma: 2.2, brightness: 0, texGamma: 2.0, lightGamma: 2.5, lightScale: ENGINE_LIGHT_SCALE };
+
+/** Most light styles a face can have; `light` covers every sum of their samples. */
+const MAX_STYLES = 4;
+
+/** The engine's clamps (V_CheckGamma): gamma 1.8 .. 3.0, brightness 0 .. 2 (2 is the online cap). */
+export function clampGammaSettings(s: GammaSettings): GammaSettings {
+  const gamma = Number.isFinite(s.gamma) ? Math.min(3, Math.max(1.8, s.gamma)) : DEFAULT_GAMMA.gamma;
+  const brightness = Number.isFinite(s.brightness) ? Math.min(2, Math.max(0, s.brightness)) : DEFAULT_GAMMA.brightness;
+  return { ...s, gamma, brightness };
+}
+
+/**
+ * The player's gamma and brightness from their config files, read in the order the HUD reads them
+ * (the last one setting a cvar wins). Only the cvars that are set are returned.
+ */
+export function gammaFromCvars(cvars: Map<string, string>): Partial<GammaSettings> {
+  const out: Partial<GammaSettings> = {};
+  const num = (k: string) => { const v = Number(cvars.get(k)); return cvars.has(k) && Number.isFinite(v) ? v : null; };
+  const g = num('gamma'), b = num('brightness');
+  if (g !== null) out.gamma = g;
+  if (b !== null) out.brightness = b;
+  return out;
+}
+
+/** lightgammatable as a function: position 0..1 -> light 0..1. */
+export function engineLightCurve(x: number, s: GammaSettings): number {
+  let f = Math.pow(Math.min(1, Math.max(0, x)), s.lightGamma);
+  const br = s.brightness;
+  if (br > 1) f *= br;
+  const g3 = br <= 0 ? 0.125 : br <= 1 ? 0.125 - br * br * 0.075 : 0.05;
+  if (f <= g3) f = (f / g3) * 0.125;
+  else f = 0.125 + ((f - g3) / (1 - g3)) * 0.875;
+  return Math.min(1, Math.pow(f, 1 / s.gamma));
+}
 
 export interface GammaTables {
   settings: GammaSettings;
   /** Texture colour channel (0..255) -> displayed channel. */
   tex: Uint8Array;
-  /** Lightmap sample channel (0..255) -> gamma-corrected light 0..255 (float), before the style sum and lightScale. */
+  /** Sum of a texel's raw samples over its light styles (0 .. 255 * 4) -> shown light 0..255 (float). */
   light: Float32Array;
 }
 
-export function buildGammaTables(s: GammaSettings = DEFAULT_GAMMA): GammaTables {
-  const gamma = Math.min(3, Math.max(1.8, s.gamma));
-  const g1 = 1 / gamma;
-  const g2 = g1 * s.texGamma;
-  const br = s.brightness;
-  const g3 = br <= 0 ? 0.125 : br <= 1 ? 0.125 - br * br * 0.075 : 0.05;
+export function buildGammaTables(input: GammaSettings = DEFAULT_GAMMA): GammaTables {
+  const s = clampGammaSettings(input);
+  const g2 = s.texGamma / s.gamma;
   const tex = new Uint8Array(256);
-  const light = new Float32Array(256);
-  for (let i = 0; i < 256; i++) {
-    tex[i] = Math.max(0, Math.min(255, Math.round(255 * Math.pow(i / 255, g2))));
-    let f = Math.pow(i / 255, s.lightGamma);
-    if (br > 1) f *= br;
-    if (f <= g3) f = (f / g3) * 0.125;
-    else f = 0.125 + ((f - g3) / (1 - g3)) * 0.875;
-    light[i] = 255 * Math.pow(f, g1);
-  }
-  return { settings: { ...s, gamma }, tex, light };
+  for (let i = 0; i < 256; i++) tex[i] = Math.max(0, Math.min(255, Math.round(255 * Math.pow(i / 255, g2))));
+  const light = new Float32Array(255 * MAX_STYLES + 1);
+  for (let i = 0; i < light.length; i++) light[i] = 255 * engineLightCurve((i / 255) * s.lightScale, s);
+  return { settings: s, tex, light };
 }

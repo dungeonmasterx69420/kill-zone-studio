@@ -134,12 +134,12 @@ export function buildLightmapAtlas(bsp: BspFile, surf: FaceSurfaces, faces: numb
 
 /**
  * (Re)compute every texel of the atlas pages from the raw samples with the given light curve:
- * min(255, lightScale * sum over styles of light[sample]), with a replicated 1-texel border.
+ * light[sum over styles of the raw sample], as the engine does, with a replicated 1-texel border.
  */
 export function fillLightmapAtlas(bsp: BspFile, atlas: LightmapAtlas, tables: GammaTables): void {
   const { surf, pages } = atlas;
   const light = tables.light;
-  const scale = tables.settings.lightScale;
+  const top = light.length - 1;
   const hasLighting = bsp.lighting.length > 0;
   for (let pi = 0; pi < pages.length; pi++) {
     const { data, width } = pages[pi];
@@ -173,9 +173,9 @@ export function fillLightmapAtlas(bsp: BspFile, atlas: LightmapAtlas, tables: Ga
       } else {
         for (let s = 0; s < ns; s++) {
           const base = ofs + s * size * 3;
-          for (let i = 0; i < size * 3; i++) acc[i] += light[bsp.lighting[base + i]];
+          for (let i = 0; i < size * 3; i++) acc[i] += bsp.lighting[base + i];
         }
-        for (let i = 0; i < size * 3; i++) acc[i] = Math.min(255, acc[i] * scale);
+        for (let i = 0; i < size * 3; i++) acc[i] = light[Math.min(top, acc[i])];
       }
     }
     const bx = surf.lmX[f], by = surf.lmY[f];
@@ -212,13 +212,12 @@ export function sampleFaceLight(bsp: BspFile, surf: FaceSurfaces, tables: GammaT
   const x0 = Math.floor(fs), y0 = Math.floor(ft);
   const x1 = Math.min(x0 + 1, w - 1), y1 = Math.min(y0 + 1, h - 1);
   const ax = fs - x0, ay = ft - y0;
-  const light = tables.light, L = bsp.lighting, scale = tables.settings.lightScale;
+  const light = tables.light, L = bsp.lighting, last = light.length - 1;
   for (let c = 0; c < 3; c++) {
     const texel = (x: number, y: number) => {
       let v = 0;
-      for (let st = 0; st < ns; st++) v += light[L[ofs + st * size * 3 + (y * w + x) * 3 + c]];
-      v *= scale;
-      return v > 255 ? 255 : v;
+      for (let st = 0; st < ns; st++) v += L[ofs + st * size * 3 + (y * w + x) * 3 + c];
+      return light[Math.min(last, v)];
     };
     const top = texel(x0, y0) * (1 - ax) + texel(x1, y0) * ax;
     const bot = texel(x0, y1) * (1 - ax) + texel(x1, y1) * ax;

@@ -10,7 +10,8 @@ import type { MapModel } from '../../contract/modules.ts';
 import type { Vec3 } from '../../contract/types.ts';
 import type { GameFS } from '../../core/gamefs.ts';
 import { parseBsp, type BspFile } from '../../formats/bsp.ts';
-import { buildGammaTables, DEFAULT_GAMMA, type GammaSettings, type GammaTables } from './gamma.ts';
+import { buildGammaTables, DEFAULT_GAMMA, gammaFromCvars, type GammaSettings, type GammaTables } from './gamma.ts';
+import { readCvars } from '../../hud/formats.ts';
 import { buildLightmapAtlas, computeSurfaces, fillLightmapAtlas, type LightmapAtlas } from './lightmap.ts';
 import { loadMapTextures, type MapTextureSet } from './textures.ts';
 import { buildModelGeometry, type ModelGeometry, type SurfaceGroup } from './geometry.ts';
@@ -28,7 +29,7 @@ export type { GammaSettings, GammaTables } from './gamma.ts';
 export interface MapLoadOptions {
   /** Sky name from the demo (svc_newmovevars); overrides the worldspawn "skyname" key. */
   skyName?: string;
-  /** Colour curve; defaults are calibrated against the reference frames (see gamma.ts). */
+  /** Colour curve; without it the player's own gamma and brightness from their config files (see gamma.ts). */
   gamma?: Partial<GammaSettings>;
   /** Anisotropic filtering of world textures; the user's config has gl_ansio 0 (= 1). */
   anisotropy?: number;
@@ -390,6 +391,16 @@ function normalizeMapName(name: string): string {
  * Load maps/<mapName>.bsp with its textures, lightmaps and sky. onProgress gets 0..1.
  * The returned object implements MapModel plus setTime / setDebugView / stats.
  */
+/** The player's gamma and brightness (cstrike autoexec.cfg, config.cfg, userconfig.cfg; the last one setting a cvar wins). */
+export async function readGammaCvars(fs: GameFS): Promise<Partial<GammaSettings>> {
+  try {
+    const texts = await Promise.all(['autoexec.cfg', 'config.cfg', 'userconfig.cfg'].map((f) => (fs.readTextIfExists ? fs.readTextIfExists(f) : fs.readText(f).catch(() => null))));
+    return gammaFromCvars(readCvars(texts));
+  } catch {
+    return {};
+  }
+}
+
 export async function loadMap(fs: GameFS, mapName: string, onProgress?: (fraction: number) => void, opts: MapLoadOptions = {}): Promise<BspMap> {
   const t0 = performance.now();
   const name = normalizeMapName(mapName);
@@ -402,7 +413,7 @@ export async function loadMap(fs: GameFS, mapName: string, onProgress?: (fractio
   const t2 = performance.now();
   onProgress?.(0.35);
 
-  const gamma = buildGammaTables({ ...DEFAULT_GAMMA, ...opts.gamma });
+  const gamma = buildGammaTables({ ...DEFAULT_GAMMA, ...(opts.gamma ?? await readGammaCvars(fs)) });
   const worldspawn = bsp.entities[0] ?? {};
   const skyName = (opts.skyName || worldspawn.skyname || 'desert').toLowerCase();
   const skyPromise = loadSky(fs, skyName, gamma.tex);

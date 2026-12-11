@@ -30,9 +30,35 @@ import type { ModelLighting } from './light.ts';
 import type { DLight } from './dlights.ts';
 import { FlashBlind } from './flashblind.ts';
 
+/**
+ * Smoke grenade cloud as CS 1.6's client.dll (Steam build) makes it from the first smoke event:
+ * 18 puffs thrown out from the grenade at 375 units/s (8 at 165 units/s upward, 8 at 265, 2 at 120)
+ * that slow to 3.5 % of that speed after 0.2 s and live 20 s, and, 0.2 s after the burst, 19 puffs
+ * that stay put: 8 around it 90..110 units out and 45 up, 8 at 90 out and 60 up, 2 at 45 out and
+ * 55 up and 1 on the grenade, living 30 s. Every puff is gas_puff_01.spr 175..225 units across,
+ * grey 155..175, drawn at its full sprite alpha (it starts at 190 / 255 and reaches 255 at once) and
+ * fading out over its last seconds.
+ */
+const SMOKE_SEED_LIFE = 20;
+const SMOKE_PUFF_LIFE = 30;
+const SMOKE_BURST_DELAY = 0.2;
+const SMOKE_SEED_SPEED = 375;
+const SMOKE_SLOW = 0.035;
+const SMOKE_FADE = 5;
 /** How long a smoke cloud stays, seconds (fade in and out included). */
-export const SMOKE_LIFE = 18;
-const SMOKE_PUFFS = 34;
+export const SMOKE_LIFE = SMOKE_BURST_DELAY + SMOKE_PUFF_LIFE;
+/** The 18 thrown puffs: direction (yaw, degrees) and upward speed. */
+const SMOKE_SEEDS: { yaw: number; up: number }[] = [
+  ...[0, 45, 90, 135, 180, 225, 270, 315].map((yaw) => ({ yaw, up: 165 })),
+  ...[0, 45, 90, 135, 180, 225, 270, 315].map((yaw) => ({ yaw, up: 265 })),
+  { yaw: 45, up: 120 }, { yaw: 270, up: 120 },
+];
+/** The 19 puffs that stay put: direction, distance (a range for the first ring) and height. */
+const SMOKE_RING: { yaw: number; out: [number, number]; up: number }[] = [
+  ...[0, 45, 90, 135, 180, 225, 270, 315].map((yaw) => ({ yaw, out: [90, 110] as [number, number], up: 45 })),
+  ...[0, 45, 90, 135, 180, 225, 270, 315].map((yaw) => ({ yaw, out: [90, 90] as [number, number], up: 60 })),
+  { yaw: 45, out: [45, 45], up: 55 }, { yaw: 270, out: [45, 45], up: 55 }, { yaw: 0, out: [0, 0], up: 0 },
+];
 /** Smoke at least this opaque (sprite alpha) hides a player well enough for the x-ray to show them. */
 const SMOKE_XRAY_ALPHA = 0.1;
 /** Emission events of a grenade used as puff anchors: the ones within this time after its first. */
@@ -75,6 +101,8 @@ interface SmokeCloud {
   anchors: { t: number; o: Vec3 }[];
   /** Anchors kept after dropping the ones in mid-air (decided once a map is there). */
   grounded: { t: number; o: Vec3 }[] | null;
+  /** How far each thrown puff can go before it hits a wall (decided once a map is there). */
+  reach: number[] | null;
 }
 
 function buildSmokeClouds(effects: EffectEvent[]): SmokeCloud[] {
@@ -83,10 +111,13 @@ function buildSmokeClouds(effects: EffectEvent[]): SmokeCloud[] {
     if (e.type !== 'smoke') return;
     const d = e.data ?? {};
     const first = Number(d.bparam2 ?? 1) === 0;
+    // The first event of a grenade comes twice in the same frame (two svc_event_reliable, HLTV demos
+    // included): one grenade, one cloud.
+    if (first && clouds.some((k) => k.start === e.time && Math.hypot(e.origin[0] - k.lastO[0], e.origin[1] - k.lastO[1], e.origin[2] - k.lastO[2]) < 1)) return;
     let c = first ? undefined : clouds.find((k) => e.time - k.lastT <= 1.6
       && Math.hypot(e.origin[0] - k.lastO[0], e.origin[1] - k.lastO[1]) <= 400);
     if (!c) {
-      c = { id: i, start: e.time, anchors: [], grounded: null, lastT: e.time, lastO: e.origin };
+      c = { id: i, start: e.time, anchors: [], grounded: null, reach: null, lastT: e.time, lastO: e.origin };
       clouds.push(c);
     }
     c.lastT = e.time;
@@ -96,7 +127,7 @@ function buildSmokeClouds(effects: EffectEvent[]): SmokeCloud[] {
       c.anchors.push({ t: e.time, o: [e.origin[0] + ox, e.origin[1] + oy, e.origin[2]] });
     }
   });
-  return clouds.map(({ id, start, anchors, grounded }) => ({ id, start, anchors, grounded })).sort((a, b) => a.start - b.start);
+  return clouds.map(({ id, start, anchors, grounded, reach }) => ({ id, start, anchors, grounded, reach })).sort((a, b) => a.start - b.start);
 }
 
 function lowerBound(times: ArrayLike<number>, t: number): number {
@@ -894,41 +925,53 @@ export class EffectsRenderer {
       const g = c.anchors.filter((a) => map.traceLine([a.o[0], a.o[1], a.o[2] + 8], [a.o[0], a.o[1], a.o[2] - 48]).fraction < 1);
       c.grounded = g.length ? g : [c.anchors[c.anchors.length - 1]];
     }
-    const anchors = c.grounded ?? c.anchors;
-    const atlas = this.sprites.get('sprites/gas_puff_01.spr') ?? this.puff;
-    const b = this.batch(atlas, 'alpha', 'smoke');
-    // Each puff grows out from its anchor over 2 s; the cloud thins out over its last 4 s.
-    const fadeOut = Math.min(1, Math.max(0, (SMOKE_LIFE - age) / 4));
-    const pxScale = atlas.frames[0]?.w ?? 64;
-    const id = c.id;
-    for (let k = 0; k < SMOKE_PUFFS; k++) {
-      const an = anchors[k % anchors.length];
-      const pa = t - an.t;
-      if (pa < 0) continue;
-      const grow = Math.min(1, pa / 2);
-      const ease = 1 - (1 - grow) ** 3;
-      const fadeIn = Math.min(1, pa / 0.6);
-      const a = rand(id, k * 7) * Math.PI * 2;
-      const r = Math.sqrt(rand(id, k * 7 + 1)) * 115;
-      const h = rand(id, k * 7 + 2) * 95;
-      const size = 150 + rand(id, k * 7 + 3) * 90;           // world units across
-      const grey = 0.62 + rand(id, k * 7 + 4) * 0.14;
-      const drift = (rand(id, k * 7 + 5) - 0.5) * 2;
-      const p: Vec3 = [
-        an.o[0] + Math.cos(a) * r * ease + drift * pa * 0.6,
-        an.o[1] + Math.sin(a) * r * ease + drift * pa * 0.4,
-        an.o[2] + 10 + h * ease,
-      ];
-      b.add({
-        center: p,
-        scale: (size * (0.45 + 0.55 * ease)) / pxScale,
-        frame: k % Math.max(1, atlas.frames.length),
-        roll: rand(id, k * 7 + 6) * 360 + pa * drift * 4,
-        color: [grey, grey, grey],
-        alpha: Math.min(1, 1.6 * fadeIn * fadeOut),
-        orient: 'parallel',
+    const o = (c.grounded ?? c.anchors)[0].o;
+    if (!c.reach && map) {
+      // The thrown puffs collide with the world: each stops where its path meets a wall.
+      const far = SMOKE_SEED_SPEED * SMOKE_BURST_DELAY + SMOKE_SEED_SPEED * SMOKE_SLOW * (SMOKE_SEED_LIFE - SMOKE_BURST_DELAY);
+      c.reach = SMOKE_SEEDS.map((sd) => {
+        const a = (sd.yaw * Math.PI) / 180;
+        const z = o[2] + sd.up * SMOKE_BURST_DELAY;
+        const tr = map.traceLine([o[0], o[1], z], [o[0] + Math.cos(a) * far, o[1] + Math.sin(a) * far, z]);
+        return Math.max(0, tr.fraction * far - 16);
       });
     }
+    const atlas = this.sprites.get('sprites/gas_puff_01.spr') ?? this.puff;
+    const b = this.batch(atlas, 'alpha', 'smoke');
+    const pxScale = atlas.frames[0]?.w ?? 64;
+    const frames = Math.max(1, atlas.frames.length);
+    const id = c.id;
+    const add = (k: number, p: Vec3, pa: number, life: number, fps: number) => {
+      if (pa < 0 || pa >= life) return;
+      const fadeOut = Math.min(1, (life - pa) / SMOKE_FADE);
+      const grey = (155 + rand(id, k * 7 + 4) * 20) / 255;
+      const spin = (rand(id, k * 7 + 5) - 0.5) * 2;
+      b.add({
+        center: p,
+        scale: (175 + rand(id, k * 7 + 3) * 50) / pxScale,
+        frame: Math.floor(rand(id, k * 7 + 6) * frames + pa * fps) % frames,
+        roll: rand(id, k * 7 + 2) * 360 + pa * spin,
+        color: [grey, grey, grey],
+        alpha: Math.min(1, 190 / 255 + pa * 2.5) * fadeOut,
+        orient: 'parallel',
+      });
+    };
+    SMOKE_SEEDS.forEach((sd, k) => {
+      const a = (sd.yaw * Math.PI) / 180;
+      const fast = Math.min(age, SMOKE_BURST_DELAY);
+      const slow = Math.max(0, age - SMOKE_BURST_DELAY) * SMOKE_SLOW;
+      const d = Math.min(SMOKE_SEED_SPEED * (fast + slow), c.reach?.[k] ?? Infinity);
+      // Height: the rise of the fast 0.2 s only (whether they keep rising slowly is not known; they
+      // would leave the room otherwise).
+      const p: Vec3 = [o[0] + Math.cos(a) * d, o[1] + Math.sin(a) * d, o[2] + sd.up * fast];
+      add(k, p, age, SMOKE_SEED_LIFE, 15 + rand(id, k * 7 + 1) * 10);
+    });
+    SMOKE_RING.forEach((r, j) => {
+      const k = SMOKE_SEEDS.length + j;
+      const a = (r.yaw * Math.PI) / 180;
+      const d = r.out[0] + rand(id, k * 7 + 1) * (r.out[1] - r.out[0]);
+      add(k, [o[0] + Math.cos(a) * d, o[1] + Math.sin(a) * d, o[2] + r.up], age - SMOKE_BURST_DELAY, SMOKE_PUFF_LIFE, 0);
+    });
   }
 
   /** TE_SMOKE (dark puff after an HE grenade): alpha sprite rising 30 units/s, scale / 10, one pass of its frames. */

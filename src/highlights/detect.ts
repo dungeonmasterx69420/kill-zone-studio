@@ -56,18 +56,18 @@ const EYE_SLACK = 4;
 const SCOPE_BEFORE = 0.4;
 const SCOPE_AFTER = 0.15;
 
-/** Smoke as the renderer draws it (src/render/effects.ts): a cloud lasts SMOKE_LIFE seconds from the
- *  grenade's first smoke event, puffs grow out from anchors (the grenade's positions in its first
- *  SMOKE_ANCHOR_SPAN seconds) up to 115 units sideways and 10..105 units up, each 150..240 across. */
-const SMOKE_LIFE = 18;
+/** Smoke as the renderer draws it (src/render/effects.ts, the game's own layout): a ring of puffs
+ *  90..110 units around the grenade at 45..60 units up lasts 30.2 s from its first smoke event, each
+ *  175..225 across; the thrown puffs further out are thinner and not counted. */
+const SMOKE_LIFE = 30.2;
 const SMOKE_ANCHOR_SPAN = 3.5;
-/** The dense part of a cloud: a cylinder around each anchor. Smaller than the drawn puffs on purpose. */
-const SMOKE_RADIUS = 110;
+/** The dense part of a cloud: a cylinder around the grenade. Smaller than the drawn puffs on purpose. */
+const SMOKE_RADIUS = 150;
 const SMOKE_BOTTOM = -30;
-const SMOKE_TOP = 160;
+const SMOKE_TOP = 150;
 /** Count a cloud only once it has grown (seconds after its first event) and before it thins out. */
-const SMOKE_GROWN = 1.5;
-const SMOKE_THIN = 3;
+const SMOKE_GROWN = 1;
+const SMOKE_THIN = 5;
 /** The line must run at least this far inside the smoke. */
 const SMOKE_MIN_INSIDE = 32;
 
@@ -260,7 +260,7 @@ function isThroughSmoke(tl: DemoTimeline, c: TlCache, kill: KillEvent, map: Trac
       const g = s.anchors.filter((a) => map.traceLine(add(a.o, 0, 0, 8), add(a.o, 0, 0, -48)).fraction < 1);
       s.grounded = g.length ? g : [s.anchors[s.anchors.length - 1]];
     }
-    for (const a of s.grounded ?? s.anchors) if (t - a.t >= 1) anchors.push(a.o);
+    anchors.push((s.grounded ?? s.anchors)[0].o); // the cloud centres on the grenade where it went off
   }
   if (!anchors.length) return false;
   const len = Math.hypot(victim[0] - eye[0], victim[1] - eye[1], victim[2] - eye[2]);
