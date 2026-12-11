@@ -1,7 +1,7 @@
 {
   "name": "killzone-demo-studio",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Watch Counter-Strike 1.6 demos in 3D and cut raw clips from them, with optional editing tools",
   "license": "MIT",
   "author": "dungeonmasterx69420",

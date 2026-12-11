@@ -4,6 +4,22 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-11
+
+### Added
+
+- First-person weapon animations for every player, not only the one who recorded the demo: drawing
+  a weapon, reloads (shotguns shell by shell), pulling the pin and throwing grenades, knife slashes
+  and stabs, and planting the bomb. Shots cycle through the weapon's shot animations.
+
+### Changed
+
+- Lighting uses the gamma and brightness from your own Counter-Strike config, with the game's own
+  formula, so dark corners look as bright as they do in the game.
+- Smoke grenade clouds are built like the game builds them: puffs thrown outward plus two rings
+  around the grenade. They last about 30 seconds and thin out at the edges as in the game. Each
+  grenade used to draw two clouds on top of each other.
+
 ## [1.0.2] - 2026-12-11
 
 ### Fixed
