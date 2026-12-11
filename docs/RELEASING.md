@@ -77,7 +77,10 @@ signs files that the Release workflow uploads.
 
 ### How a signed release is built
 
-1. `npm run dist:program` builds the program folder `release\win-unpacked` (no installer yet).
+1. `npm run dist:program` builds the program folder `release\win-unpacked` (no installer yet) and
+   writes `resources\app-update.yml` into it (`tools/write-update-config.ts`). electron-builder
+   only writes that file while it makes an installer in one go, and without it the installed
+   program cannot check for updates.
 2. The workflow uploads `Kill-Zone Demo Studio.exe` and sends a signing request to SignPath.
 3. The owner approves the request on signpath.io (each request waits up to an hour). The signed
    file is checked and copied back into `release\win-unpacked`.

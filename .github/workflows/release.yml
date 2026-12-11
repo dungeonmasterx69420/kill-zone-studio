@@ -133,6 +133,9 @@ jobs:
             $sig = Get-AuthenticodeSignature -LiteralPath $exe
             if ($sig.Status -ne 'Valid') { throw "The installed program is not signed: $($sig.Status)" }
           }
+          # without this file the installed program cannot check for updates
+          $updateYml = Join-Path (Split-Path $exe) 'resources\app-update.yml'
+          if (-not (Select-String -LiteralPath $updateYml -Pattern '^repo: kill-zone-studio$' -Quiet)) { throw "The installed program has no usable $updateYml" }
           ./tools/smoke-windows.ps1 -Exe $exe -Version $env:VERSION
 
       - name: Publish the GitHub Release
