@@ -175,6 +175,10 @@ void main() {
   vec4 t = texture2D(map, vUv);
 #if defined(ADDITIVE)
   gl_FragColor = vec4(t.rgb * vColor.rgb * (vColor.a * t.a), 1.0);
+#elif defined(OCCLUDE)
+  // x-ray occluder: only the thick part of the sprite counts as hiding what is behind it
+  if (t.a * vColor.a < OCCLUDE) discard;
+  gl_FragColor = vec4(0.0);
 #else
   if (t.a * vColor.a < 0.004) discard;
   gl_FragColor = vec4(t.rgb * vColor.rgb, t.a * vColor.a);
@@ -207,6 +211,8 @@ export class BillboardBatch {
   private geo = new THREE.BufferGeometry();
 
   readonly blend: 'additive' | 'alpha';
+  /** Twin of the quads for the x-ray scene (see occluder()), or null. */
+  private occ: THREE.Mesh | null = null;
 
   constructor(atlas: SpriteAtlas, blend: 'additive' | 'alpha', opts: { depthTest?: boolean; polygonOffset?: boolean } = {}) {
     this.atlas = atlas;
@@ -247,6 +253,38 @@ export class BillboardBatch {
     this.geo.setIndex(new THREE.BufferAttribute(idx, 1));
     this.geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Infinity);
     this.mesh.geometry = this.geo;
+    if (this.occ) this.occ.geometry = this.geo;
+  }
+
+  /**
+   * A twin of these quads for the x-ray scene: where the sprite is thicker than `minAlpha` and in
+   * front of everything else, it clears the x-ray's "player visible" stencil, so a player hidden only
+   * by it (smoke) glows like one hidden by a wall. Draw it after the x-ray marker, before the depth reset.
+   */
+  occluder(minAlpha: number, renderOrder: number): THREE.Mesh {
+    if (this.occ) return this.occ;
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: BB_VERTEX,
+      fragmentShader: BB_FRAGMENT,
+      defines: { OCCLUDE: minAlpha.toFixed(3) },
+      uniforms: { map: { value: this.atlas.texture } },
+      colorWrite: false,
+      depthWrite: false,
+      depthTest: true,
+      side: THREE.DoubleSide,
+    });
+    mat.stencilWrite = true;
+    mat.stencilFunc = THREE.AlwaysStencilFunc;
+    mat.stencilRef = 0;
+    mat.stencilFail = THREE.KeepStencilOp;
+    mat.stencilZFail = THREE.KeepStencilOp;
+    mat.stencilZPass = THREE.ZeroStencilOp;
+    this.occ = new THREE.Mesh(this.geo, mat);
+    this.occ.frustumCulled = false;
+    this.occ.matrixAutoUpdate = false;
+    this.occ.renderOrder = renderOrder;
+    this.occ.visible = this.mesh.visible;
+    return this.occ;
   }
 
   clear(): void {
@@ -263,6 +301,7 @@ export class BillboardBatch {
   build(camera: THREE.Camera): void {
     const items = this.items;
     this.mesh.visible = items.length > 0;
+    if (this.occ) this.occ.visible = this.mesh.visible;
     if (!items.length) return;
     this.ensure(items.length);
     const cp = camera.position;
@@ -321,5 +360,9 @@ export class BillboardBatch {
     this.geo.dispose();
     (this.mesh.material as THREE.Material).dispose();
     this.mesh.removeFromParent();
+    if (this.occ) {
+      (this.occ.material as THREE.Material).dispose();
+      this.occ.removeFromParent();
+    }
   }
 }

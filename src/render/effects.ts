@@ -33,6 +33,8 @@ import { FlashBlind } from './flashblind.ts';
 /** How long a smoke cloud stays, seconds (fade in and out included). */
 export const SMOKE_LIFE = 18;
 const SMOKE_PUFFS = 34;
+/** Smoke at least this opaque (sprite alpha) hides a player well enough for the x-ray to show them. */
+const SMOKE_XRAY_ALPHA = 0.1;
 /** Emission events of a grenade used as puff anchors: the ones within this time after its first. */
 const SMOKE_ANCHOR_SPAN = 3.5;
 const MUZZLE_TIME = 0.035;
@@ -259,6 +261,8 @@ export class EffectsRenderer {
   private vmScene: THREE.Object3D;
   private fs: GameFS;
   private batches = new Map<string, BillboardBatch>();
+  /** Goes into the viewer's x-ray scene: smoke that hides players from the x-ray marker (see smoke()). */
+  readonly xrayOccluders = new THREE.Group();
   private streaks = new StreakBatch();
   private decals: DecalLibrary;
   private decalBatch: DecalBatch;
@@ -372,13 +376,16 @@ export class EffectsRenderer {
     this.decalSig = '';
   }
 
-  private batch(atlas: SpriteAtlas, blend: 'additive' | 'alpha', where: 'world' | 'view' | 'ground' = 'world'): BillboardBatch {
+  /** 'smoke': smoke grenade clouds, which also hide players from the x-ray's "visible" test. */
+  private batch(atlas: SpriteAtlas, blend: 'additive' | 'alpha', where: 'world' | 'view' | 'ground' | 'smoke' = 'world'): BillboardBatch {
     const key = `${atlas.path}|${blend}|${where}`;
     let b = this.batches.get(key);
     if (!b) {
       b = new BillboardBatch(atlas, blend, { polygonOffset: where === 'ground' });
       if (where === 'ground') b.mesh.renderOrder = -5;
       (where === 'view' ? this.vmScene : this.scene).add(b.mesh);
+      // after the x-ray marker (-2000), before the viewer's depth reset (-1000)
+      if (where === 'smoke') this.xrayOccluders.add(b.occluder(SMOKE_XRAY_ALPHA, -1500));
       this.batches.set(key, b);
     }
     return b;
@@ -889,7 +896,7 @@ export class EffectsRenderer {
     }
     const anchors = c.grounded ?? c.anchors;
     const atlas = this.sprites.get('sprites/gas_puff_01.spr') ?? this.puff;
-    const b = this.batch(atlas, 'alpha');
+    const b = this.batch(atlas, 'alpha', 'smoke');
     // Each puff grows out from its anchor over 2 s; the cloud thins out over its last 4 s.
     const fadeOut = Math.min(1, Math.max(0, (SMOKE_LIFE - age) / 4));
     const pxScale = atlas.frames[0]?.w ?? 64;

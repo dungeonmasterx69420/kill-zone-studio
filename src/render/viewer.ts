@@ -6,7 +6,8 @@
 //   2. main scene: world, brush entities, studio models, corpses, sprites and effects;
 //   3. x-ray (option): living players and their weapons write stencil 1 where they pass the depth
 //      test of the finished picture (pulled 12 units towards the camera, so feet in the floor do not
-//      count as hidden); depth is reset to far wherever the stencil is not 1; then the players'
+//      count as hidden); thick smoke in front of them clears the stencil again (smoke hides a player
+//      as well as a wall); depth is reset to far wherever the stencil is not 1; then the players'
 //      depth, then their team coloured silhouettes with a fresnel rim where depth matches. So only
 //      parts really hidden behind something glow, and each pixel shows the nearest hidden surface once;
 //   4. depth cleared, first-person weapon with the same fov (hidden when scoped or not in first person);
@@ -93,6 +94,7 @@ export class Viewer implements ViewerApi {
     this.players = new PlayerRenderer(this.studio, this.scene, this.xrayScene);
     this.entities = new EntityRenderer(this.studio, this.scene);
     this.effects = new EffectsRenderer(this.sprites, this.scene, this.vmScene, fs, this.studio);
+    this.xrayScene.add(this.effects.xrayOccluders);
     this.viewModel = new ViewModelRenderer(this.studio, this.vmScene);
     for (const s of [this.skyScene, this.scene, this.xrayScene, this.vmScene]) {
       s.matrixWorldAutoUpdate = true;
