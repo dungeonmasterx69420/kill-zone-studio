@@ -404,6 +404,8 @@ export class DemoParser {
   protected lifeCustom = new GrowU8();
   protected lifeLastState: (Float64Array | null)[] = [];
   protected kFrame = new GrowU32(4096);
+  /** Life of each key, in arrival order (keys of lives that move at the same time interleave). */
+  protected kLife = new GrowU32(4096);
   protected kox = new GrowF32(4096); private koy = new GrowF32(4096); private koz = new GrowF32(4096);
   protected kax = new GrowF32(4096); private kay = new GrowF32(4096); private kaz = new GrowF32(4096);
   protected kModel = new GrowU16(4096); private kSeq = new GrowU16(4096);
@@ -1481,6 +1483,7 @@ export class DemoParser {
     this.lifeKeyN.a[life]++;
     this.lifeLastState[life] = s;
     this.kFrame.push(fi);
+    this.kLife.push(life);
     this.kox.push(s[ef.ox]); this.koy.push(s[ef.oy]); this.koz.push(s[ef.oz]);
     this.kax.push(s[ef.ax]); this.kay.push(s[ef.ay]); this.kaz.push(s[ef.az]);
     this.kModel.push(s[ef.model]); this.kSeq.push(s[ef.seq]); this.kFrameNo.push(s[ef.frame]);
@@ -1787,7 +1790,7 @@ export class DemoParser {
       serverTime: this.serverTimes,
       pov: this.pov,
       tracks,
-      ents: {
+      ents: groupKeysByLife(this.kLife.done(), {
         lifeIndex: this.lifeIndex.done(), lifeStart: this.lifeStart.done(), lifeEnd: this.lifeEnd.done(),
         lifeKey0: this.lifeKey0.done(), lifeKeyN: this.lifeKeyN.done(), lifeCustom: this.lifeCustom.done(),
         kFrame: this.kFrame.done(), kox: this.kox.done(), koy: this.koy.done(), koz: this.koz.done(),
@@ -1796,7 +1799,7 @@ export class DemoParser {
         kAnimtime: this.kAnimtime.done(), kSkin: this.kSkin.done(), kBody: this.kBody.done(), kScale: this.kScale.done(),
         kEffects: this.kEffects.done(), kRmode: this.kRmode.done(), kRamt: this.kRamt.done(), kRfx: this.kRfx.done(),
         kColor: this.kColor.done(), kMovetype: this.kMovetype.done(), kOwner: this.kOwner.done(), kAiment: this.kAiment.done(),
-      },
+      }),
       resources: { models: fillBrush(this.models), sounds: fillBrush(this.sounds), events: fillBrush(this.events), decals: fillBrush(this.decals) },
       msgs: this.msgs,
       hud: this.hud,
@@ -1826,4 +1829,34 @@ export class DemoParser {
 
 export function parseRaw(bytes: Uint8Array, opts: RawOptions = {}): RawDemo {
   return new DemoParser(bytes, opts).run();
+}
+
+/** Keys arrive in demo order, so two entities moving in the same frames (two guns dropped at once,
+ *  a grenade in flight while a gun falls) interleave. The timeline reads a life's keys as the run
+ *  lifeKey0 .. lifeKey0 + lifeKeyN - 1, so put each life's keys together, in their original order. */
+export function groupKeysByLife(kLife: Uint32Array, e: EntRaw): EntRaw {
+  const nLives = e.lifeIndex.length, nKeys = kLife.length;
+  const start = new Uint32Array(nLives);
+  for (let l = 0, at = 0; l < nLives; l++) { start[l] = at; at += e.lifeKeyN[l]; }
+  let sorted = true;
+  for (let l = 0; l < nLives && sorted; l++) if (e.lifeKeyN[l] && e.lifeKey0[l] !== start[l]) sorted = false;
+  if (sorted) return e;
+  const to = new Uint32Array(nKeys);
+  const next = start.slice();
+  for (let k = 0; k < nKeys; k++) to[k] = next[kLife[k]]++;
+  const perm = <T extends Uint8Array | Uint16Array | Int16Array | Uint32Array | Int32Array | Float32Array>(a: T, w = 1): T => {
+    const out = new (a.constructor as new (n: number) => T)(a.length);
+    for (let k = 0; k < nKeys; k++) for (let c = 0; c < w; c++) out[to[k] * w + c] = a[k * w + c];
+    return out;
+  };
+  return {
+    ...e,
+    lifeKey0: start,
+    kFrame: perm(e.kFrame), kox: perm(e.kox), koy: perm(e.koy), koz: perm(e.koz),
+    kax: perm(e.kax), kay: perm(e.kay), kaz: perm(e.kaz),
+    kModel: perm(e.kModel), kSeq: perm(e.kSeq), kFrameNo: perm(e.kFrameNo), kFramerate: perm(e.kFramerate),
+    kAnimtime: perm(e.kAnimtime), kSkin: perm(e.kSkin), kBody: perm(e.kBody), kScale: perm(e.kScale),
+    kEffects: perm(e.kEffects), kRmode: perm(e.kRmode), kRamt: perm(e.kRamt), kRfx: perm(e.kRfx),
+    kColor: perm(e.kColor, 3), kMovetype: perm(e.kMovetype), kOwner: perm(e.kOwner), kAiment: perm(e.kAiment),
+  };
 }
