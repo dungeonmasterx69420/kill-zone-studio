@@ -58,6 +58,10 @@ Download the latest version from the
 may show "Windows protected your PC". Click **More info**, then **Run anyway**. If you would rather
 not trust a prebuilt file, [build it from source](#build-from-source).
 
+**Code signing policy:** free code signing provided by [SignPath.io](https://about.signpath.io),
+certificate by [SignPath Foundation](https://signpath.org). What gets signed, who approves it and
+the privacy policy are in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
+
 ## How to use it
 
 1. **Load a demo.** Click **Open Demo...** at the top left. It has two tabs:

@@ -24,6 +24,8 @@
     "start": "node server/main.ts",
     "app": "npm run build && npm run build:electron && electron .",
     "dist": "npm run build && npm run build:electron && electron-builder --win --publish never",
+    "dist:program": "npm run build && npm run build:electron && electron-builder --win --dir --publish never",
+    "dist:packages": "electron-builder --win --prepackaged release/win-unpacked --publish never",
     "typecheck": "tsc --noEmit",
     "parse": "node tools/parse-demo.ts",
     "test": "node test/run-all.ts"

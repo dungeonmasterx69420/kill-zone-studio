@@ -30,8 +30,11 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      - name: Build the program
+        run: npm run dist:program
+
       - name: Build installer and portable zip
-        run: npm run dist
+        run: npm run dist:packages
 
       - name: Launch the built program (portable build)
         shell: pwsh
