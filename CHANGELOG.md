@@ -4,6 +4,13 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.2] - 2026-12-11
+
+### Fixed
+
+- Checking for updates no longer fails with "unexpected error". Copies of 1.0.0 and 1.0.1 cannot
+  find this update by themselves: install 1.0.2 once by hand, later updates arrive on their own.
+
 ## [1.0.1] - 2026-12-11
 
 ### Fixed
