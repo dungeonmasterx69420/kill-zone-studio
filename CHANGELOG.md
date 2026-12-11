@@ -4,6 +4,13 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-11
+
+### Fixed
+
+- X-ray now shows players hidden inside or behind smoke, not only players behind walls.
+- Dropped guns and the bomb no longer float in the air; they rest on the floor.
+
 ## [1.0.0] - 2026-12-10
 
 First public open-source release.
@@ -25,4 +32,5 @@ First public open-source release.
 - No account or sign-in needed. Own demos open and export without any connection; the only network
   requests are the kill-zone.net tab and the update check of the installed version.
 
+[1.0.1]: https://github.com/dungeonmasterx69420/kill-zone-studio/releases/tag/v1.0.1
 [1.0.0]: https://github.com/dungeonmasterx69420/kill-zone-studio/releases/tag/v1.0.0
