@@ -10,11 +10,9 @@ without any connection, using the game files of your own Counter-Strike 1.6 inst
 kill-zone.net tab also lists the public pug matches of the kill-zone.net stats site and downloads
 their HLTV demos for you.
 
-> **Screenshots:** _placeholder, real screenshots of the 3D view and the highlights editor are
-> coming soon._
->
-> <!-- SCREENSHOT PLACEHOLDER: main window with a demo open (3D view, players, rounds, highlights) -->
-> <!-- SCREENSHOT PLACEHOLDER: highlights editor timeline with an effect range -->
+![Main window: an HLTV demo of de_inferno in first person, x-ray on, with the players, rounds and highlights lists](docs/screenshots/main-window.png)
+
+![Highlights editor: a 4K highlight picked, with x-ray and slow motion ranges on the effect lanes](docs/screenshots/highlights-editor.png)
 
 ## What it does
 
