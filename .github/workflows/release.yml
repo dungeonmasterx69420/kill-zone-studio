@@ -6,11 +6,16 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release:
-    name: Build and publish the Windows release
+    name: Build, sign and publish the Windows release
     runs-on: windows-latest
+    env:
+      # Signing runs when the SignPath settings are there (see docs/RELEASING.md); without them
+      # the release is built and published unsigned.
+      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -36,8 +41,84 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      - name: Build the program
+        run: npm run dist:program
+
+      - name: Upload the program for signing
+        id: unsigned-program
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-program
+          path: release/win-unpacked/Kill-Zone Demo Studio.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the program
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.unsigned-program.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: release/signed-program
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
+
+      - name: Put the signed program back
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $signed = "release/signed-program/Kill-Zone Demo Studio.exe"
+          $sig = Get-AuthenticodeSignature -LiteralPath $signed
+          if ($sig.Status -ne 'Valid') { throw "The signed program has no valid signature: $($sig.Status) $($sig.StatusMessage)" }
+          Copy-Item -LiteralPath $signed -Destination "release/win-unpacked/Kill-Zone Demo Studio.exe" -Force
+          "Signed by: $($sig.SignerCertificate.Subject)"
+
       - name: Build installer and portable zip
-        run: npm run dist
+        run: npm run dist:packages
+
+      - name: Upload the installer for signing
+        id: unsigned-installer
+        if: env.SIGN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-installer
+          path: release/Kill-Zone-Demo-Studio-Setup-${{ env.VERSION }}.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign the installer
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: release/signed-installer
+          parameters: |
+            version: ${{ toJSON(env.VERSION) }}
+
+      - name: Put the signed installer back and update latest.yml
+        if: env.SIGN == 'true'
+        shell: pwsh
+        run: |
+          $name = "Kill-Zone-Demo-Studio-Setup-$env:VERSION.exe"
+          $sig = Get-AuthenticodeSignature -LiteralPath "release/signed-installer/$name"
+          if ($sig.Status -ne 'Valid') { throw "The signed installer has no valid signature: $($sig.Status) $($sig.StatusMessage)" }
+          Copy-Item -LiteralPath "release/signed-installer/$name" -Destination "release/$name" -Force
+          node tools/refresh-update-info.ts $env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw "refresh-update-info failed" }
 
       - name: Launch the built program (portable build)
         shell: pwsh
@@ -48,6 +129,10 @@ jobs:
         run: |
           Start-Process -FilePath "release/Kill-Zone-Demo-Studio-Setup-$env:VERSION.exe" -ArgumentList '/S' -Wait
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\killzone-demo-studio\Kill-Zone Demo Studio.exe'
+          if ($env:SIGN -eq 'true') {
+            $sig = Get-AuthenticodeSignature -LiteralPath $exe
+            if ($sig.Status -ne 'Valid') { throw "The installed program is not signed: $($sig.Status)" }
+          }
           ./tools/smoke-windows.ps1 -Exe $exe -Version $env:VERSION
 
       - name: Publish the GitHub Release

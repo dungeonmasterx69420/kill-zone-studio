@@ -70,7 +70,60 @@ shows a window or message box.
 
 ## Code signing
 
-The builds are not code-signed, so Windows SmartScreen shows "Windows protected your PC" the first
-time; "More info" then "Run anyway" starts it. A code-signing certificate removes that. If one is
-added later, keep it out of the repository: store it as GitHub Actions secrets (`CSC_LINK`,
-`CSC_KEY_PASSWORD`) and pass them to electron-builder in the release workflow.
+Releases are signed through the [SignPath Foundation](https://signpath.org) free open-source
+program; the rules the project follows are in [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md).
+No certificate or key is kept in this repository or on any computer: SignPath holds the key and
+signs files that the Release workflow uploads.
+
+### How a signed release is built
+
+1. `npm run dist:program` builds the program folder `release\win-unpacked` (no installer yet).
+2. The workflow uploads `Kill-Zone Demo Studio.exe` and sends a signing request to SignPath.
+3. The owner approves the request on signpath.io (each request waits up to an hour). The signed
+   file is checked and copied back into `release\win-unpacked`.
+4. `npm run dist:packages` builds the installer and the portable zip around the signed program.
+5. The installer goes through steps 2 and 3 the same way.
+6. `node tools/refresh-update-info.ts <version>` rebuilds the installer's `.blockmap` and the sha512
+   and size in `latest.yml`, because signing changed the installer after electron-builder wrote them.
+7. The tests start the program, install it, check that the installed program is signed, and the
+   release is published.
+
+So every signed release needs two approvals on signpath.io while the workflow runs.
+
+### Settings
+
+When the repository variable `SIGNPATH_ORGANIZATION_ID` is empty, the signing steps are skipped and
+the release is published unsigned. To turn signing on, add under Settings, Secrets and variables,
+Actions:
+
+| Kind | Name | Value |
+|---|---|---|
+| Secret | `SIGNPATH_API_TOKEN` | API token of a SignPath user that may submit signing requests |
+| Variable | `SIGNPATH_ORGANIZATION_ID` | the organization id shown on signpath.io |
+| Variable | `SIGNPATH_PROJECT_SLUG` | the project slug, for example `kill-zone-studio` |
+| Variable | `SIGNPATH_SIGNING_POLICY_SLUG` | `release-signing` (or `test-signing` while testing) |
+| Variable | `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG` | the artifact configuration below |
+
+The artifact configuration on signpath.io (both uploads are a zip with one `.exe` in it):
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="*.exe" product-name="Kill-Zone Demo Studio">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
+```
+
+If SignPath asks for the version to be checked too: both files carry the file version `<version>`
+(for example `1.0.0`), but the product version is `1.0.0.0` in the program and `1.0.0` in the
+installer, so check the file version, not the product version.
+
+### Build a test copy without signing
+
+`npm run dist` still builds everything in one go, unsigned, as before.
