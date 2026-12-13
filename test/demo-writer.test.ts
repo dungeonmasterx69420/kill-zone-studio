@@ -15,7 +15,6 @@ import { finalize } from '../src/demo/finalize.ts';
 import { Timeline } from '../src/demo/timeline.ts';
 import { trimDemo, type TrimResult } from '../src/demo/writer.ts';
 import { demoRangeOf } from '../src/highlights/demoexport.ts';
-import type { Highlight } from '../src/highlights/types.ts';
 
 let passed = 0;
 let failed = 0;
@@ -239,10 +238,7 @@ for (const file of demos) {
 
   test(`${name}: clip with internal cuts exports first kept to last kept`, () => {
     const mid = (t0 + t1) / 2 + 37;
-    const h = {
-      start: mid, end: mid + 30, cuts: [mid + 5, mid + 12, mid + 18, mid + 25], removed: [[mid, mid + 5], [mid + 13, mid + 17], [mid + 26, mid + 29]] as [number, number][],
-    } as Highlight;
-    const range = demoRangeOf(h);
+    const range = demoRangeOf([{ start: mid + 5, end: mid + 13 }, { start: mid + 17, end: mid + 25 }]);
     assert.equal(range.hasCuts, true);
     assert.ok(Math.abs(range.start - (mid + 5)) < 1e-9 && Math.abs(range.end - (mid + 25)) < 1e-9, `range ${range.start - mid}..${range.end - mid}`);
     const r = trimDemo(bytes, { start: range.start, end: range.end });

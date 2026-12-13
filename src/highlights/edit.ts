@@ -1,90 +1,34 @@
-// Edits on a highlight, as plain data changes: trim, split, delete or restore a piece, effects,
-// reset to raw, and turning highlights into a render job for the preview and the export.
+// Edits as plain data changes. On a clip: its rough cut (start and end). On the movie: add and
+// remove clips, split, trim, delete and reorder items, effects, transitions and markers. And
+// turning the movie (or one clip) into a render job for the preview and the export.
 // Pure functions (no DOM), so the tests run them in Node.
 import type { DemoTimeline, Vec3 } from '../contract/types.ts';
 import { coverageOf } from '../demo/analysis.ts';
 import {
   TRANSITION_SECONDS,
-  type EffectType, type Highlight, type HighlightEffect, type RenderClip, type RenderJob, type StitchTransition,
+  type DraftItem, type EffectType, type Highlight, type HighlightEffect, type Movie, type MovieItem, type MovieMarker,
+  type RenderClip, type RenderJob, type StitchTransition,
 } from './types.ts';
 
-/** Shortest piece, trim and effect (demo seconds). */
+/** Shortest clip, item and effect (demo seconds). */
 export const MIN_PIECE = 0.1;
 
-export interface Piece { start: number; end: number; removed: boolean }
+// ---------------------------------------------------------------- ids
 
-/** The pieces of a highlight between its edges and cuts, in order. */
-export function pieces(h: Highlight): Piece[] {
-  const bounds = [h.start, ...h.cuts.filter((c) => c > h.start && c < h.end), h.end];
-  const out: Piece[] = [];
-  for (let i = 0; i + 1 < bounds.length; i++) {
-    const a = bounds[i], b = bounds[i + 1];
-    const mid = (a + b) / 2;
-    out.push({ start: a, end: b, removed: h.removed.some(([x, y]) => mid >= x && mid <= y) });
-  }
-  return out;
+let idSeq = 0;
+export function newId(prefix: string): string {
+  idSeq = (idSeq + 1) % 1e6;
+  return `${prefix}${Date.now().toString(36)}${idSeq.toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
 }
 
-export function keptPieces(h: Highlight): Piece[] {
-  return pieces(h).filter((p) => !p.removed && p.end - p.start > 1e-6);
+export function round3(x: number): number {
+  return Math.round(x * 1000) / 1000;
 }
 
-/** Demo seconds left after deleted pieces. */
-export function keptLength(h: Highlight): number {
-  return keptPieces(h).reduce((n, p) => n + p.end - p.start, 0);
-}
+// ---------------------------------------------------------------- the rough cut of a clip
 
-/** Index of the piece containing demo time t (the nearest one outside the range). */
-export function pieceAt(h: Highlight, t: number): number {
-  const ps = pieces(h);
-  for (let i = 0; i < ps.length; i++) if (t < ps[i].end || i === ps.length - 1) return i;
-  return ps.length - 1;
-}
-
-/** Split at t. False when t is outside or too close to an edge or another cut. */
-export function splitAt(h: Highlight, t: number): boolean {
-  if (!(t > h.start + MIN_PIECE / 2 && t < h.end - MIN_PIECE / 2)) return false;
-  if (h.cuts.some((c) => Math.abs(c - t) < MIN_PIECE / 2)) return false;
-  // a split inside a deleted piece keeps both halves deleted
-  h.cuts = [...h.cuts, round3(t)].sort((a, b) => a - b);
-  return true;
-}
-
-/** Remove the cut nearest to t; the two pieces join (deleted only if both were). */
-export function removeCut(h: Highlight, t: number): boolean {
-  if (!h.cuts.length) return false;
-  let best = 0;
-  for (let i = 1; i < h.cuts.length; i++) if (Math.abs(h.cuts[i] - t) < Math.abs(h.cuts[best] - t)) best = i;
-  const ps = pieces(h);
-  const left = ps[best], right = ps[best + 1];
-  h.cuts = h.cuts.filter((_, i) => i !== best);
-  if (left && right && left.removed !== right.removed) {
-    // a kept piece joined with a deleted one: the joined piece is kept
-    h.removed = h.removed.filter(([x, y]) => !overlaps(x, y, left.start, right.end));
-  }
-  return true;
-}
-
-export function deletePiece(h: Highlight, index: number): boolean {
-  const ps = pieces(h);
-  const p = ps[index];
-  if (!p || p.removed) return false;
-  // never delete the last kept piece: the highlight would be empty
-  if (ps.filter((x) => !x.removed).length <= 1) return false;
-  h.removed = [...h.removed, [round3(p.start), round3(p.end)]];
-  return true;
-}
-
-export function restorePiece(h: Highlight, index: number): boolean {
-  const p = pieces(h)[index];
-  if (!p || !p.removed) return false;
-  const mid = (p.start + p.end) / 2;
-  h.removed = h.removed.filter(([x, y]) => !(mid >= x && mid <= y));
-  return true;
-}
-
-/** Trim to [start, end] inside [min, max] (the demo). Cuts outside the new range go. */
-export function trimTo(h: Highlight, start: number, end: number, min: number, max: number): void {
+/** Trim a clip to [start, end] inside [min, max] (the demo). */
+export function trimClip(h: Highlight, start: number, end: number, min: number, max: number): void {
   let a = Math.max(min, Math.min(start, max - MIN_PIECE));
   let b = Math.min(max, Math.max(end, min + MIN_PIECE));
   if (b - a < MIN_PIECE) {
@@ -92,63 +36,209 @@ export function trimTo(h: Highlight, start: number, end: number, min: number, ma
   }
   h.start = round3(a);
   h.end = round3(b);
-  h.cuts = h.cuts.filter((c) => c > h.start + MIN_PIECE / 2 && c < h.end - MIN_PIECE / 2);
-  h.removed = h.removed.filter(([x, y]) => y > h.start && x < h.end);
-  if (!keptPieces(h).length) h.removed = [];
 }
 
-/** Back to the detected (or marked) range with no cuts and no effects. */
-export function resetToRaw(h: Highlight): void {
+/** Back to the detected (or marked) range. */
+export function resetClip(h: Highlight): void {
   h.start = h.autoStart;
   h.end = h.autoEnd;
-  h.cuts = [];
-  h.removed = [];
-  h.effects = [];
 }
 
-export function isEdited(h: Highlight): boolean {
-  return h.start !== h.autoStart || h.end !== h.autoEnd || h.cuts.length > 0 || h.removed.length > 0 || h.effects.length > 0;
+export function isTrimmed(h: Highlight): boolean {
+  return h.start !== h.autoStart || h.end !== h.autoEnd;
 }
 
-// ---------------------------------------------------------------- edits as saved data
-
-export interface HighlightEdit {
-  start: number;
-  end: number;
-  cuts: number[];
-  removed: [number, number][];
-  effects: HighlightEffect[];
+export function clipLength(h: Highlight): number {
+  return Math.max(0, h.end - h.start);
 }
 
-export function editOf(h: Highlight): HighlightEdit {
-  return { start: h.start, end: h.end, cuts: [...h.cuts], removed: h.removed.map(([a, b]) => [a, b]), effects: h.effects.map((e) => ({ ...e })) };
+/** A highlight the user marked: [a, b] of `slot`'s first person. */
+export function manualHighlight(tl: DemoTimeline, slot: number, a: number, b: number): Highlight {
+  const start = round3(Math.max(tl.info.startTime, Math.min(a, b)));
+  const end = round3(Math.min(tl.info.endTime, Math.max(a, b, start + MIN_PIECE)));
+  const round = tl.roundAt((start + end) / 2) ?? tl.roundAt(start);
+  const kills = tl.kills
+    .filter((k) => k.killer === slot && k.victim !== slot && !k.teamKill && k.time >= start && k.time <= end)
+    .map((k) => ({ time: k.time, victim: k.victim, weapon: k.weapon, headshot: k.headshot, tags: k.headshot ? ['headshot' as const] : [] }));
+  return {
+    id: newId('manual:'),
+    kind: 'manual',
+    badges: ['Manual'],
+    slot,
+    playerName: tl.nameAt(slot, start) || `Player ${slot}`,
+    round: round?.number ?? 0,
+    liveRound: round?.liveNumber ?? 0,
+    kills,
+    autoStart: start,
+    autoEnd: end,
+    start,
+    end,
+    coverage: coverageOf(tl, slot, start, end),
+  };
 }
 
-/** Put a saved edit back on a freshly detected highlight (values checked, bad ones dropped). */
-export function applyEdit(h: Highlight, e: HighlightEdit, min: number, max: number): void {
-  if (!e || typeof e !== 'object') return;
-  if (Number.isFinite(e.start) && Number.isFinite(e.end) && e.end > e.start) trimTo(h, e.start, e.end, min, max);
-  h.cuts = Array.isArray(e.cuts) ? e.cuts.filter((c) => Number.isFinite(c) && c > h.start && c < h.end).sort((a, b) => a - b) : [];
-  h.removed = Array.isArray(e.removed)
-    ? e.removed.filter((r) => Array.isArray(r) && Number.isFinite(r[0]) && Number.isFinite(r[1]) && r[1] > r[0]).map(([a, b]) => [a, b] as [number, number])
-    : [];
-  if (!keptPieces(h).length) h.removed = [];
-  h.effects = Array.isArray(e.effects) ? e.effects.filter(validEffect).map((x) => ({ ...x })) : [];
+export function roundText(h: Highlight): string {
+  return h.liveRound ? `round ${h.liveRound}` : h.round ? 'warmup' : 'no round';
 }
 
-function validEffect(e: HighlightEffect): boolean {
-  if (!e || typeof e !== 'object' || typeof e.id !== 'string' || !(Number.isFinite(e.start) && Number.isFinite(e.end) && e.end > e.start)) return false;
-  return (EFFECT_ORDER as string[]).includes(e.type);
+/** "rook round 14 3K" (file names, dialog titles). */
+export function highlightName(h: Highlight): string {
+  return [h.playerName, roundText(h), h.badges[0] ?? ''].filter(Boolean).join(' ');
+}
+
+/** Players this clip's player killed in it, in kill order (no repeats). */
+export function victimsOf(h: Highlight): number[] {
+  const out: number[] = [];
+  for (const k of h.kills) if (!out.includes(k.victim)) out.push(k.victim);
+  return out;
+}
+
+// ---------------------------------------------------------------- movie items
+
+export function emptyMovie(): Movie {
+  return { items: [], markers: [] };
+}
+
+/** A raw item covering the clip's rough cut. */
+export function newItem(h: Highlight): MovieItem {
+  return { id: newId('it-'), clipId: h.id, start: h.start, end: h.end, effects: [], transitionIn: 'cut' };
+}
+
+export function itemLength(it: Pick<MovieItem, 'start' | 'end'>): number {
+  return Math.max(0, it.end - it.start);
+}
+
+export function itemsOfClip(movie: Movie, clipId: string): MovieItem[] {
+  return movie.items.filter((it) => it.clipId === clipId);
+}
+
+export function inMovie(movie: Movie, clipId: string): boolean {
+  return movie.items.some((it) => it.clipId === clipId);
+}
+
+/** An item has more than its raw range: effects, or a transition into it. */
+export function isEditedItem(it: MovieItem): boolean {
+  return it.effects.length > 0 || it.transitionIn !== 'cut';
+}
+
+/**
+ * Put a clip on the timeline at `index` (the end by default): one raw item over its rough cut, or
+ * the items of `draft` (the edit it brought along). Returns the new items.
+ */
+export function addClip(movie: Movie, h: Highlight, draft?: DraftItem[] | null, index?: number): MovieItem[] {
+  const made: MovieItem[] = draft?.length
+    ? draft.map((d) => ({ id: newId('it-'), clipId: h.id, start: d.start, end: d.end, effects: d.effects.map((e) => ({ ...e })), transitionIn: 'cut' as StitchTransition }))
+    : [newItem(h)];
+  const at = index === undefined ? movie.items.length : Math.max(0, Math.min(movie.items.length, index));
+  movie.items.splice(at, 0, ...made);
+  return made;
+}
+
+/** Take every item of a clip off the timeline. Returns how many went. */
+export function removeClip(movie: Movie, clipId: string): number {
+  const gone = new Set(movie.items.filter((it) => it.clipId === clipId).map((it) => it.id));
+  if (!gone.size) return 0;
+  movie.items = movie.items.filter((it) => !gone.has(it.id));
+  movie.markers = movie.markers.filter((m) => !gone.has(m.itemId));
+  return gone.size;
+}
+
+/** Delete one item; the ones after it close up. */
+export function removeItem(movie: Movie, id: string): boolean {
+  const n = movie.items.length;
+  movie.items = movie.items.filter((it) => it.id !== id);
+  if (movie.items.length === n) return false;
+  movie.markers = movie.markers.filter((m) => m.itemId !== id);
+  return true;
+}
+
+/**
+ * Split an item at demo time t into two. Both halves keep the effects that reach into them, so an
+ * effect across the split keeps its shape. Markers at or after t move to the second half. Returns
+ * the second half, or null when t is outside the item or too close to an edge.
+ */
+export function splitItem(movie: Movie, id: string, t: number): MovieItem | null {
+  const i = movie.items.findIndex((it) => it.id === id);
+  const it = movie.items[i];
+  if (!it) return null;
+  const at = round3(t);
+  if (!(at >= it.start + MIN_PIECE && at <= it.end - MIN_PIECE)) return null;
+  const second: MovieItem = {
+    id: newId('it-'),
+    clipId: it.clipId,
+    start: at,
+    end: it.end,
+    effects: it.effects.filter((e) => e.end > at).map((e) => ({ ...e, id: newId('fx-') })),
+    transitionIn: 'cut',
+  };
+  it.end = at;
+  it.effects = it.effects.filter((e) => e.start < at);
+  movie.items.splice(i + 1, 0, second);
+  for (const m of movie.markers) if (m.itemId === id && m.time >= at) m.itemId = second.id;
+  return second;
+}
+
+/** Move one edge of an item to demo time t, inside [min, max] (the demo), keeping MIN_PIECE. */
+export function trimItem(it: MovieItem, edge: 'start' | 'end', t: number, min: number, max: number): void {
+  if (edge === 'start') it.start = round3(Math.max(min, Math.min(t, it.end - MIN_PIECE)));
+  else it.end = round3(Math.min(max, Math.max(t, it.start + MIN_PIECE)));
+}
+
+/** Move the item at index `from` to index `to` (the others close up and make room). */
+export function moveItem(movie: Movie, from: number, to: number): boolean {
+  if (from === to || from < 0 || from >= movie.items.length) return false;
+  const [it] = movie.items.splice(from, 1);
+  movie.items.splice(Math.max(0, Math.min(movie.items.length, to)), 0, it);
+  return true;
+}
+
+/**
+ * A clip's rough cut changed on the Clips screen from [oldStart, oldEnd]: item edges that sat on
+ * the old edge follow it, so a clip that was not cut further stays whole.
+ */
+export function followRoughCut(movie: Movie, h: Highlight, oldStart: number, oldEnd: number): boolean {
+  let changed = false;
+  for (const it of movie.items) {
+    if (it.clipId !== h.id) continue;
+    if (Math.abs(it.start - oldStart) < 1e-6 && h.start !== it.start) {
+      it.start = round3(Math.min(h.start, it.end - MIN_PIECE));
+      changed = true;
+    }
+    if (Math.abs(it.end - oldEnd) < 1e-6 && h.end !== it.end) {
+      it.end = round3(Math.max(h.end, it.start + MIN_PIECE));
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// ---------------------------------------------------------------- markers
+
+export function addMarker(movie: Movie, itemId: string, time: number): MovieMarker | null {
+  const it = movie.items.find((x) => x.id === itemId);
+  if (!it) return null;
+  const t = round3(Math.min(it.end, Math.max(it.start, time)));
+  const same = movie.markers.find((m) => m.itemId === itemId && Math.abs(m.time - t) < 0.02);
+  if (same) return same;
+  const m: MovieMarker = { id: newId('mk-'), itemId, time: t };
+  movie.markers.push(m);
+  return m;
+}
+
+export function removeMarker(movie: Movie, id: string): boolean {
+  const n = movie.markers.length;
+  movie.markers = movie.markers.filter((m) => m.id !== id);
+  return movie.markers.length !== n;
 }
 
 // ---------------------------------------------------------------- effects
 
-export const EFFECT_ORDER: EffectType[] = ['xray', 'zoom', 'speed', 'hud', 'camera'];
+export const EFFECT_ORDER: EffectType[] = ['camera', 'speed', 'xray', 'hud', 'zoom'];
 
 export const EFFECT_LABEL: Record<EffectType, string> = {
   xray: 'X-ray',
   zoom: 'Zoom',
-  speed: 'Slow-mo',
+  speed: 'Speed',
   hud: 'HUD',
   camera: 'Camera',
 };
@@ -161,17 +251,9 @@ export const EFFECT_TITLE: Record<EffectType, string> = {
   camera: 'First person of another player, victim view or a still free camera',
 };
 
-let idSeq = 0;
-export function newId(prefix: string): string {
-  idSeq = (idSeq + 1) % 1e6;
-  return `${prefix}${Date.now().toString(36)}${idSeq.toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
-}
-
-/** Players this highlight's player killed in it, in kill order (no repeats). */
-export function victimsOf(h: Highlight): number[] {
-  const out: number[] = [];
-  for (const k of h.kills) if (!out.includes(k.victim)) out.push(k.victim);
-  return out;
+export function validEffect(e: HighlightEffect): boolean {
+  if (!e || typeof e !== 'object' || typeof e.id !== 'string' || !(Number.isFinite(e.start) && Number.isFinite(e.end) && e.end > e.start)) return false;
+  return (EFFECT_ORDER as string[]).includes(e.type);
 }
 
 /** A still camera behind and above a player at demo time t (start of a free camera effect). */
@@ -187,7 +269,7 @@ export function cameraBehind(tl: DemoTimeline, slot: number, t: number): { origi
   };
 }
 
-/** A new effect of `type` over [start, end] with its starting settings. */
+/** A new effect of `type` over [start, end] of a clip, with its starting settings. */
 export function makeEffect(type: EffectType, h: Highlight, start: number, end: number, tl: DemoTimeline | null,
   freeCam?: { origin: Vec3; angles: Vec3 } | null): HighlightEffect {
   const base = { id: newId('fx-'), start: round3(start), end: round3(Math.max(end, start + MIN_PIECE)) };
@@ -221,10 +303,10 @@ export function resizeEffect(e: HighlightEffect, edge: 'start' | 'end', t: numbe
   else e.end = round3(Math.max(Math.min(t, max), e.start + MIN_PIECE));
 }
 
-export function removeEffect(h: Highlight, id: string): boolean {
-  const n = h.effects.length;
-  h.effects = h.effects.filter((e) => e.id !== id);
-  return h.effects.length !== n;
+export function removeEffect(it: MovieItem, id: string): boolean {
+  const n = it.effects.length;
+  it.effects = it.effects.filter((e) => e.id !== id);
+  return it.effects.length !== n;
 }
 
 export function effectSummary(e: HighlightEffect, playerName: (slot: number) => string): string {
@@ -245,81 +327,44 @@ export function fmtSpeed(s: number): string {
   return `${s.toFixed(2).replace(/\.?0+$/, '')}x`;
 }
 
-// ---------------------------------------------------------------- manual highlights
+// ---------------------------------------------------------------- render jobs
 
-/** A highlight the user marked: [a, b] of `slot`'s first person. */
-export function manualHighlight(tl: DemoTimeline, slot: number, a: number, b: number): Highlight {
-  const start = round3(Math.max(tl.info.startTime, Math.min(a, b)));
-  const end = round3(Math.min(tl.info.endTime, Math.max(a, b, start + MIN_PIECE)));
-  const round = tl.roundAt((start + end) / 2) ?? tl.roundAt(start);
-  const kills = tl.kills
-    .filter((k) => k.killer === slot && k.victim !== slot && !k.teamKill && k.time >= start && k.time <= end)
-    .map((k) => ({ time: k.time, victim: k.victim, weapon: k.weapon, headshot: k.headshot, tags: k.headshot ? ['headshot' as const] : [] }));
+/** The render clip of one movie item. */
+export function renderClipOf(it: Pick<MovieItem, 'id' | 'start' | 'end' | 'effects'>, h: Highlight, transition: StitchTransition): RenderClip {
   return {
-    id: newId('manual:'),
-    kind: 'manual',
-    badges: ['Manual'],
-    slot,
-    playerName: tl.nameAt(slot, start) || `Player ${slot}`,
-    round: round?.number ?? 0,
-    liveRound: round?.liveNumber ?? 0,
-    kills,
-    autoStart: start,
-    autoEnd: end,
-    start,
-    end,
-    cuts: [],
-    removed: [],
-    effects: [],
-    coverage: coverageOf(tl, slot, start, end),
-  };
-}
-
-// ---------------------------------------------------------------- names and jobs
-
-export function roundText(h: Highlight): string {
-  return h.liveRound ? `round ${h.liveRound}` : h.round ? 'warmup' : 'no round';
-}
-
-/** "rook round 14 3K" (file names, dialog titles). */
-export function highlightName(h: Highlight): string {
-  return [h.playerName, roundText(h), h.badges[0] ?? ''].filter(Boolean).join(' ');
-}
-
-/** The render clips of one highlight (one per kept piece, joined by hard cuts). */
-export function clipsOf(h: Highlight, transitionIn: { type: StitchTransition; duration: number }): RenderClip[] {
-  const killTimes = h.kills.map((k) => k.time);
-  return keptPieces(h).map((p, i) => ({
-    id: `${h.id}#${i}`,
+    id: it.id,
     highlightId: h.id,
     slot: h.slot,
-    demoStart: p.start,
-    demoEnd: p.end,
-    killTimes,
-    effects: h.effects.map((e) => ({ ...e })),
-    transitionIn: i === 0 ? transitionIn : { type: 'cut', duration: 0 },
-  }));
-}
-
-/** A render job for highlights in this order; transitions[i] joins highlight i and i + 1. */
-export function jobFor(hs: Highlight[], transitions: StitchTransition[], output: RenderJob['output'], demoPath: string, name?: string): RenderJob {
-  const clips: RenderClip[] = [];
-  hs.forEach((h, i) => {
-    const type: StitchTransition = i === 0 ? 'cut' : transitions[i - 1] ?? 'cut';
-    clips.push(...clipsOf(h, { type, duration: TRANSITION_SECONDS[type] }));
-  });
-  return {
-    name: name ?? (hs.length === 1 ? highlightName(hs[0]) : `${hs.length} highlights`),
-    demoPath,
-    clips,
-    output: { ...output },
+    demoStart: it.start,
+    demoEnd: it.end,
+    killTimes: h.kills.map((k) => k.time),
+    effects: it.effects.map((e) => ({ ...e })),
+    transitionIn: { type: transition, duration: TRANSITION_SECONDS[transition] },
   };
 }
 
-export function round3(x: number): number {
-  return Math.round(x * 1000) / 1000;
+/**
+ * The render job of items in this order. Items whose clip is gone are left out. `clipOf` finds an
+ * item's highlight.
+ */
+export function jobForItems(items: MovieItem[], clipOf: (clipId: string) => Highlight | null, output: RenderJob['output'],
+  demoPath: string, name: string): RenderJob {
+  const clips: RenderClip[] = [];
+  for (const it of items) {
+    const h = clipOf(it.clipId);
+    if (!h || !(it.end > it.start)) continue;
+    clips.push(renderClipOf(it, h, clips.length ? it.transitionIn : 'cut'));
+  }
+  return { name, demoPath, clips, output: { ...output } };
 }
 
-function overlaps(a: number, b: number, c: number, d: number): boolean {
-  return a < d && c < b;
+/** The render job of one clip by itself: its rough cut raw, or the items of its edit. */
+export function jobForClip(h: Highlight, items: DraftItem[] | null, output: RenderJob['output'], demoPath: string): RenderJob {
+  const parts = items?.length ? items : [{ start: h.start, end: h.end, effects: [] }];
+  return {
+    name: highlightName(h),
+    demoPath,
+    clips: parts.map((p, i) => renderClipOf({ id: `${h.id}#${i}`, ...p }, h, 'cut')),
+    output: { ...output },
+  };
 }

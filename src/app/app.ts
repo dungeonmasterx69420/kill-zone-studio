@@ -31,12 +31,18 @@ export interface ModuleProblems {
 
 export const SPEEDS = [0.25, 0.5, 1, 2, 4, 8];
 
+/** The three screens a video is made on, in order. */
+export type Screen = 'clips' | 'edit' | 'export';
+export const SCREENS: Screen[] = ['clips', 'edit', 'export'];
+
 /** AppState plus the app shell's own view settings. */
 export interface StudioState extends AppState {
   /** CS 1.6 radar in the HUD (saved in localStorage) */
   showRadar: boolean;
-  /** Player picked in the left panel whose highlights the Highlights panel shows; null = everybody. */
+  /** Player picked in the left panel whose clips the Clips panel shows; null = everybody. */
   highlightPlayer: number | null;
+  /** The screen on show. */
+  screen: Screen;
 }
 
 const RADAR_KEY = 'studio.radar';
@@ -68,14 +74,17 @@ export class StudioApp implements AppContext {
     showViewModel: true,
     showRadar: savedRadar(),
     highlightPlayer: null,
+    screen: 'clips',
     volume: 0.8,
   };
   readonly problems: ModuleProblems = { viewer: null, map: null, hud: null, audio: null, analysis: null, render: null };
 
   /** Last camera the viewer used (for free camera start, audio listener, "not in demo" note). */
   lastCamera: CameraResult | null = null;
-  /** Highlight preview that has taken over the view, and its output time. */
+  /** Clip or movie preview that has taken over the view, and its output time. */
   frameSource: FrameSource | null = null;
+  /** Output seconds per real second while a preview plays; negative plays backwards (J / K / L). */
+  frameRate = 1;
   /** The open demo when it came from a file dropped or picked in the page (null for demos listed by
    *  the server, whose path is state.demoPath). Demo file exports read it again from here. */
   demoFile: File | null = null;
@@ -155,6 +164,7 @@ export class StudioApp implements AppContext {
 
   play(): void {
     if (this.frameSource) {
+      this.frameRate = 1;
       if (this.frameTime >= this.frameSource.duration - 1e-3) this.frameTime = 0;
       this.set({ playing: true });
       return;
@@ -173,6 +183,22 @@ export class StudioApp implements AppContext {
     if (this.state.playing) this.pause(); else this.play();
   }
 
+  /**
+   * Shuttle a preview like an editor's J / K / L keys: 1 plays forwards, -1 backwards, and the
+   * same direction again doubles the speed (up to 8x); 0 stops. Without a preview it plays or
+   * pauses the demo.
+   */
+  shuttle(dir: -1 | 0 | 1): void {
+    const src = this.frameSource;
+    if (dir === 0) { this.pause(); return; }
+    if (!src) { if (dir > 0) this.play(); else this.pause(); return; }
+    const same = this.state.playing && Math.sign(this.frameRate) === dir;
+    this.frameRate = dir * (same ? Math.min(8, Math.abs(this.frameRate) * 2) : 1);
+    if (dir > 0 && this.frameTime >= src.duration - 1e-3) this.frameTime = 0;
+    if (dir < 0 && this.frameTime <= 1e-3) this.frameTime = src.duration;
+    if (this.state.playing) this.emit('state'); else this.set({ playing: true });
+  }
+
   watch(slot: number): void {
     const cam = this.state.camera;
     const camera: CameraSpec = cam.mode === 'chase' ? { ...cam, slot } : { mode: 'pov', slot };
@@ -181,9 +207,17 @@ export class StudioApp implements AppContext {
 
   setFrameSource(src: FrameSource | null, playFrom = 0): void {
     this.frameSource = src;
+    this.frameRate = 1;
     this.frameTime = src ? Math.min(src.duration, Math.max(0, playFrom)) : 0;
     this.audio?.stopAll();
     this.set({ playing: !!src });
+  }
+
+  /** From any screen: back to watching the demo on the Clips screen, at the time it was left. */
+  backToDemo(): void {
+    // the screen first: the Clips screen may start playing its picked clip, which is then let go
+    if (this.state.screen !== 'clips') this.set({ screen: 'clips' });
+    if (this.frameSource) this.setFrameSource(null);
   }
 
   /** An export is running (between exportBegin and exportEnd/Cancel through this.api). */
@@ -217,7 +251,7 @@ export class StudioApp implements AppContext {
     this.renderErrors = this.hudErrors = this.audioErrors = 0;
     this.demoFile = null;
     this.demoSidecar = null;
-    this.state = { ...this.state, demoPath: null, playing: false, time: 0 };
+    this.state = { ...this.state, demoPath: null, playing: false, time: 0, screen: 'clips' };
     this.emit('timeline');
     this.emit('state');
   }
@@ -246,6 +280,7 @@ export class StudioApp implements AppContext {
       watched,
       camera: { mode: 'pov', slot: watched },
       highlightPlayer: null,
+      screen: 'clips',
     };
     this.emit('timeline');
     this.emit('state');
@@ -307,19 +342,25 @@ export class StudioApp implements AppContext {
       return;
     }
 
-    // a highlight preview owns the view
+    // a clip or movie preview owns the view
     if (this.frameSource) {
       const src = this.frameSource;
       if (this.state.playing) {
-        this.frameTime += dt;
-        if (this.frameTime >= src.duration) { this.frameTime = src.duration; this.state = { ...this.state, playing: false }; this.emit('state'); }
+        this.frameTime += dt * this.frameRate;
+        const stop = this.frameRate < 0 ? this.frameTime <= 0 : this.frameTime >= src.duration;
+        if (stop) {
+          this.frameTime = this.frameRate < 0 ? 0 : src.duration;
+          this.frameRate = 1;
+          this.state = { ...this.state, playing: false };
+          this.emit('state');
+        }
       }
       if (ctx && width > 0 && height > 0) {
         try {
           src.draw(ctx, pw, ph, this.frameTime);
         } catch (err) {
           if (this.renderErrors++ === 0) console.error('[app] FrameSource.draw failed', err);
-          this.problems.render = `Highlight preview failed: ${(err as Error).message}`;
+          this.problems.render = `The preview failed to draw: ${(err as Error).message}`;
         }
       }
       this.emit('tick');

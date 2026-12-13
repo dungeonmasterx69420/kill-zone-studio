@@ -17,6 +17,21 @@
   background: var(--ControlBG);
 }
 
+/* The Edit and Export screens have no left column and no round strip; Edit has no bottom bar. */
+.studio.screen-edit, .studio.screen-export {
+  grid-template-columns: minmax(320px, 1fr) 336px;
+  grid-template-areas:
+    'top top'
+    'center right'
+    'bottom bottom';
+}
+.studio.screen-edit .studio-left, .studio.screen-export .studio-left { display: none; }
+.studio.screen-edit .studio-bottom { display: none; }
+.studio.screen-export .studio-bottom .roundstrip { display: none; }
+.studio:not(.screen-clips) .on-clips,
+.studio:not(.screen-edit) .on-edit,
+.studio:not(.screen-export) .on-export { display: none; }
+
 .studio-top {
   grid-area: top;
   display: flex;
@@ -27,6 +42,8 @@
   box-shadow: 0 1px 0 var(--BorderBright);
   margin-bottom: 1px;
 }
+.studio-screens { display: flex; flex: none; margin-left: 10px; }
+.studio-screens .vg-button { min-width: 64px; }
 .studio-title {
   min-width: 0;
   overflow: hidden;
@@ -136,7 +153,8 @@
   background: var(--ControlBG);
   border: 1px solid; border-color: var(--raised);
 }
-.view-back { margin-right: 8px; }
+.view-back { flex: none; margin-left: 6px; white-space: nowrap; }
+.studio-top > .vg-button { flex: none; white-space: nowrap; }
 
 /* ------------------------------------------------------------------ left tabs: kills per round, rounds */
 .rounds { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
@@ -145,7 +163,7 @@
 .players-row.is-watched:not(.is-selected) { box-shadow: inset 2px 0 0 var(--SelectionBG); }
 
 /* ------------------------------------------------------------------ Highlights editor (right column) */
-.highlights-host { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.screen-host { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .hl-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; font-size: 12px; }
 .hl-label { color: var(--BrightBaseText); font-weight: bold; padding: 2px 2px 3px; }
 .hl-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 2px 8px; padding: 0 2px 4px; font-size: 11px; }
@@ -163,10 +181,14 @@
   background: var(--WindowBG);
   border: 1px solid; border-color: var(--sunken);
 }
+/* the Clips screen: the list takes the room, the picked clip and the movie sit under it */
+.hl-panel.is-clips .hl-grid { flex: 1 1 0; max-height: none; }
+.hl-panel.is-clips .hl-tools { flex: 0 1 auto; max-height: 55%; }
 .hl-empty { grid-column: 1 / -1; padding: 8px 4px; white-space: normal; }
 .hl-card { position: relative; background: var(--ControlBG); border: 1px solid; border-color: var(--raised); cursor: pointer; min-width: 0; }
 .hl-card.is-selected { outline: 2px solid var(--SelectionBG); outline-offset: -1px; }
 .hl-card.is-dim { opacity: 0.6; }
+.hl-card.is-kept { border-color: var(--BrightControlText); }
 .hl-pic { position: relative; aspect-ratio: 16 / 9; background: #000; }
 .hl-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .hl-pic img:not([src]) { visibility: hidden; }

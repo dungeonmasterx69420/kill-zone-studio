@@ -402,7 +402,6 @@ export function detectHighlights(tl: DemoTimeline, map?: Tracer | null): Highlig
           round: round.number, liveRound: round.liveNumber,
           kills: ks.map(hk),
           autoStart: s, autoEnd: e, start: s, end: e,
-          cuts: [], removed: [], effects: [],
           coverage: coverageOf(tl, slot, s, e),
         };
       };

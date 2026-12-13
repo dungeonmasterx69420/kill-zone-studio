@@ -15,7 +15,8 @@ export class ViewArea implements ViewSurface {
   private notes: HTMLElement;
   private presence: HTMLElement;
   private center: HTMLElement;
-  /** Shown in the top bar while a highlight plays in the view. */
+  /** Shown in the top bar whenever the view is not the demo itself: on the Edit and Export
+   *  screens, and while a clip plays on the Clips screen. */
   readonly backBtn: HTMLButtonElement;
   private aspect: Aspect;
   private rect = { width: 0, height: 0 };
@@ -29,13 +30,22 @@ export class ViewArea implements ViewSurface {
     this.notes = h('div.view-notes');
     this.presence = h('div.view-presence');
     this.center = h('div.view-center');
-    this.backBtn = button('Back to the demo', () => app.setFrameSource(null), { title: 'Stop the highlight preview and return to the demo' });
+    this.backBtn = button('Back to the demo', () => app.backToDemo(), { title: 'Return to watching the demo, where you left it' });
     this.backBtn.classList.add('view-back');
     this.stage = h('div.view-stage', null, app.viewer.canvas, this.overlay, this.presence);
     app.viewer.canvas.classList.add('view-viewer');
     this.el = h('div.view-area', null, this.stage, this.center, this.notes);
     new ResizeObserver(() => this.layout()).observe(this.el);
     app.on('tick', () => this.updateNotes());
+    app.on('state', () => this.updateBack());
+    app.on('timeline', () => this.updateBack());
+    this.updateBack();
+  }
+
+  /** "Back to the demo" shows whenever the view is not the demo itself. */
+  private updateBack(): void {
+    const app = this.app;
+    this.backBtn.hidden = !app.timeline || (app.state.screen === 'clips' && !app.frameSource);
   }
 
   /** The viewer was replaced (real viewer after the stub, or the other way round). */
@@ -91,7 +101,6 @@ export class ViewArea implements ViewSurface {
     }
     toggleClass(this.el, 'has-demo', hasDemo);
     this.el.style.backgroundImage = this.bgUrl && !hasDemo ? `url(${this.bgUrl})` : '';
-    this.backBtn.hidden = !app.frameSource;
 
     // the camera's player has no data in the demo at this moment: say so instead of pretending
     let presence = '';

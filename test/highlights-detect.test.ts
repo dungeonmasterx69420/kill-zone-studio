@@ -124,7 +124,6 @@ test('kills within MULTIKILL_GAP make one clip, a bigger gap splits', () => {
   near(h.end, 225 + MULTIKILL_GAP + CLIP_PAD_AFTER);
   assert.equal(h.start, h.autoStart);
   assert.equal(h.end, h.autoEnd);
-  assert.deepEqual([h.cuts, h.removed, h.effects], [[], [], []]);
   assert.equal(h.playerName, 'p1');
   assert.equal(h.round, 1);
   assert.equal(h.liveRound, 1);

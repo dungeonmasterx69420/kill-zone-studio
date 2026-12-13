@@ -1,0 +1,1076 @@
+// The project of the open demo: the clips (found automatically plus the ones added by hand) with
+// their rough cuts, the movie on the Edit screen's timeline, what is picked on each screen, undo,
+// saving, and the preview that plays in the main view. The panels and timelines of the three
+// screens draw from it and change it through its methods; every change ends in emit().
+import type { Screen, StudioApp } from '../app/app.ts';
+import type { DemoTimeline, Vec3 } from '../contract/types.ts';
+import { createJobSource, type JobSource } from '../clips/compositor.ts';
+import { planJob, type JobPlan, type PlannedPiece } from '../clips/plan.ts';
+import { convertOldRecord } from './convert.ts';
+import { detectHighlights } from './detect.ts';
+import { demoParts, partFromSidecar, rawPart, readSidecar, type DemoPart, type DemoSidecar } from './demoexport.ts';
+import {
+  addClip, addMarker, followRoughCut, highlightName, inMovie, isEditedItem, itemsOfClip, jobForClip, jobForItems, makeEffect,
+  manualHighlight, MIN_PIECE, moveItem, removeClip, removeEffect, removeItem, removeMarker, resetClip, round3, splitItem, trimClip,
+  trimItem, validEffect,
+} from './edit.ts';
+import { flushProjectSaves, loadOldRecord, loadProject, onFlushProjectSaves, saveProject, type SavedProject } from './store.ts';
+import {
+  DEFAULT_OUTPUT, TRANSITION_ORDER,
+  type DraftItem, type EffectType, type Highlight, type HighlightEffect, type Movie, type MovieItem, type MovieMarker, type RenderJob,
+  type StitchTransition,
+} from './types.ts';
+
+/** Clips where the player was in the demo less than this share of the time are hidden until the
+ *  user asks for them (client recordings lose players outside the recorder's view). */
+export const MIN_SHOWN_COVERAGE = 0.5;
+
+const OUTPUT_KEY = 'kzds.highlights.output';
+const FORMAT_KEY = 'kzds.highlights.format';
+const UNDO_STEPS = 100;
+
+/** What an export makes: a video, or demo files cut from the open demo. */
+export type ExportFormat = 'mp4' | 'dem';
+
+/** What the Export screen exports: the movie, or one clip by itself. */
+export type ExportTarget = { kind: 'movie' } | { kind: 'clip'; id: string };
+
+/** What is picked on the movie timeline. */
+export type EditSelection =
+  | { kind: 'item'; id: string }
+  | { kind: 'effect'; item: string; id: string }
+  | { kind: 'marker'; id: string }
+  | null;
+
+/** A moment marked on the movie timeline, in movie time. */
+export interface TimelineMark {
+  /** Movie (output) seconds. */
+  t: number;
+  kind: 'kill' | 'headshot' | 'death' | 'bomb' | 'marker';
+  /** The item it is in, and its demo time. */
+  item: string;
+  demo: number;
+  /** A marker's id. */
+  id?: string;
+  /** For the tooltip: "Kill: rook", "Bomb planted". */
+  label: string;
+}
+
+interface DemoState {
+  key: string;
+  fileName: string;
+  endTime: number;
+  /** The highlights as detection found them (never changed). */
+  detected: Highlight[];
+  /** Every clip: the detected ones with their rough cuts, and the ones added by hand. */
+  all: Highlight[];
+  discarded: string[];
+  movie: Movie;
+  drafts: Record<string, DraftItem[]>;
+  /** The saved record came from 1.x. */
+  convertedFrom?: 1;
+  /** Detection and the saved record are both in. */
+  ready: boolean;
+}
+
+const BOMB_LABEL: Record<string, string> = { planted: 'Bomb planted', defused: 'Bomb defused', exploded: 'Bomb exploded' };
+
+export class Project {
+  readonly app: StudioApp;
+  private demo: DemoState | null = null;
+
+  // ---- Clips screen
+  private selectedId: string | null = null;
+  /** Marked range on the Clips screen (demo times) for a new clip. */
+  marks: { a: number | null; b: number | null } = { a: null, b: null };
+  /** Show clips where the player was mostly outside the recorder's view. */
+  showHidden = false;
+  /** Show the clips that were thrown away. */
+  showDiscarded = false;
+
+  // ---- Edit screen
+  /** What is picked on the movie timeline. */
+  sel: EditSelection = null;
+  /** Range picked on the movie timeline (movie seconds) for new effects. */
+  range: { a: number | null; b: number | null } = { a: null, b: null };
+  /** Waiting for a click on the view to set this zoom effect's target. */
+  pickingZoom: { item: string; id: string } | null = null;
+
+  // ---- Export screen
+  target: ExportTarget = { kind: 'movie' };
+  /** An export is running (buttons are off). */
+  exporting = false;
+  output: RenderJob['output'] = loadOutput();
+  /** The last export format the user picked (MP4 by default). */
+  format: ExportFormat = loadFormat();
+
+  /** A message for the Clips panel (detection failed...). */
+  message = '';
+  /** The edits of this demo were made in 1.x and were converted when it was opened just now. */
+  convertedNow = false;
+
+  private source: JobSource | null = null;
+  /** What the source plays: `${screen}|${job as JSON}`. */
+  private sourceKey = '';
+  private screen: Screen;
+  private listeners = new Set<() => void>();
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSaved = '';
+  private rebuildQueued = false;
+  /** The movie's job and plan; dropped on every change. */
+  private planCache: { plan: JobPlan | null; job: RenderJob | null } | null = null;
+  /** Where the playhead should be once the preview is rebuilt (an item and its demo time). */
+  private pendingSeek: { id: string; demo: number } | null = null;
+  // undo: the project as JSON before each step
+  private undoStack: string[] = [];
+  private redoStack: string[] = [];
+  private committed = '';
+  private commitTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(app: StudioApp) {
+    this.app = app;
+    this.screen = app.state.screen;
+    app.on('timeline', () => this.openDemo());
+    app.on('state', () => {
+      if (app.state.screen !== this.screen) {
+        this.screen = app.state.screen;
+        this.screenChanged();
+        return;
+      }
+      // the view went back to the demo ("Back to the demo"): leave the clip
+      if (this.source && app.frameSource !== this.source) this.dropPreview();
+    });
+    onFlushProjectSaves(() => this.saveNow());
+    addEventListener('pagehide', () => this.saveNow());
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.saveNow(); });
+    this.openDemo();
+  }
+
+  on(cb: () => void): () => void {
+    this.listeners.add(cb);
+    return () => { this.listeners.delete(cb); };
+  }
+
+  emit(): void {
+    for (const cb of [...this.listeners]) {
+      try { cb(); } catch (err) { console.error('[project] listener failed', err); }
+    }
+  }
+
+  // ------------------------------------------------------------ demo
+
+  get ready(): boolean { return !!this.demo?.ready; }
+
+  private openDemo(): void {
+    this.saveNow();
+    this.dropPreview(false);
+    this.selectedId = null;
+    this.sel = null;
+    this.range = { a: null, b: null };
+    this.marks = { a: null, b: null };
+    this.pickingZoom = null;
+    this.target = { kind: 'movie' };
+    this.message = '';
+    this.convertedNow = false;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.planCache = null;
+    const tl = this.app.timeline;
+    if (!tl) { this.demo = null; this.emit(); return; }
+    const key = this.app.state.demoPath ?? tl.info.fileName;
+    const d: DemoState = {
+      key, fileName: tl.info.fileName, endTime: tl.info.endTime, detected: [], all: [], discarded: [],
+      movie: { items: [], markers: [] }, drafts: {}, ready: false,
+    };
+    // a demo file export opened with its .studio.json next to it
+    const sidecar = readSidecar(this.app.demoSidecar);
+    this.demo = d;
+    this.emit();
+    // detection takes a moment on a long demo: let the window draw first
+    setTimeout(() => {
+      if (this.demo !== d || this.app.timeline !== tl) return;
+      try {
+        d.detected = detectHighlights(tl, this.app.map);
+      } catch (err) {
+        console.error('[project] detection failed', err);
+        this.message = `Highlights could not be found: ${(err as Error)?.message ?? err}`;
+      }
+      d.all = d.detected.map(cloneClip);
+      const same = (r: { fileName: string; endTime: number } | null): boolean => !!r && r.fileName === d.fileName && Math.abs(r.endTime - d.endTime) <= 0.5;
+      void (async () => {
+        const saved = await loadProject(key);
+        const old = same(saved) ? null : await loadOldRecord(key);
+        if (this.demo !== d || this.app.timeline !== tl) return;
+        let imported: Highlight | null = null;
+        let convertedNow = false;
+        // edits saved for this demo win; the sidecar only fills a demo opened for the first time
+        if (saved && same(saved)) this.applyRecord(tl, d, saved);
+        else if (old && same(old)) {
+          this.applyRecord(tl, d, convertOldRecord(old, d.detected, tl.info.startTime, tl.info.endTime));
+          convertedNow = true;
+          console.info(`[project] edits made in an earlier version were converted for ${d.fileName}`);
+        } else if (sidecar) imported = this.importSidecar(tl, d, sidecar);
+        d.ready = true;
+        this.planCache = null;
+        this.lastSaved = convertedNow ? '' : this.fingerprint();
+        this.committed = this.fingerprint();
+        this.convertedNow = convertedNow;
+        if (convertedNow) this.saveNow();
+        if (imported) {
+          this.queueSave();
+          if (this.screen === 'clips') this.select(imported.id, false);
+        }
+        this.syncPreview();
+        this.emit();
+      })();
+    }, 30);
+  }
+
+  /** Put a saved project on the freshly detected clips (values checked, bad ones dropped). */
+  private applyRecord(tl: DemoTimeline, d: DemoState, saved: SavedProject): void {
+    const min = tl.info.startTime, max = tl.info.endTime;
+    const fin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+    d.all = d.detected.map(cloneClip);
+    for (const h of d.all) {
+      const t = saved.trims[h.id];
+      if (t && fin(t.start) && fin(t.end) && t.end > t.start) trimClip(h, t.start, t.end, min, max);
+    }
+    for (const m of saved.manual) {
+      if (!m || typeof m.id !== 'string' || !fin(m.autoStart) || !fin(m.autoEnd) || !fin(m.slot) || !Array.isArray(m.kills)) continue;
+      if (d.all.some((h) => h.id === m.id)) continue;
+      const h: Highlight = {
+        id: m.id, kind: 'manual', badges: Array.isArray(m.badges) ? m.badges.map(String) : ['Manual'], slot: m.slot, playerName: String(m.playerName ?? ''),
+        round: fin(m.round) ? m.round : 0, liveRound: fin(m.liveRound) ? m.liveRound : 0,
+        kills: m.kills.filter((k) => k && fin(k.time)).map((k) => ({ ...k, tags: Array.isArray(k.tags) ? [...k.tags] : [] })),
+        autoStart: m.autoStart, autoEnd: m.autoEnd, start: m.autoStart, end: m.autoEnd, coverage: fin(m.coverage) ? m.coverage : 1,
+      };
+      if (fin(m.start) && fin(m.end) && m.end > m.start) trimClip(h, m.start, m.end, min, max);
+      d.all.push(h);
+    }
+    sortHighlights(d.all);
+    const ids = new Set(d.all.map((h) => h.id));
+    d.discarded = saved.discarded.filter((id) => ids.has(id));
+
+    const okRange = (p: { start: number; end: number }): boolean => fin(p?.start) && fin(p?.end) && Math.min(max, p.end) - Math.max(min, p.start) >= MIN_PIECE / 2;
+    const effectsOf = (p: { effects?: HighlightEffect[] }): HighlightEffect[] => (Array.isArray(p.effects) ? p.effects : []).filter(validEffect).map((e) => ({ ...e }));
+    const seen = new Set<string>();
+    d.movie = { items: [], markers: [] };
+    for (const it of saved.movie.items) {
+      if (!it || typeof it.id !== 'string' || seen.has(it.id) || !ids.has(it.clipId) || !okRange(it)) continue;
+      seen.add(it.id);
+      d.movie.items.push({
+        id: it.id, clipId: it.clipId, start: round3(Math.max(min, it.start)), end: round3(Math.min(max, it.end)), effects: effectsOf(it),
+        transitionIn: TRANSITION_ORDER.includes(it.transitionIn) ? it.transitionIn : 'cut',
+      });
+    }
+    for (const m of saved.movie.markers) {
+      if (!m || typeof m.id !== 'string' || !seen.has(m.itemId) || !fin(m.time)) continue;
+      d.movie.markers.push({ id: m.id, itemId: m.itemId, time: m.time });
+    }
+    d.drafts = {};
+    for (const [id, list] of Object.entries(saved.drafts)) {
+      if (!ids.has(id) || !Array.isArray(list) || inMovie(d.movie, id)) continue;
+      const items = list.filter(okRange).map((p) => ({ start: round3(Math.max(min, p.start)), end: round3(Math.min(max, p.end)), effects: effectsOf(p) }));
+      if (items.length) d.drafts[id] = items;
+    }
+    d.convertedFrom = saved.convertedFrom;
+    this.planCache = null;
+  }
+
+  /** Add the clip a sidecar describes, in place of the detected one with the same kills. */
+  private importSidecar(tl: DemoTimeline, d: DemoState, s: DemoSidecar): Highlight {
+    const part = partFromSidecar(s, tl.info.startTime, tl.info.endTime);
+    const h = part.clip;
+    const same = (x: Highlight) => x.kind !== 'manual' && x.slot === h.slot && x.kills.length > 0
+      && x.kills.some((k) => h.kills.some((m) => Math.abs(m.time - k.time) < 0.05));
+    d.all = d.all.filter((x) => !same(x));
+    d.all.push(h);
+    sortHighlights(d.all);
+    if (!isRawDraft(part.items, h)) d.drafts[h.id] = part.items;
+    console.info(`[project] edits restored from the sidecar of ${s.sourceDemo}`);
+    return h;
+  }
+
+  // ------------------------------------------------------------ saving and undo
+
+  private record(d: DemoState): SavedProject {
+    const trims: SavedProject['trims'] = {};
+    const manual: Highlight[] = [];
+    for (const h of d.all) {
+      if (h.kind === 'manual') manual.push({ ...h, badges: [...h.badges], kills: h.kills.map((k) => ({ ...k, tags: [...k.tags] })) });
+      else if (h.start !== h.autoStart || h.end !== h.autoEnd) trims[h.id] = { start: h.start, end: h.end };
+    }
+    return {
+      version: 2,
+      fileName: d.fileName,
+      endTime: d.endTime,
+      trims,
+      manual,
+      discarded: [...d.discarded],
+      movie: {
+        items: d.movie.items.map((it) => ({ ...it, effects: it.effects.map((e) => ({ ...e })) })),
+        markers: d.movie.markers.map((m) => ({ ...m })),
+      },
+      drafts: Object.fromEntries(Object.entries(d.drafts).map(([id, list]) => [id, list.map((p) => ({ ...p, effects: p.effects.map((e) => ({ ...e })) }))])),
+      ...(d.convertedFrom ? { convertedFrom: d.convertedFrom } : {}),
+    };
+  }
+
+  private fingerprint(): string {
+    const d = this.demo;
+    return d ? JSON.stringify(this.record(d)) : '';
+  }
+
+  saveNow(): void {
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    const d = this.demo;
+    if (!d || !d.ready) return;
+    const rec = this.record(d);
+    const fp = JSON.stringify(rec);
+    if (fp === this.lastSaved) return;
+    this.lastSaved = fp;
+    void saveProject(d.key, rec);
+  }
+
+  private queueSave(): void {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => this.saveNow(), 400);
+  }
+
+  flush(): Promise<void> { return flushProjectSaves(); }
+
+  /**
+   * Close the undo step: everything changed since the last commit is undone together. Called by
+   * itself half a second after the last change; the timelines call it when a drag ends.
+   */
+  commit(): void {
+    if (this.commitTimer) { clearTimeout(this.commitTimer); this.commitTimer = null; }
+    if (!this.demo?.ready) return;
+    const now = this.fingerprint();
+    if (now === this.committed) return;
+    this.undoStack.push(this.committed);
+    if (this.undoStack.length > UNDO_STEPS) this.undoStack.shift();
+    this.redoStack = [];
+    this.committed = now;
+  }
+
+  /** There is a step to undo (a change still waiting for its commit counts). */
+  canUndo(): boolean { return this.undoStack.length > 0 || this.commitTimer !== null; }
+  canRedo(): boolean { return this.redoStack.length > 0; }
+
+  undo(): void {
+    if (this.exporting) return;
+    this.commit();
+    const prev = this.undoStack.pop();
+    if (prev === undefined) return;
+    this.redoStack.push(this.committed);
+    this.restoreSnapshot(prev);
+  }
+
+  redo(): void {
+    if (this.exporting) return;
+    this.commit();
+    const next = this.redoStack.pop();
+    if (next === undefined) return;
+    this.undoStack.push(this.committed);
+    this.restoreSnapshot(next);
+  }
+
+  private restoreSnapshot(json: string): void {
+    const d = this.demo, tl = this.app.timeline;
+    if (!d || !tl) return;
+    this.applyRecord(tl, d, JSON.parse(json) as SavedProject);
+    this.committed = this.fingerprint();
+    // drop picks of things that are gone
+    if (this.selectedId && !this.byId(this.selectedId)) this.selectedId = null;
+    if (this.sel?.kind === 'item' && !this.item(this.sel.id)) this.sel = null;
+    if (this.sel?.kind === 'effect' && !this.item(this.sel.item)?.effects.some((e) => e.id === (this.sel as { id: string }).id)) this.sel = null;
+    if (this.sel?.kind === 'marker' && !d.movie.markers.some((m) => m.id === (this.sel as { id: string }).id)) this.sel = null;
+    if (this.target.kind === 'clip' && !this.byId(this.target.id)) this.target = { kind: 'movie' };
+    this.range = { a: null, b: null };
+    this.pickingZoom = null;
+    this.queueSave();
+    this.syncPreview();
+    this.emit();
+  }
+
+  /** Something in the project changed: save it, open an undo step and redraw the preview at the
+   *  same moment (once per frame while dragging). */
+  private touch(): void {
+    this.planCache = null;
+    this.queueSave();
+    if (this.commitTimer) clearTimeout(this.commitTimer);
+    this.commitTimer = setTimeout(() => this.commit(), 500);
+    if (!this.rebuildQueued) {
+      this.rebuildQueued = true;
+      requestAnimationFrame(() => {
+        this.rebuildQueued = false;
+        this.syncPreview();
+        this.emit();
+      });
+    }
+    this.emit();
+  }
+
+  // ------------------------------------------------------------ clips (the Clips screen)
+
+  all(): Highlight[] { return this.demo?.all ?? []; }
+
+  byId(id: string | null): Highlight | null {
+    if (!id) return null;
+    return this.demo?.all.find((h) => h.id === id) ?? null;
+  }
+
+  /** Player picked in the left panel, or null for everybody. */
+  player(): number | null { return this.app.state.highlightPlayer; }
+
+  isDiscarded(id: string): boolean { return !!this.demo?.discarded.includes(id); }
+
+  /**
+   * Clips shown for the picked player (or everybody), by round then time. The ones with low
+   * coverage only when showHidden (`hidden` counts the others), the thrown away ones only when
+   * showDiscarded (`discarded` counts them all).
+   */
+  visible(): { list: Highlight[]; hidden: number; discarded: number } {
+    const slot = this.player();
+    const mine = this.all().filter((h) => slot === null || h.slot === slot);
+    const thrown = mine.filter((h) => this.isDiscarded(h.id));
+    const rest = mine.filter((h) => !this.isDiscarded(h.id));
+    const shown = rest.filter((h) => this.showHidden || h.kind === 'manual' || h.coverage >= MIN_SHOWN_COVERAGE || h.id === this.selectedId || this.kept(h.id));
+    const list = this.showDiscarded ? mine.filter((h) => shown.includes(h) || thrown.includes(h)) : shown;
+    return { list, hidden: rest.length - shown.length, discarded: thrown.length };
+  }
+
+  /** The clip picked on the Clips screen. */
+  selected(): Highlight | null { return this.byId(this.selectedId); }
+
+  /** Pick a clip on the Clips screen and play it in the main view (null: back to the demo). */
+  select(id: string | null, play = true): void {
+    const h = this.byId(id);
+    this.marks = { a: null, b: null };
+    this.selectedId = h?.id ?? null;
+    this.syncPreview(0);
+    if (h && this.previewing()) { if (play) this.app.play(); else this.app.pause(); }
+    this.emit();
+  }
+
+  /** The demo's start and end (limits for trims and effects). */
+  limits(): { min: number; max: number } {
+    const tl = this.app.timeline;
+    return tl ? { min: tl.info.startTime, max: tl.info.endTime } : { min: 0, max: 0 };
+  }
+
+  /** Set a clip's rough cut. Its items on the timeline whose edge sat on the old edge follow. */
+  trimClip(h: Highlight, start: number, end: number): void {
+    const d = this.demo;
+    if (!d) return;
+    const { min, max } = this.limits();
+    const a = h.start, b = h.end;
+    trimClip(h, start, end, min, max);
+    if (h.start === a && h.end === b) return;
+    followRoughCut(d.movie, h, a, b);
+    this.touch();
+  }
+
+  /** Back to the detected (or marked) range. */
+  resetClip(h: Highlight): void {
+    const d = this.demo;
+    if (!d || (h.start === h.autoStart && h.end === h.autoEnd)) return;
+    const a = h.start, b = h.end;
+    resetClip(h);
+    followRoughCut(d.movie, h, a, b);
+    this.touch();
+    this.commit();
+  }
+
+  /** The marked range as a new clip of the watched player; picks it. */
+  addManual(a: number, b: number): Highlight | null {
+    const tl = this.app.timeline, d = this.demo;
+    if (!tl || !d) return null;
+    if (Math.abs(b - a) < MIN_PIECE) return null;
+    const slot = this.app.state.watched || this.player() || tl.players[0]?.slot || 0;
+    const h = manualHighlight(tl, slot, a, b);
+    d.all.push(h);
+    sortHighlights(d.all);
+    this.marks = { a: null, b: null };
+    this.touch();
+    this.commit();
+    this.select(h.id);
+    return h;
+  }
+
+  /** Delete a clip the user added (its items leave the timeline too). */
+  removeManual(id: string): void {
+    const d = this.demo;
+    const h = this.byId(id);
+    if (!d || !h || h.kind !== 'manual') return;
+    if (this.selectedId === id) this.selectedId = null;
+    if (this.target.kind === 'clip' && this.target.id === id) this.target = { kind: 'movie' };
+    d.all = d.all.filter((x) => x.id !== id);
+    d.discarded = d.discarded.filter((x) => x !== id);
+    removeClip(d.movie, id);
+    delete d.drafts[id];
+    this.fixPicks();
+    this.touch();
+    this.commit();
+  }
+
+  // ---- keep or throw away
+
+  /** The clip is on the movie timeline. */
+  kept(id: string): boolean { return !!this.demo && inMovie(this.demo.movie, id); }
+
+  /** The clip has an edit: on the timeline (cut up, effects, a transition) or waiting with it. */
+  clipEdited(id: string): boolean {
+    const d = this.demo;
+    if (!d) return false;
+    if (d.drafts[id]) return true;
+    const items = itemsOfClip(d.movie, id);
+    return items.length > 1 || items.some(isEditedItem);
+  }
+
+  /** Keep a clip (put it at the end of the movie) or take it off the movie again. */
+  keep(id: string, on?: boolean): void {
+    const d = this.demo, h = this.byId(id);
+    if (!d || !h) return;
+    const has = inMovie(d.movie, id);
+    const want = on ?? !has;
+    if (want === has) return;
+    if (want) {
+      d.discarded = d.discarded.filter((x) => x !== id);
+      addClip(d.movie, h, d.drafts[id]);
+      delete d.drafts[id];
+    } else this.takeOff(d, h);
+    this.fixPicks();
+    this.touch();
+    this.commit();
+  }
+
+  /** Take a clip's items off the timeline; an edit on them waits with the clip. */
+  private takeOff(d: DemoState, h: Highlight): void {
+    const items = itemsOfClip(d.movie, h.id).map((it) => ({ start: it.start, end: it.end, effects: it.effects.map((e) => ({ ...e })) }));
+    if (!items.length) return;
+    if (!isRawDraft(items, h)) d.drafts[h.id] = items;
+    removeClip(d.movie, h.id);
+  }
+
+  /** Keep every shown clip from `fromId` to `toId` (shift-click). */
+  keepRange(fromId: string, toId: string): void {
+    const d = this.demo;
+    if (!d) return;
+    const list = this.visible().list;
+    const a = list.findIndex((h) => h.id === fromId), b = list.findIndex((h) => h.id === toId);
+    if (a < 0 || b < 0) { this.keep(toId, true); return; }
+    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
+      const h = list[i];
+      if (inMovie(d.movie, h.id) || this.isDiscarded(h.id)) continue;
+      addClip(d.movie, h, d.drafts[h.id]);
+      delete d.drafts[h.id];
+    }
+    this.touch();
+    this.commit();
+  }
+
+  /** Throw a clip away (it leaves the list and the movie) or bring it back. */
+  discard(id: string, on = true): void {
+    const d = this.demo, h = this.byId(id);
+    if (!d || !h || on === d.discarded.includes(id)) return;
+    if (on) {
+      d.discarded.push(id);
+      this.takeOff(d, h);
+      if (this.selectedId === id && !this.showDiscarded) this.selectedId = null;
+    } else d.discarded = d.discarded.filter((x) => x !== id);
+    this.fixPicks();
+    this.touch();
+    this.commit();
+  }
+
+  // ------------------------------------------------------------ the movie (the Edit screen)
+
+  movie(): Movie { return this.demo?.movie ?? EMPTY_MOVIE; }
+
+  items(): MovieItem[] { return this.movie().items; }
+
+  item(id: string | null): MovieItem | null {
+    if (!id) return null;
+    return this.movie().items.find((it) => it.id === id) ?? null;
+  }
+
+  clipOf(it: MovieItem | null): Highlight | null { return it ? this.byId(it.clipId) : null; }
+
+  /** The item picked on the timeline (also the item of a picked effect). */
+  selectedItem(): MovieItem | null {
+    const s = this.sel;
+    return s?.kind === 'item' ? this.item(s.id) : s?.kind === 'effect' ? this.item(s.item) : null;
+  }
+
+  /** The effect picked on the timeline. */
+  selectedEffect(): { item: MovieItem; effect: HighlightEffect } | null {
+    const s = this.sel;
+    if (s?.kind !== 'effect') return null;
+    const item = this.item(s.item);
+    const effect = item?.effects.find((e) => e.id === s.id);
+    return item && effect ? { item, effect } : null;
+  }
+
+  private demoPath(): string { return this.app.state.demoPath ?? this.app.timeline?.info.fileName ?? ''; }
+
+  private baseName(): string {
+    const tl = this.app.timeline;
+    return tl ? tl.info.fileName.replace(/\.dem$/i, '') : 'movie';
+  }
+
+  /** The movie's render job (null when the timeline is empty). */
+  movieJob(): RenderJob | null {
+    const items = this.items();
+    if (!items.length) return null;
+    const job = jobForItems(items, (id) => this.byId(id), this.output, this.demoPath(), this.targetNameOf('movie'));
+    return job.clips.length ? job : null;
+  }
+
+  /** The movie laid out in movie time (null when the timeline is empty). plan.pieces[i].clip.id is
+   *  the id of the item piece i shows. */
+  moviePlan(): JobPlan | null {
+    if (!this.planCache) {
+      const job = this.movieJob();
+      this.planCache = { job, plan: job ? planJob(job) : null };
+    }
+    return this.planCache.plan;
+  }
+
+  /** Where an item is in movie time. */
+  pieceOf(itemId: string): PlannedPiece | null {
+    return this.moviePlan()?.pieces.find((p) => p.clip.id === itemId) ?? null;
+  }
+
+  /** Movie time of demo time `demo` of an item (clamped to the item). */
+  outOf(itemId: string, demo: number): number {
+    const p = this.pieceOf(itemId);
+    if (!p) return 0;
+    const d = Math.min(p.clip.demoEnd, Math.max(p.clip.demoStart, demo));
+    return Math.min(p.outEnd, p.outStart + p.outAt(d));
+  }
+
+  /** The item on screen at movie time t and its demo time there. */
+  itemAt(t: number): { item: MovieItem; demo: number } | null {
+    const plan = this.moviePlan(), job = this.planCache?.job;
+    const at = plan?.demoAt(t);
+    const item = at && job ? this.item(job.clips[at.clip]?.id ?? null) : null;
+    return at && item ? { item, demo: at.demo } : null;
+  }
+
+  /** The movie's length in movie seconds. */
+  movieLength(): number { return this.moviePlan()?.duration ?? 0; }
+
+  /** Movie time on screen (0 when the movie is not playing in the view). */
+  outTime(): number { return this.previewing() ? this.app.frameTime : 0; }
+
+  /** Show movie time t. */
+  seekOut(t: number): void {
+    if (this.previewing()) this.app.seek(t);
+  }
+
+  /** Show demo time `demo` of an item (after the preview is rebuilt, when a change is waiting). */
+  seekItem(itemId: string, demo: number): void {
+    if (this.rebuildQueued) { this.pendingSeek = { id: itemId, demo }; return; }
+    this.seekOut(this.outOf(itemId, demo));
+  }
+
+  /** An item or effect was changed in place (a slider, a drag): save, undo step, redraw. */
+  changed(): void { this.touch(); }
+
+  /** Split the item under the playhead there; picks the second half. */
+  splitAtPlayhead(): boolean {
+    const d = this.demo;
+    const at = this.itemAt(this.outTime());
+    if (!d || !at) return false;
+    const second = splitItem(d.movie, at.item.id, at.demo);
+    if (!second) return false;
+    this.sel = { kind: 'item', id: second.id };
+    this.touch();
+    this.commit();
+    return true;
+  }
+
+  /** Delete an item; the rest closes up. */
+  removeItem(id: string): boolean {
+    const d = this.demo;
+    if (!d || !removeItem(d.movie, id)) return false;
+    this.fixPicks();
+    this.range = { a: null, b: null };
+    this.touch();
+    this.commit();
+    return true;
+  }
+
+  /** Delete what is picked on the timeline: an item, an effect or a marker. */
+  deleteSelection(): boolean {
+    const d = this.demo, s = this.sel;
+    if (!d || !s) return false;
+    if (s.kind === 'item') return this.removeItem(s.id);
+    if (s.kind === 'effect') return this.removeEffect(s.item, s.id);
+    return this.removeMarker(s.id);
+  }
+
+  /** Move one edge of an item to demo time t (a drag: the caller commits when it ends). */
+  trimItem(id: string, edge: 'start' | 'end', t: number): void {
+    const it = this.item(id);
+    if (!it) return;
+    const { min, max } = this.limits();
+    const a = it.start, b = it.end;
+    trimItem(it, edge, t, min, max);
+    if (it.start !== a || it.end !== b) this.touch();
+  }
+
+  /** Q / W: trim the start or the end of the item under the playhead to the playhead. */
+  trimToPlayhead(edge: 'start' | 'end'): boolean {
+    const at = this.itemAt(this.outTime());
+    if (!at) return false;
+    const before = edge === 'start' ? at.item.start : at.item.end;
+    this.trimItem(at.item.id, edge, at.demo);
+    this.commit();
+    if (edge === 'start') this.seekOut(this.outOf(at.item.id, at.item.start));
+    return (edge === 'start' ? at.item.start : at.item.end) !== before;
+  }
+
+  /** Move an item to index `to` of the timeline. */
+  moveItem(id: string, to: number): boolean {
+    const d = this.demo;
+    if (!d) return false;
+    const from = d.movie.items.findIndex((it) => it.id === id);
+    if (!moveItem(d.movie, from, to)) return false;
+    this.range = { a: null, b: null };
+    this.touch();
+    this.commit();
+    return true;
+  }
+
+  /** How an item comes in after the one before it. */
+  setTransition(itemId: string, t: StitchTransition): void {
+    const it = this.item(itemId);
+    if (!it || it.transitionIn === t) return;
+    it.transitionIn = t;
+    this.touch();
+    this.commit();
+  }
+
+  /**
+   * Add an effect. Over the picked range when there is one (every item it reaches gets its part),
+   * else over the whole picked item, else over the whole item under the playhead. Picks the first.
+   */
+  addEffect(type: EffectType): HighlightEffect | null {
+    const tl = this.app.timeline, plan = this.moviePlan();
+    if (!tl || !plan) return null;
+    const cam = this.app.state.camera;
+    const freeCam = cam.mode === 'free' ? { origin: [...cam.origin] as Vec3, angles: [...cam.angles] as Vec3 } : null;
+    const spans: { item: MovieItem; start: number; end: number }[] = [];
+    const { a, b } = this.range;
+    if (a !== null && b !== null && Math.abs(b - a) > 0.05) {
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      for (const p of plan.pieces) {
+        const from = Math.max(lo, p.outStart), to = Math.min(hi, p.outEnd);
+        const item = this.item(p.clip.id);
+        if (!item || to - from < 0.02) continue;
+        const start = p.demoAt(from - p.outStart), end = p.demoAt(to - p.outStart);
+        if (end - start >= MIN_PIECE / 2) spans.push({ item, start, end });
+      }
+    } else {
+      const item = this.selectedItem() ?? this.itemAt(this.outTime())?.item ?? null;
+      if (item) spans.push({ item, start: item.start, end: item.end });
+    }
+    let first: { item: MovieItem; effect: HighlightEffect } | null = null;
+    for (const s of spans) {
+      const h = this.byId(s.item.clipId);
+      if (!h) continue;
+      const effect = makeEffect(type, h, s.start, s.end, tl, freeCam);
+      s.item.effects.push(effect);
+      first ??= { item: s.item, effect };
+    }
+    if (!first) return null;
+    this.sel = { kind: 'effect', item: first.item.id, id: first.effect.id };
+    this.touch();
+    this.commit();
+    return first.effect;
+  }
+
+  removeEffect(itemId: string, id: string): boolean {
+    const it = this.item(itemId);
+    if (!it || !removeEffect(it, id)) return false;
+    if (this.sel?.kind === 'effect' && this.sel.id === id) this.sel = { kind: 'item', id: itemId };
+    if (this.pickingZoom?.id === id) this.pickingZoom = null;
+    this.touch();
+    this.commit();
+    return true;
+  }
+
+  /** M: a marker at the playhead. */
+  addMarkerAtPlayhead(): MovieMarker | null {
+    const d = this.demo;
+    const at = this.itemAt(this.outTime());
+    if (!d || !at) return null;
+    const m = addMarker(d.movie, at.item.id, at.demo);
+    if (m) { this.touch(); this.commit(); }
+    return m;
+  }
+
+  removeMarker(id: string): boolean {
+    const d = this.demo;
+    if (!d || !removeMarker(d.movie, id)) return false;
+    if (this.sel?.kind === 'marker' && this.sel.id === id) this.sel = null;
+    this.touch();
+    this.commit();
+    return true;
+  }
+
+  /** The moments marked on the movie timeline, in movie time order: the kills and deaths of each
+   *  item's player, the bomb, and the user's markers. */
+  timelineMarks(): TimelineMark[] {
+    const tl = this.app.timeline, plan = this.moviePlan(), d = this.demo;
+    if (!tl || !plan || !d) return [];
+    const out: TimelineMark[] = [];
+    for (const p of plan.pieces) {
+      const item = p.clip.id, a = p.clip.demoStart, b = p.clip.demoEnd;
+      const h = this.byId(p.clip.highlightId);
+      const at = (demo: number): number => Math.min(p.outEnd, p.outStart + p.outAt(demo));
+      const inside = (t: number): boolean => t >= a && t <= b;
+      if (h) {
+        for (const k of h.kills) {
+          if (inside(k.time)) out.push({ t: at(k.time), kind: k.headshot ? 'headshot' : 'kill', item, demo: k.time, label: `Kill: ${tl.nameAt(k.victim, k.time) || `player ${k.victim}`}${k.headshot ? ' (headshot)' : ''}` });
+        }
+        for (const k of tl.kills) {
+          if (k.victim === h.slot && inside(k.time)) out.push({ t: at(k.time), kind: 'death', item, demo: k.time, label: `${h.playerName} dies` });
+        }
+      }
+      for (const e of tl.bombEvents) {
+        const label = BOMB_LABEL[e.type];
+        if (label && inside(e.time)) out.push({ t: at(e.time), kind: 'bomb', item, demo: e.time, label });
+      }
+      for (const m of d.movie.markers) {
+        if (m.itemId === item && inside(m.time)) out.push({ t: at(m.time), kind: 'marker', item, demo: m.time, id: m.id, label: 'Marker' });
+      }
+    }
+    return out.sort((x, y) => x.t - y.t);
+  }
+
+  /** Go to the mark before (-1) or after (1) the playhead. */
+  jumpMark(dir: -1 | 1): void {
+    const t = this.outTime();
+    const marks = this.timelineMarks();
+    const hit = dir > 0 ? marks.find((m) => m.t > t + 0.02) : [...marks].reverse().find((m) => m.t < t - 0.02);
+    if (hit) { this.app.pause(); this.seekOut(hit.t); }
+  }
+
+  /** Go to the item edge before (-1) or after (1) the playhead. */
+  jumpEdge(dir: -1 | 1): void {
+    const plan = this.moviePlan();
+    if (!plan) return;
+    const t = this.outTime();
+    const edges = [...plan.pieces.map((p) => p.outStart), plan.duration];
+    const hit = dir > 0 ? edges.find((e) => e > t + 0.02) : [...edges].reverse().find((e) => e < t - 0.02);
+    if (hit !== undefined) { this.app.pause(); this.seekOut(Math.min(hit, Math.max(0, plan.duration - 1e-3))); }
+  }
+
+  /** Drop picks of items that are gone. */
+  private fixPicks(): void {
+    const s = this.sel;
+    if (s?.kind === 'item' && !this.item(s.id)) this.sel = null;
+    else if (s?.kind === 'effect' && !this.item(s.item)) this.sel = null;
+    else if (s?.kind === 'marker' && !this.movie().markers.some((m) => m.id === s.id)) this.sel = null;
+    if (this.pickingZoom && !this.item(this.pickingZoom.item)) this.pickingZoom = null;
+  }
+
+  // ------------------------------------------------------------ export (the Export screen)
+
+  setTarget(t: ExportTarget): void {
+    this.target = t.kind === 'clip' && !this.byId(t.id) ? { kind: 'movie' } : t;
+    this.syncPreview(0);
+    this.emit();
+  }
+
+  /** Send one clip straight to the Export screen. */
+  exportClip(id: string): void {
+    if (!this.byId(id)) return;
+    this.target = { kind: 'clip', id };
+    if (this.app.state.screen === 'export') { this.syncPreview(0); this.emit(); } else this.app.set({ screen: 'export' });
+  }
+
+  /** The items a clip has by itself: its items on the timeline, the edit waiting with it, or raw. */
+  private clipItems(h: Highlight): DraftItem[] | null {
+    const d = this.demo;
+    if (!d) return null;
+    const on = itemsOfClip(d.movie, h.id);
+    if (on.length) return on.map((it) => ({ start: it.start, end: it.end, effects: it.effects }));
+    return d.drafts[h.id] ?? null;
+  }
+
+  /** The render job of what the Export screen exports (null when there is nothing). */
+  targetJob(): RenderJob | null {
+    if (this.target.kind === 'movie') return this.movieJob();
+    const h = this.byId(this.target.id);
+    return h ? jobForClip(h, this.clipItems(h), this.output, this.demoPath()) : null;
+  }
+
+  /** The demo files the target exports as, in order. */
+  targetParts(): DemoPart[] {
+    if (this.target.kind === 'movie') return demoParts(this.items(), (id) => this.byId(id));
+    const h = this.byId(this.target.id);
+    if (!h) return [];
+    const items = this.clipItems(h);
+    return [items?.length ? { clip: h, items } : rawPart(h)];
+  }
+
+  /** File name base of the target (no extension). */
+  targetName(): string {
+    return this.targetNameOf(this.target.kind);
+  }
+
+  private targetNameOf(kind: ExportTarget['kind']): string {
+    const h = kind === 'clip' && this.target.kind === 'clip' ? this.byId(this.target.id) : null;
+    return h ? highlightName(h) : `${this.baseName()} movie`;
+  }
+
+  setFormat(f: ExportFormat): void {
+    this.format = f;
+    try { localStorage.setItem(FORMAT_KEY, f); } catch { /* storage off */ }
+    this.emit();
+  }
+
+  setOutput(o: Partial<RenderJob['output']>): void {
+    this.output = { ...this.output, ...o };
+    try { localStorage.setItem(OUTPUT_KEY, JSON.stringify(this.output)); } catch { /* storage off */ }
+    this.syncPreview();
+    this.emit();
+  }
+
+  // ------------------------------------------------------------ preview in the main view
+
+  /** The job the main view plays on this screen (null: the demo itself). */
+  private screenJob(): RenderJob | null {
+    if (!this.demo?.ready) return null;
+    if (this.screen === 'edit') return this.movieJob();
+    if (this.screen === 'export') return this.targetJob();
+    const h = this.selected();
+    return h ? jobForClip(h, null, this.output, this.demoPath()) : null;
+  }
+
+  private screenChanged(): void {
+    this.app.pause();
+    this.pickingZoom = null;
+    this.commit();
+    this.syncPreview(0);
+    this.emit();
+  }
+
+  /**
+   * Make the main view play what this screen shows. A job that changed is rebuilt at the moment
+   * that was on screen (the same demo time of the same item); `from` starts it at that movie time.
+   */
+  private syncPreview(from?: number): void {
+    const job = this.screenJob();
+    const old = this.source;
+    const wanted = this.pendingSeek;
+    this.pendingSeek = null;
+    if (!job) {
+      if (old) this.dropPreview(false, false);
+      return;
+    }
+    const key = `${this.screen}|${JSON.stringify(job)}`;
+    if (old && key === this.sourceKey && this.app.frameSource === old) {
+      const i = wanted ? job.clips.findIndex((c) => c.id === wanted.id) : -1;
+      if (from !== undefined) this.app.seek(from);
+      else if (wanted && i >= 0) this.app.seek(old.plan.outAt(i, wanted.demo));
+      return;
+    }
+    // where the playhead is, by item and demo time
+    let at: { id: string; demo: number } | null = wanted;
+    const playing = this.app.state.playing && this.app.frameSource === old && from === undefined;
+    if (!at && old && this.app.frameSource === old && from === undefined) {
+      const hit = old.plan.demoAt(this.app.frameTime);
+      const clip = hit ? old.job.clips[hit.clip] : null;
+      if (hit && clip) at = { id: clip.id, demo: hit.demo };
+    }
+    const src = createJobSource(job, this.app);
+    let start = from ?? 0;
+    if (at) {
+      const i = job.clips.findIndex((c) => c.id === at!.id);
+      start = i >= 0 ? src.plan.outAt(i, at.demo) : Math.min(this.app.frameTime, Math.max(0, src.duration - 1e-3));
+    }
+    this.source = src;
+    this.sourceKey = key;
+    this.app.setFrameSource(src, start);
+    if (!playing) this.app.pause();
+    old?.dispose();
+  }
+
+  /** Stop the preview. `leaveClip`: the view went back to the demo, so the picked clip is let go. */
+  private dropPreview(emit = true, leaveClip = true): void {
+    const old = this.source;
+    if (!old) return;
+    this.source = null;
+    this.sourceKey = '';
+    if (this.app.frameSource === old) this.app.setFrameSource(null);
+    old.dispose();
+    if (leaveClip && this.screen === 'clips' && this.selectedId) {
+      this.selectedId = null;
+      this.marks = { a: null, b: null };
+    }
+    if (emit) this.emit();
+  }
+
+  /** The preview playing in the main view, if any. */
+  previewing(): JobSource | null {
+    return this.source && this.app.frameSource === this.source ? this.source : null;
+  }
+
+  /** Demo time on screen (the preview's, else the demo's). */
+  demoTime(): number {
+    const src = this.previewing();
+    if (src) {
+      const at = src.plan.demoAt(this.app.frameTime);
+      if (at) return at.demo;
+    }
+    return this.app.state.time;
+  }
+
+  /** Clips screen: show demo time t, inside the picked clip while one plays, else in the demo. */
+  seekDemo(t: number): void {
+    const src = this.previewing();
+    if (src && this.screen === 'clips') {
+      // a trim is waiting to be drawn: go there once the clip is rebuilt
+      if (this.rebuildQueued) this.pendingSeek = { id: src.job.clips[0]?.id ?? '', demo: t };
+      else this.app.seek(src.plan.outAt(0, t));
+      return;
+    }
+    if (!src) this.app.seek(t);
+  }
+}
+
+const EMPTY_MOVIE: Movie = { items: [], markers: [] };
+
+function cloneClip(h: Highlight): Highlight {
+  return { ...h, badges: [...h.badges], kills: h.kills.map((k) => ({ ...k, tags: [...k.tags] })) };
+}
+
+/** Items that say nothing a raw clip over the rough cut would not. */
+function isRawDraft(items: DraftItem[], h: Highlight): boolean {
+  return items.length === 1 && !items[0].effects.length && Math.abs(items[0].start - h.start) < 1e-6 && Math.abs(items[0].end - h.end) < 1e-6;
+}
+
+/** By round, then the time the clip was found at (so a trim does not move it in the list), then player. */
+export function sortHighlights(list: Highlight[]): void {
+  list.sort((a, b) => (a.round || 1e9) - (b.round || 1e9) || a.autoStart - b.autoStart || a.slot - b.slot);
+}
+
+function loadFormat(): ExportFormat {
+  try { return localStorage.getItem(FORMAT_KEY) === 'dem' ? 'dem' : 'mp4'; } catch { return 'mp4'; }
+}
+
+function loadOutput(): RenderJob['output'] {
+  try {
+    const v = JSON.parse(localStorage.getItem(OUTPUT_KEY) ?? 'null') as Partial<RenderJob['output']> | null;
+    if (v && [1920, 1280, 1440].includes(v.width ?? 0) && [1080, 720].includes(v.height ?? 0) && (v.fps === 30 || v.fps === 60)) {
+      return { ...DEFAULT_OUTPUT, width: v.width!, height: v.height!, fps: v.fps };
+    }
+  } catch { /* use the default */ }
+  return { ...DEFAULT_OUTPUT };
+}

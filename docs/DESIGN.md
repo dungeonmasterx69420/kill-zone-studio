@@ -29,23 +29,33 @@ from them, with optional editing tools. It looks like CS 1.6's own menus (VGUI2 
 - Players panel: "All players" and both teams, K/D, kills this round; click a player to watch them
   and show their highlights, click them again (or "All players") to show everybody's.
 - Kills-per-round table for the watched player and the rounds list, as two tabs under the players.
-- Highlights editor (`src/highlights/`), raw first: every highlight starts as a plain clip and
-  nothing is applied by itself.
-  - Found automatically per player (`detect.ts`, numbers in `config.ts`): multi-kills (kills in a
-    round at most `MULTIKILL_GAP` apart, one clip: 2K / 3K / 4K / ACE), won 1vX clutches, and single
-    kills with a tag from `SPECIAL_KILLS` (headshot, wallbang, noscope, through smoke, jump shot).
-    The user adds their own with mark in / mark out on the timeline and "Add highlight".
-  - Right column: the "Highlights" label, thumbnails (a frame, round, badges, length; the player's
-    name when everybody's are shown), then the tools of the selected highlight: effects (x-ray,
-    zoom to a point, slow-mo / speed ramp, HUD parts on or off, camera: first person, victim POV,
-    free cam), reset to raw, export, and the stitch list of ticked highlights with a transition
-    between each pair (hard cut by default, crossfade, fade to black, whip pan, zoom punch, glitch).
-  - Timeline under the view (`timeline.ts`): trim handles (past the detected range too), split,
-    delete / restore a piece, effect ranges to move and resize, playhead, scrubbing, frame step.
-  - Edits are data (`types.ts`: range, cuts, deleted pieces, effects), saved per demo in IndexedDB
-    (`store.ts`) and only rendered at export.
-- Export to MP4 (H.264 + AAC) in the page: `src/clips/plan.ts` turns a render job (highlights cut
-  into continuous pieces) into output frames, `src/clips/compositor.ts` draws them (also the
+- Making a video is three screens, picked in the top bar (`StudioState.screen`): Clips, Edit,
+  Export. The project of the open demo (`src/highlights/project.ts`) holds what all three work on.
+  - Clips (`src/highlights/`): highlights are found automatically per player (`detect.ts`, numbers
+    in `config.ts`): multi-kills (kills in a round at most `MULTIKILL_GAP` apart, one clip: 2K / 3K
+    / 4K / ACE), won 1vX clutches, and single kills with a tag from `SPECIAL_KILLS` (headshot,
+    wallbang, noscope, through smoke, jump shot). The user adds their own with mark in / mark out
+    and "Add clip". A clip only has a rough cut here: its start and end, set with the handles of
+    the timeline under the view (`timeline.ts`). A ticked clip is kept: it goes on the movie's
+    timeline. A clip can be thrown away (and brought back), or sent straight to Export.
+  - Edit (`src/edit/`): the movie timeline (`timeline.ts`) shows the kept clips one after another
+    in movie time. It is magnetic: positions come from the render plan, so after a split, trim,
+    delete or reorder everything closes up, and an item's effects and markers move with it. Under
+    the clips, one lane per effect type (camera, speed, x-ray, HUD, zoom); between clips, the
+    transition into each (hard cut by default, crossfade, fade to black, whip pan, zoom punch,
+    glitch). Kills, deaths and bomb moments of each clip's player are marked. The right column
+    (`tools.ts`) has the order of the clips, the effects of the picked clip and their settings.
+  - Export (`src/export/`): what is exported (the movie, or one clip by itself), format, size,
+    frame rate and the export.
+  - Data (`types.ts`): a `Highlight` is a clip with its rough cut; a `MovieItem` is a continuous
+    demo range of one clip on the timeline with its effects and the transition into it; splitting
+    an item makes two. Edits are data, changed by the pure functions of `edit.ts`, saved per demo
+    in IndexedDB (`store.ts`, database "kzds-projects") and only rendered at export. Every change
+    can be undone (`Project.undo`). Edits saved by 1.x (database "kzds-highlights", the edit on
+    the highlight) are converted when the demo is opened (`convert.ts`) and the old database is
+    never written, so it stays as a backup.
+- Export to MP4 (H.264 + AAC) in the page: `src/clips/plan.ts` turns a render job (the movie's items)
+  into output frames, `src/clips/compositor.ts` draws them (also the
   preview in the main view), WebCodecs encodes, `src/clips/mp4/` writes the MP4 and streams it to
   the server, which only writes the bytes into the video folder (`/api/export/file/*`). ffmpeg on
   the server is a fallback for pages without an H.264 encoder; players' PCs normally have no ffmpeg.
@@ -106,7 +116,9 @@ server/         the local API
   server/main.ts          the program without the installer (Edge app window)
 electron/       installed program: main.ts, updatetext.ts, preload.cjs
 src/hud/, src/audio/    CS 1.6 HUD and game sound
-src/highlights/ highlight detection, the editor, saved edits
+src/highlights/ highlight detection, the project (clips, movie, undo, saving), the Clips screen
+src/edit/       the Edit screen: movie timeline and tools
+src/export/     the Export screen
 src/clips/      render and export engine
   src/clips/mp4/          MP4 writer, WebCodecs encoders, upload to /api/export/file/*
 tools/          node scripts (parse-demo.ts, detect-highlights.ts, map checks, make-icon.py)
@@ -207,9 +219,10 @@ and a spray logo whose picture this PC never received.
   implementation and `src/app/api.ts` (`ServerApiClient`); `src/ui/vgui.css` + widgets; `server/`.
 - **E HUD/audio**: `loadHud(fs) -> Promise<CsHud>` (`src/hud/index.ts`); `class GameAudio
   implements GameAudioApi` (`src/audio/gameaudio.ts`), constructor `(fs: GameFS, tl: DemoTimeline)`.
-- **F highlights**: `mountHighlights({ panel, timeline, view }, app)` (`src/highlights/index.ts`);
-  `detectHighlights(tl, map?) -> Highlight[]` (`src/highlights/detect.ts`); render jobs from
-  highlights in `src/highlights/edit.ts`; `planJob(job)` (`src/clips/plan.ts`),
+- **F clips, edit, export**: `mountHighlights(hosts, app) -> Project` (`src/highlights/index.ts`)
+  fills the panel hosts of the three screens; `detectHighlights(tl, map?) -> Highlight[]`
+  (`src/highlights/detect.ts`); render jobs from movie items in `src/highlights/edit.ts`
+  (`jobForItems`, `jobForClip`); `planJob(job)` (`src/clips/plan.ts`),
   `createJobSource(job, app) -> FrameSource` (`src/clips/compositor.ts`),
   `exportJob(job, app, onProgress, signal) -> Promise<ExportResult>` (`src/clips/exporter.ts`).
 
@@ -300,30 +313,50 @@ CSS classes (defined in `src/ui/vgui.css`; the UI code builds DOM with them):
 `vg-scroll`, `vg-field` (label + control row), `vg-group` (titled group box, `vg-group-title`),
 `team-t`, `team-ct`, `vg-badge` (small sunken tag for "3K"/"ACE").
 
-Main window layout:
+Main window layout. The top bar is the same on every screen; the rest depends on the screen.
 
 ```
 +--------------------------------------------------------------------------------------+
-| Open Demo... | <demo file> · de_inferno · server name           Settings   |
+| Open Demo... [Clips][Edit][Export]  <demo file> · de_inferno · server      Settings  |
 +--------------------+------------------------------------------+----------------------+
-| Players            |                                          | Highlights           |
+| Players            |                                          | Clips                |
 |  All players       |          3D view + CS 1.6 HUD            |  [thumb] [thumb]     |
 |  CT list (blue)    |        (16:9 or 4:3 letterboxed)         |  [thumb] [thumb]     |
-|  T list (red)      |                                          |  effects, reset,     |
-| Rounds list        +------------------------------------------+  export, stitch list |
-|                    | editor timeline: clip, cuts, effect lanes |                      |
+|  T list (red)      |                                          |  picked clip: keep,  |
+| Rounds list        +------------------------------------------+  throw away, export |
+|                    | rough cut timeline: clip, trim handles   |  Movie: Edit movie   |
 +--------------------+------------------------------------------+----------------------+
 | |> ||  |<< round  >>| round  <kill  kill>  speed  12:34 / 36:10  X-ray [x] HUD [x] cam |
 | [1][2][3]...[30]  round strip: winner tint, watched player's kill marks, 3K/4K/ACE      |
 | ===========|================================= scrubber with kill ticks                |
 +--------------------------------------------------------------------------------------+
+                                     Clips
+
++---------------------------------------------------------------+----------------------+
+|                                                               | Edit                 |
+|                  3D view playing the movie                    |  Movie: clip order,  |
+|                                                               |  transitions         |
++---------------------------------------------------------------+  picked clip:        |
+| movie timeline: ruler, clips, effect lanes, marks, playhead   |  effects, settings   |
++---------------------------------------------------------------+----------------------+
+                                     Edit
+
+Export: the view playing what is exported, the Export panel on the right, play bar and scrubber below.
 ```
 
-Keys: Space play/pause, Left/Right 5 s, Shift+Left/Right previous/next kill, PgUp/PgDn previous/next
-round, X x-ray, H HUD, F free camera (WASD + mouse drag, Shift faster), C chase camera, 1-0 watch
-player, Tab scoreboard (held). Editor timeline: S split at the playhead, Delete removes the picked
-piece / cut / effect, I / O mark in / out, comma / period one frame back / forward, Escape clears
-the picks.
+"Back to the demo" in the top bar (`StudioApp.backToDemo`) shows whenever the view is not the demo
+itself (the Edit and Export screens, a clip playing on the Clips screen) and returns to the demo
+on the Clips screen at the time it was left.
+
+Keys. Every screen: Space play/pause, Ctrl+Z / Ctrl+Y undo / redo. Clips: Left/Right 5 s,
+Shift+Left/Right previous/next kill, PgUp/PgDn previous/next round, X x-ray, H HUD, F free camera
+(WASD + mouse drag, Shift faster), C chase camera, 1-0 watch player, Tab scoreboard (held), I / O
+start / end of the picked clip at the playhead (mark in / out without one), comma / period one
+frame back / forward, Escape clears the marks. Edit: J / K / L play backwards / stop / forwards
+(again doubles the speed), Left/Right one frame, Shift+Left/Right previous/next mark, Up/Down
+previous/next clip edge, Home/End, I / O range for new effects, Q / W trim the start / end of the
+clip under the playhead to the playhead, S split, M marker, Delete removes the picked clip, effect
+or marker, Escape clears the picks.
 
 ## Testing
 

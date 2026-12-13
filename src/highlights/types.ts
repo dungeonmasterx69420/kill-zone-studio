@@ -1,10 +1,11 @@
-// Highlights: the data the Highlights editor works on, and the job the render engine
+// Clips and the movie: the data the Clips and Edit screens work on, and the job the render engine
 // (src/clips/) turns into frames and MP4 files.
 //
-// A highlight is stored as data only: which demo range, where it was cut, which pieces were
-// deleted and which effects cover which demo span. Nothing is baked into anything until export.
-// Every time in this file is a DEMO time (seconds, the same clock as DemoTimeline) unless the
-// name says otherwise.
+// A highlight is a clip found in the demo (or marked by hand) with a rough cut: its start and
+// end. The movie is the list of items on the Edit screen's timeline; each item is a continuous
+// demo range of one clip with its own effects. Everything is stored as data only, nothing is
+// baked into anything until export. Every time in this file is a DEMO time (seconds, the same
+// clock as DemoTimeline) unless the name says otherwise.
 import type { Vec3 } from '../contract/types.ts';
 
 // ---------------------------------------------------------------- highlights
@@ -38,19 +39,12 @@ export interface Highlight {
   liveRound: number;
   /** The player's kills inside the highlight, in time order. */
   kills: HighlightKill[];
-  /** Detected range with the padding (manual: the marked range). "Reset to raw" goes back to it. */
+  /** Detected range with the padding (manual: the marked range). "Reset trim" goes back to it. */
   autoStart: number;
   autoEnd: number;
-  /** Current trimmed range; may go past autoStart / autoEnd. */
+  /** The rough cut: the range the clip has now; may go past autoStart / autoEnd. */
   start: number;
   end: number;
-  /** Split points, sorted, strictly inside (start, end). */
-  cuts: number[];
-  /** Deleted pieces as demo ranges. A piece between two neighbouring boundaries of
-   *  [start, ...cuts, end] is gone when its middle lies inside one of these ranges. */
-  removed: [number, number][];
-  /** Effects, all added by the user (none when the highlight is made). */
-  effects: HighlightEffect[];
   /** 0..1 share of [autoStart, autoEnd] in which the player is in the demo (client recordings miss players). */
   coverage: number;
 }
@@ -62,8 +56,8 @@ export type XrayLook = 'flash' | 'steady';
 export type CameraMode = 'pov' | 'victim' | 'free';
 
 /**
- * An effect over the demo span [start, end]. Where two effects of the same type overlap, the one
- * later in the list wins, except speed where the slowest wins.
+ * An effect of a movie item over the demo span [start, end]. Where two effects of the same type
+ * overlap, the one later in the list wins, except speed where the slowest wins.
  */
 export type HighlightEffect = { id: string; start: number; end: number } & (
   /** See players through walls. strength 0..1; flash pops in bright and fades, steady stays on. */
@@ -78,15 +72,15 @@ export type HighlightEffect = { id: string; start: number; end: number } & (
    *  ammo, timer; killFeed = kill messages top right; crosshair = crosshair and scope overlay. */
   | { type: 'hud'; hud: boolean; killFeed: boolean; crosshair: boolean }
   /** Camera during the span. pov: first person of `slot`; victim: first person of `slot`, a player
-   *  this highlight's player killed; free: a still camera at origin / angles (GoldSrc angles). */
+   *  the clip's player killed; free: a still camera at origin / angles (GoldSrc angles). */
   | { type: 'camera'; mode: CameraMode; slot: number; origin?: Vec3; angles?: Vec3 }
 );
 
 export type EffectOf<T extends EffectType> = Extract<HighlightEffect, { type: T }>;
 
-// ---------------------------------------------------------------- stitching
+// ---------------------------------------------------------------- the movie
 
-/** Transitions between two highlights in a stitched video. */
+/** Transitions between two items of the movie. */
 export type StitchTransition = 'cut' | 'fade' | 'dip_black' | 'whip' | 'zoom' | 'glitch';
 
 export const TRANSITION_ORDER: StitchTransition[] = ['cut', 'fade', 'dip_black', 'whip', 'zoom', 'glitch'];
@@ -110,19 +104,44 @@ export const TRANSITION_SECONDS: Record<StitchTransition, number> = {
   glitch: 0.35,
 };
 
-/** A stitched video the user is putting together: highlight ids in order, and the transition
- *  between each pair (transitions.length = ids.length - 1). */
-export interface Stitch {
-  ids: string[];
-  transitions: StitchTransition[];
+/** One clip on the movie timeline: a continuous demo range of a highlight, with its effects.
+ *  Splitting an item makes two; the same highlight may be on the timeline more than once. */
+export interface MovieItem {
+  /** "it-<random>" */
+  id: string;
+  /** The highlight it was cut from: whose first person, whose kills, whose name. */
+  clipId: string;
+  /** Demo range on screen; may go past the highlight's rough cut. */
+  start: number;
+  end: number;
+  /** Effects, in demo time. The parts inside [start, end] show. */
+  effects: HighlightEffect[];
+  /** How the item comes in after the one before it (ignored for the first item). */
+  transitionIn: StitchTransition;
 }
+
+/** A marker the user dropped on the timeline. It sits at a demo time of an item and moves with it. */
+export interface MovieMarker {
+  id: string;
+  itemId: string;
+  time: number;
+}
+
+/** The movie of a demo: the items in timeline order. A single clip is a movie with one item. */
+export interface Movie {
+  items: MovieItem[];
+  markers: MovieMarker[];
+}
+
+/** The edit a clip takes with it while it is not on the timeline (edits made in 1.x, or the edits
+ *  of an exported demo): the items it becomes when it is added to the movie. */
+export type DraftItem = Pick<MovieItem, 'start' | 'end' | 'effects'>;
 
 // ---------------------------------------------------------------- render job (input of src/clips/)
 
-/** One continuous demo range on screen. A highlight with cuts and deleted pieces becomes several
- *  of these, joined by hard cuts. */
+/** One continuous demo range on screen: a movie item, ready for the engine. */
 export interface RenderClip {
-  /** `${highlightId}#${piece index}` */
+  /** The movie item's id. */
   id: string;
   highlightId: string;
   /** Base camera: first person of this player; also whose HUD is drawn. */
@@ -131,7 +150,7 @@ export interface RenderClip {
   demoEnd: number;
   /** The player's kill times (all of the highlight's; the engine uses those inside the range). */
   killTimes: number[];
-  /** The highlight's effects; the engine uses the parts inside [demoStart, demoEnd]. */
+  /** The item's effects; the engine uses the parts inside [demoStart, demoEnd]. */
   effects: HighlightEffect[];
   /** How this clip comes in after the one before it (ignored for the first clip). */
   transitionIn: { type: StitchTransition; duration: number };

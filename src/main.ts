@@ -85,20 +85,19 @@ async function boot(): Promise<void> {
     .then((m) => { app.analysis = m; app.problems.analysis = null; app.emit('state'); })
     .catch((err) => { app.problems.analysis = errorText(err); app.emit('state'); console.warn('[studio] analysis unavailable', err); });
 
-  // the Highlights editor (right column and the timeline under the view) is src/highlights/
+  // the project and the panels of the three screens are src/highlights/, src/edit/ and src/export/
   loadModule('highlights')
     .then((m) => {
       try {
-        // window.studioHighlights next to window.studio, for poking at it from the devtools console
-        (window as unknown as { studioHighlights: unknown }).studioHighlights =
-          m.mountHighlights({ panel: win.highlightsPanel, timeline: win.timelineHost, view: win.view.stage }, app);
+        // window.studioProject next to window.studio, for poking at it from the devtools console
+        (window as unknown as { studioProject: unknown }).studioProject = m.mountHighlights({ ...win.hosts, view: win.view.stage }, app);
       } catch (err) {
-        throw new Error(`Highlights: mountHighlights failed (${errorText(err)}).`);
+        throw new Error(`Clips: mountHighlights failed (${errorText(err)}).`);
       }
     })
     .catch((err) => {
-      console.error('[studio] highlights panel unavailable', err);
-      win.highlightsPanel.replaceChildren(h('div.module-error', null, `The Highlights panel is not available.\n\n${errorText(err)}`));
+      console.error('[studio] clips and editing unavailable', err);
+      win.hosts.clipsPanel.replaceChildren(h('div.module-error', null, `Clips and editing are not available.\n\n${errorText(err)}`));
     });
 
   // no game files (first run on a PC where the game folder was not found): ask for the folder first

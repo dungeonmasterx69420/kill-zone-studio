@@ -1,9 +1,9 @@
-// Thumbnail pictures of highlights: one raw frame (no effects) at the first kill, rendered through
+// Thumbnail pictures of clips: one raw frame (no effects) at the first kill, rendered through
 // the same engine as the preview, a few at a time between the main view's frames, and kept for
 // as long as the demo is open.
 import type { StudioApp } from '../app/app.ts';
 import { createJobSource } from '../clips/compositor.ts';
-import { jobFor } from './edit.ts';
+import { jobForClip } from './edit.ts';
 import type { Highlight } from './types.ts';
 
 export const THUMB_W = 320;
@@ -75,9 +75,9 @@ export class Thumbs {
 
   private render(h: Highlight): string | null {
     const t = this.momentOf(h);
-    const raw: Highlight = { ...h, start: Math.max(h.start, t - 0.05), end: Math.min(h.end, t + 0.05), cuts: [], removed: [], effects: [] };
+    const raw: Highlight = { ...h, start: Math.max(h.start, t - 0.05), end: Math.min(h.end, t + 0.05) };
     if (!(raw.end > raw.start)) return null;
-    const src = createJobSource(jobFor([raw], [], { width: THUMB_W, height: THUMB_H, fps: 30, crf: 23 }, ''), this.app, { pixelRatio: 1 });
+    const src = createJobSource(jobForClip(raw, null, { width: THUMB_W, height: THUMB_H, fps: 30, crf: 23 }, ''), this.app, { pixelRatio: 1 });
     try {
       const c = document.createElement('canvas');
       c.width = THUMB_W;

@@ -1,9 +1,9 @@
-// Demo file export helpers (src/highlights/demoexport.ts, src/clips/zip.ts): range of a highlight,
+// Demo file export helpers (src/highlights/demoexport.ts, src/clips/zip.ts): range of a clip,
 // the .studio.json sidecar and the zip.   node test/demo-export.test.ts
 import assert from 'node:assert/strict';
-import { demoRangeOf, highlightFromSidecar, makeSidecar, numberedName, readSidecar } from '../src/highlights/demoexport.ts';
+import { demoParts, demoRangeOf, makeSidecar, numberedName, partFromSidecar, rawPart, readSidecar } from '../src/highlights/demoexport.ts';
 import { crc32, makeZip } from '../src/clips/zip.ts';
-import type { Highlight } from '../src/highlights/types.ts';
+import type { Highlight, HighlightEffect, MovieItem } from '../src/highlights/types.ts';
 
 let passed = 0;
 let failed = 0;
@@ -15,56 +15,95 @@ function hl(over: Partial<Highlight> = {}): Highlight {
   return {
     id: 'auto:3:5:multi:100.00', kind: 'multi', badges: ['2K'], slot: 3, playerName: 'rook', round: 5, liveRound: 4,
     kills: [{ time: 100, victim: 7, weapon: 'ak47', headshot: true, tags: ['headshot'] }, { time: 104, victim: 8, weapon: 'ak47', headshot: false, tags: [] }],
-    autoStart: 97, autoEnd: 106, start: 97, end: 106, cuts: [], removed: [], effects: [], coverage: 1, ...over,
+    autoStart: 97, autoEnd: 106, start: 97, end: 106, coverage: 1, ...over,
   };
 }
+const item = (id: string, clipId: string, start: number, end: number, effects: HighlightEffect[] = []): MovieItem => ({ id, clipId, start, end, effects, transitionIn: 'cut' });
 
-test('range: a plain clip is its trimmed range, without cuts', () => {
-  assert.deepEqual(demoRangeOf(hl()), { start: 97, end: 106, hasCuts: false });
+test('range: a raw clip is its rough cut, without cuts', () => {
+  assert.deepEqual(demoRangeOf(rawPart(hl()).items), { start: 97, end: 106, hasCuts: false });
 });
 
-test('range: deleted pieces at the edges shorten it, a split without a deletion is no cut', () => {
-  const h = hl({ cuts: [99, 102, 104.5], removed: [[97, 99], [104.5, 106]] });
-  assert.deepEqual(demoRangeOf(h), { start: 99, end: 104.5, hasCuts: false });
+test('range: items that touch are no cut, whatever their order', () => {
+  assert.deepEqual(demoRangeOf([{ start: 102, end: 104.5 }, { start: 99, end: 102 }]), { start: 99, end: 104.5, hasCuts: false });
 });
 
-test('range: a deleted piece in the middle is an internal cut', () => {
-  const h = hl({ cuts: [99, 102, 104.5], removed: [[99.5, 101.5]] });
-  assert.deepEqual(demoRangeOf(h), { start: 97, end: 106, hasCuts: true });
+test('range: time between two items is an internal cut', () => {
+  assert.deepEqual(demoRangeOf([{ start: 97, end: 99.5 }, { start: 101.5, end: 106 }]), { start: 97, end: 106, hasCuts: true });
+  assert.deepEqual(demoRangeOf([]), { start: 0, end: 0, hasCuts: false });
 });
 
-test('sidecar: times move to the new demo and come back as a highlight', () => {
-  const h = hl({
-    cuts: [99, 102], removed: [[99.2, 101.8]],
-    effects: [{ id: 'e1', type: 'xray', start: 100, end: 101, strength: 1, look: 'flash' }, { id: 'e2', type: 'speed', start: 103, end: 104, speed: 0.5, ramp: 0.2 }],
-  });
-  const range = demoRangeOf(h);
-  const s = makeSidecar(h, 'match.dem', range, 96.5);
+test('parts: neighbouring items of one clip share a demo, in timeline order', () => {
+  const a = hl({ id: 'a' }), b = hl({ id: 'b' });
+  const clipOf = (id: string) => (id === 'a' ? a : id === 'b' ? b : null);
+  const parts = demoParts([item('1', 'a', 97, 100), item('2', 'a', 103, 106), item('3', 'gone', 1, 2), item('4', 'b', 97, 106), item('5', 'a', 100, 101)], clipOf);
+  assert.deepEqual(parts.map((p) => [p.clip.id, p.items.map((x) => [x.start, x.end])]), [
+    ['a', [[97, 100], [103, 106]]],
+    ['b', [[97, 106]]],
+    ['a', [[100, 101]]],
+  ]);
+});
+
+test('sidecar: times move to the new demo and come back as a clip with its items', () => {
+  const h = hl();
+  const part = {
+    clip: h,
+    items: [
+      { start: 97, end: 99, effects: [] },
+      { start: 102, end: 106, effects: [{ id: 'e1', type: 'xray', start: 102.5, end: 103.5, strength: 1, look: 'flash' }, { id: 'e2', type: 'speed', start: 103, end: 104, speed: 0.5, ramp: 0.2 }] as HighlightEffect[] },
+    ],
+  };
+  const range = demoRangeOf(part.items);
+  const s = makeSidecar(part, 'match.dem', range, 96.5);
+  assert.equal(s.version, 2);
   assert.equal(s.sourceDemo, 'match.dem');
   assert.deepEqual(s.sourceRange, [97, 106]);
-  assert.equal(s.highlight.start, 0.5);
-  assert.deepEqual(s.highlight.cuts, [2.5, 5.5]);
+  assert.equal(s.hasCuts, true);
+  assert.equal(s.clip.start, 0.5);
+  assert.deepEqual(s.items.map((p) => [p.start, p.end]), [[0.5, 2.5], [5.5, 9.5]]);
   assert.deepEqual(s.effectsList, ['xray', 'speed']);
   const back = readSidecar(JSON.parse(JSON.stringify(s)));
   assert.ok(back, 'reads back from JSON');
-  const h2 = highlightFromSidecar(back, 0, 20);
-  assert.equal(h2.kind, 'manual');
-  assert.deepEqual(h2.badges, ['2K']);
-  assert.equal(h2.start, 0.5);
-  assert.equal(h2.end, 9.5);
-  assert.deepEqual(h2.removed, [[2.7, 5.3]]);
-  assert.deepEqual(h2.effects.map((e) => [e.type, e.start, e.end]), [['xray', 3.5, 4.5], ['speed', 6.5, 7.5]]);
-  assert.deepEqual(h2.kills.map((k) => k.time), [3.5, 7.5]);
+  const got = partFromSidecar(back, 0, 20);
+  assert.equal(got.clip.kind, 'manual');
+  assert.deepEqual(got.clip.badges, ['2K']);
+  assert.deepEqual([got.clip.start, got.clip.end], [0.5, 9.5]);
+  assert.deepEqual(got.clip.kills.map((k) => k.time), [3.5, 7.5]);
+  assert.deepEqual(got.items.map((p) => [p.start, p.end, p.effects.map((e) => [e.type, e.start, e.end])]), [
+    [0.5, 2.5, []],
+    [5.5, 9.5, [['xray', 6, 7], ['speed', 6.5, 7.5]]],
+  ]);
+});
+
+test('sidecar: one written by 1.x comes back with its pieces as items', () => {
+  const old = {
+    format: 'kill-zone-demo-studio/demo-sidecar', version: 1, sourceDemo: 'match.dem', sourceRange: [97, 106], offset: 96.5, hasCuts: true,
+    highlight: {
+      id: 'auto:3:5:multi:100.00', kind: 'multi', badges: ['2K'], slot: 3, playerName: 'rook', round: 5, liveRound: 4,
+      kills: [{ time: 3.5, victim: 7, weapon: 'ak47', headshot: true, tags: ['headshot'] }],
+      start: 0.5, end: 9.5, cuts: [2.5, 5.5], removed: [[2.7, 5.3]],
+      effects: [{ id: 'e1', type: 'xray', start: 3.5, end: 6.5, strength: 1, look: 'flash' }],
+    },
+    effectsList: ['xray'],
+  };
+  const back = readSidecar(old);
+  assert.ok(back);
+  const got = partFromSidecar(back, 0, 20);
+  assert.deepEqual(got.items.map((p) => [p.start, p.end, p.effects.length]), [[0.5, 2.5, 0], [5.5, 9.5, 1]]);
+  assert.equal(got.clip.id, 'manual:import:auto:3:5:multi:100.00');
 });
 
 test('sidecar: other JSON is not taken for one', () => {
   assert.equal(readSidecar(null), null);
   assert.equal(readSidecar({ format: 'something else' }), null);
-  const s = makeSidecar(hl(), 'a.dem', demoRangeOf(hl()), 90);
-  assert.equal(readSidecar({ ...s, highlight: { ...s.highlight, end: -1 } }), null);
+  const part = rawPart(hl());
+  const s = makeSidecar(part, 'a.dem', demoRangeOf(part.items), 90);
+  assert.equal(readSidecar({ ...s, clip: { ...s.clip, end: -1 } }), null);
+  assert.equal(readSidecar({ ...s, version: 3 }), null);
+  assert.deepEqual(partFromSidecar(readSidecar({ ...s, items: [] })!, 0, 20).items.length, 1, 'no items: the clip raw');
 });
 
-test('numbered names keep the stitch order when sorted', () => {
+test('numbered names keep the timeline order when sorted', () => {
   assert.equal(numberedName(0, 3, 'rook round 4 3K'), '01 rook round 4 3K');
   assert.equal(numberedName(11, 12, 'x'), '12 x');
   assert.equal(numberedName(4, 120, 'x'), '005 x');

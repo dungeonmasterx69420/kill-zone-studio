@@ -1,0 +1,14 @@
+/* Export screen, right column: what is exported, format and quality, the Export button.
+   The fields and notes use the hl- classes of src/ui/app.css. */
+.ex-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; font-size: 12px; }
+.ex-head { padding: 0 2px 4px; font-size: 11px; }
+
+.ex-panel .ex-what { margin-top: 0; }
+.ex-list { max-height: 260px; margin-top: 6px; font-size: 11px; }
+/* room for a number of two or three digits */
+.ex-list .vg-list-row > .ex-n { flex: none; width: 26px; padding-left: 3px; padding-right: 3px; text-align: right; color: var(--DimBaseText); }
+.ex-list .vg-list-row > .ex-name { flex: 1 1 auto; }
+.ex-list .vg-list-row > .ex-badge { flex: none; }
+.ex-list .vg-list-row > .ex-len { flex: none; width: 40px; }
+
+.ex-panel .ex-go { margin-top: 10px; }

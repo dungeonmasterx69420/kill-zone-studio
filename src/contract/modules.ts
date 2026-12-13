@@ -198,7 +198,7 @@ export interface AppState {
   volume: number;
 }
 
-/** A source of finished frames that takes over the main view (used by the highlight preview). */
+/** A source of finished frames that takes over the main view (the clip and movie previews). */
 export interface FrameSource {
   duration: number;
   /** Draw output time `t` onto ctx (canvas of width x height). */

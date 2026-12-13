@@ -1,82 +1,140 @@
-// Demo file export: which demo range a highlight becomes, the .studio.json sidecar that goes next
-// to an exported demo, and turning a sidecar back into a highlight when that demo is opened.
+// Demo file export: which demo range a clip becomes, the .studio.json sidecar that goes next to an
+// exported demo, and turning a sidecar back into a clip when that demo is opened.
 // Plain functions (no DOM): used by the export dialog, the editor and the tests.
-import { keptPieces, pieces } from './edit.ts';
-import type { Highlight, HighlightEffect } from './types.ts';
+import { draftOf, type OldEdit } from './convert.ts';
+import { validEffect } from './edit.ts';
+import type { DraftItem, Highlight, HighlightEffect, MovieItem } from './types.ts';
 
-/** The demo range a highlight exports as: first kept moment to last kept moment. A demo cannot skip
- *  time, so deleted pieces between those play anyway (hasCuts says there are some). */
+/** One clip of a demo export: the highlight and the items it has (its rough cut raw, or its edit). */
+export interface DemoPart {
+  clip: Highlight;
+  items: DraftItem[];
+}
+
+/** The demo range a clip exports as: first moment of its items to the last. A demo cannot skip
+ *  time, so what lies between the items plays anyway (hasCuts says there is something). */
 export interface DemoRange { start: number; end: number; hasCuts: boolean }
 
-export function demoRangeOf(h: Pick<Highlight, 'start' | 'end' | 'cuts' | 'removed'>): DemoRange {
-  const kept = keptPieces(h as Highlight);
-  if (!kept.length) return { start: h.start, end: h.end, hasCuts: false };
-  const start = kept[0].start, end = kept[kept.length - 1].end;
-  const hasCuts = pieces(h as Highlight).some((p) => p.removed && p.start >= start - 1e-6 && p.end <= end + 1e-6);
+export function demoRangeOf(items: Pick<DraftItem, 'start' | 'end'>[]): DemoRange {
+  const sorted = items.filter((p) => p.end > p.start).sort((a, b) => a.start - b.start);
+  if (!sorted.length) return { start: 0, end: 0, hasCuts: false };
+  const start = sorted[0].start;
+  let end = sorted[0].end, hasCuts = false;
+  for (const p of sorted.slice(1)) {
+    if (p.start > end + 1e-3) hasCuts = true;
+    end = Math.max(end, p.end);
+  }
   return { start, end, hasCuts };
+}
+
+/** The raw items of a clip that has no edit. */
+export function rawPart(h: Highlight): DemoPart {
+  return { clip: h, items: [{ start: h.start, end: h.end, effects: [] }] };
+}
+
+/**
+ * The parts a movie exports as demo files, in timeline order: neighbouring items of the same clip
+ * go into one demo.
+ */
+export function demoParts(items: MovieItem[], clipOf: (clipId: string) => Highlight | null): DemoPart[] {
+  const out: DemoPart[] = [];
+  let lastClip: string | null = null;
+  for (const it of items) {
+    const h = clipOf(it.clipId);
+    if (!h || !(it.end > it.start)) continue;
+    const d: DraftItem = { start: it.start, end: it.end, effects: it.effects.map((e) => ({ ...e })) };
+    if (lastClip === it.clipId) out[out.length - 1].items.push(d);
+    else out.push({ clip: h, items: [d] });
+    lastClip = it.clipId;
+  }
+  return out;
 }
 
 export const SIDECAR_EXT = '.studio.json';
 const SIDECAR_FORMAT = 'kill-zone-demo-studio/demo-sidecar';
 
-/** What is written next to an exported demo. Every time in `highlight` is a time of the NEW demo. */
+type SidecarClip = Pick<Highlight, 'id' | 'kind' | 'badges' | 'slot' | 'playerName' | 'round' | 'liveRound' | 'kills' | 'start' | 'end'>;
+
+/** What is written next to an exported demo. Every time in `clip` and `items` is a time of the NEW demo. */
 export interface DemoSidecar {
   format: typeof SIDECAR_FORMAT;
-  version: 1;
+  version: 2;
   /** File name of the demo it was cut from. */
   sourceDemo: string;
   /** The range taken from the source demo (source times). */
   sourceRange: [number, number];
   /** Source time of the new demo's time 0 (new time = source time - offset). */
   offset: number;
-  /** Cuts inside the range that the demo cannot skip (they play in the demo). */
+  /** Time between the items that the demo cannot skip (it plays in the demo). */
   hasCuts: boolean;
-  highlight: Pick<Highlight, 'id' | 'kind' | 'badges' | 'slot' | 'playerName' | 'round' | 'liveRound' | 'kills' | 'start' | 'end' | 'cuts' | 'removed' | 'effects'>;
-  /** Effect types the highlight has, for people reading the file. */
+  clip: SidecarClip;
+  /** The clip's items on the movie timeline when it was exported. */
+  items: DraftItem[];
+  /** Effect types the clip has, for people reading the file. */
   effectsList: string[];
 }
 
 const shift = (t: number, by: number): number => Math.round((t - by) * 1000) / 1000;
 
-export function makeSidecar(h: Highlight, sourceDemo: string, range: DemoRange, offset: number): DemoSidecar {
+export function makeSidecar(part: DemoPart, sourceDemo: string, range: DemoRange, offset: number): DemoSidecar {
+  const h = part.clip;
   return {
     format: SIDECAR_FORMAT,
-    version: 1,
+    version: 2,
     sourceDemo,
     sourceRange: [range.start, range.end],
     offset,
     hasCuts: range.hasCuts,
-    highlight: {
+    clip: {
       id: h.id, kind: h.kind, badges: [...h.badges], slot: h.slot, playerName: h.playerName, round: h.round, liveRound: h.liveRound,
       kills: h.kills.map((k) => ({ ...k, time: shift(k.time, offset), tags: [...k.tags] })),
       start: shift(h.start, offset), end: shift(h.end, offset),
-      cuts: h.cuts.map((c) => shift(c, offset)),
-      removed: h.removed.map(([a, b]) => [shift(a, offset), shift(b, offset)] as [number, number]),
-      effects: h.effects.map((e) => ({ ...e, start: shift(e.start, offset), end: shift(e.end, offset) }) as HighlightEffect),
     },
-    effectsList: [...new Set(h.effects.map((e) => e.type))],
+    items: part.items.map((p) => ({
+      start: shift(p.start, offset),
+      end: shift(p.end, offset),
+      effects: p.effects.map((e) => ({ ...e, start: shift(e.start, offset), end: shift(e.end, offset) }) as HighlightEffect),
+    })),
+    effectsList: [...new Set(part.items.flatMap((p) => p.effects.map((e) => e.type)))],
   };
 }
 
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
-/** A sidecar read from JSON, or null when it is not one of ours or is damaged. */
+/** A sidecar read from JSON, or null when it is not one of ours or is damaged. Sidecars written by
+ *  1.x (the edit on the highlight) come back in today's shape. */
 export function readSidecar(json: unknown): DemoSidecar | null {
   if (!json || typeof json !== 'object') return null;
-  const s = json as Partial<DemoSidecar>;
-  if (s.format !== SIDECAR_FORMAT || s.version !== 1 || !s.highlight || typeof s.highlight !== 'object') return null;
-  const h = s.highlight;
-  if (!num(h.start) || !num(h.end) || !(h.end > h.start) || !num(h.slot) || !Array.isArray(h.kills)) return null;
-  return s as DemoSidecar;
+  const s = json as Partial<Omit<DemoSidecar, 'version'>> & { version?: number; highlight?: SidecarClip & Partial<OldEdit> };
+  if (s.format !== SIDECAR_FORMAT) return null;
+  let clip: SidecarClip | undefined = s.clip;
+  let items: DraftItem[] | undefined = s.items;
+  if (s.version === 1 && s.highlight && typeof s.highlight === 'object') {
+    clip = s.highlight;
+    items = num(s.highlight.start) && num(s.highlight.end) ? draftOf(s.highlight, -Infinity, Infinity) : [];
+  } else if (s.version !== 2) return null;
+  if (!clip || typeof clip !== 'object' || !Array.isArray(items)) return null;
+  if (!num(clip.start) || !num(clip.end) || !(clip.end > clip.start) || !num(clip.slot) || !Array.isArray(clip.kills)) return null;
+  return {
+    format: SIDECAR_FORMAT,
+    version: 2,
+    sourceDemo: String(s.sourceDemo ?? ''),
+    sourceRange: Array.isArray(s.sourceRange) && num(s.sourceRange[0]) && num(s.sourceRange[1]) ? [s.sourceRange[0], s.sourceRange[1]] : [clip.start, clip.end],
+    offset: num(s.offset) ? s.offset : 0,
+    hasCuts: !!s.hasCuts,
+    clip,
+    items,
+    effectsList: Array.isArray(s.effectsList) ? s.effectsList.map(String) : [],
+  };
 }
 
-/** The highlight a sidecar describes, in the opened demo's times, clamped to [min, max]. It comes
- *  back as a manual highlight (so it is saved with the demo) that keeps its badges. */
-export function highlightFromSidecar(s: DemoSidecar, min: number, max: number): Highlight {
-  const h = s.highlight;
+/** The clip a sidecar describes, in the opened demo's times, clamped to [min, max]. It comes back
+ *  as a manual highlight (so it is saved with the demo) that keeps its badges, with its items. */
+export function partFromSidecar(s: DemoSidecar, min: number, max: number): DemoPart {
+  const h = s.clip;
   const clamp = (t: number): number => Math.max(min, Math.min(max, t));
   const start = clamp(h.start), end = Math.max(clamp(h.end), start + 0.05);
-  return {
+  const clip: Highlight = {
     id: `manual:import:${String(h.id).replace(/^manual:/, '')}`,
     kind: 'manual',
     badges: Array.isArray(h.badges) && h.badges.length ? h.badges.map(String) : ['Manual'],
@@ -89,14 +147,19 @@ export function highlightFromSidecar(s: DemoSidecar, min: number, max: number): 
     autoEnd: end,
     start,
     end,
-    cuts: (h.cuts ?? []).filter(num).filter((c) => c > start && c < end).sort((a, b) => a - b),
-    removed: (h.removed ?? []).filter((r) => Array.isArray(r) && num(r[0]) && num(r[1]) && r[1] > r[0]).map(([a, b]) => [a, b] as [number, number]),
-    effects: (h.effects ?? []).filter((e) => e && num(e.start) && num(e.end) && e.end > e.start).map((e) => ({ ...e })),
     coverage: 1,
   };
+  const items: DraftItem[] = [];
+  for (const p of s.items) {
+    if (!p || !num(p.start) || !num(p.end)) continue;
+    const a = clamp(p.start), b = clamp(p.end);
+    if (!(b - a >= 0.05)) continue;
+    items.push({ start: a, end: b, effects: (Array.isArray(p.effects) ? p.effects : []).filter(validEffect).map((e) => ({ ...e })) });
+  }
+  return { clip, items: items.length ? items : [{ start, end, effects: [] }] };
 }
 
-/** "02 rook round 4 3K" for the second demo of a stitched export. */
+/** "02 rook round 4 3K" for the second demo of a movie exported as demos. */
 export function numberedName(i: number, count: number, name: string): string {
   return `${String(i + 1).padStart(count >= 100 ? 3 : 2, '0')} ${name}`;
 }

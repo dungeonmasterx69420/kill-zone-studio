@@ -1,0 +1,23 @@
+/* Edit screen, right column: the movie's clips in order and the tools of the picked clip.
+   The rows, fields and notes use the hl- classes of src/ui/app.css. */
+.et-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; font-size: 12px; }
+.et-panel .vg-group-title { max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; }
+.et-head { padding: 0 2px 4px; font-size: 11px; }
+
+/* the movie list scrolls by itself, so a long movie does not push the picked clip's tools away */
+.et-movie { position: relative; max-height: 236px; overflow-x: hidden; overflow-y: auto; }
+/* room for a number of two or three digits */
+.et-movie .vg-list-row > .hl-grip { width: 26px; padding-left: 3px; padding-right: 3px; }
+.et-movie .vg-list-row > .et-name { flex: 1 1 auto; }
+.et-movie .vg-list-row > .et-badge { flex: none; }
+.et-movie .vg-list-row > .et-len { flex: none; width: 36px; }
+.et-movie .vg-list-row.is-selected > .hl-grip { color: var(--SelectedText); }
+/* dragged down, the row lands under the one it is dropped on */
+.et-movie .hl-stitch-row.is-drop-after { box-shadow: inset 0 -2px 0 var(--SelectionBG); }
+
+.et-effects .vg-list-row > .et-fx-type { flex: none; width: 58px; }
+.et-effects .vg-list-row > .et-fx-what { flex: 1 1 auto; }
+.et-effects .vg-list-row > .et-fx-span { flex: none; width: 88px; }
+
+.et-panel .et-remove { margin-top: 6px; }
+.et-panel .et-foot { margin-top: 8px; }

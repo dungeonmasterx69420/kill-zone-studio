@@ -1,15 +1,15 @@
-// Export dialog: renders one job (a single highlight or a stitched video) to MP4 with progress,
-// a small picture of the frame being made, cancel, and "Show in folder" at the end; or cuts the
-// highlights out of the open demo as demo files (runDemoExport).
+// Export dialog: renders one job (the movie or a single clip) to MP4 with progress, a small
+// picture of the frame being made, cancel, and "Show in folder" at the end; or cuts the clips out
+// of the open demo as demo files (runDemoExport).
 import type { StudioApp } from '../app/app.ts';
 import { exportJob } from '../clips/exporter.ts';
 import { clearEl, el, Modal, Progress, vgButton } from '../clips/dom.ts';
 import { downloadDemo, saveDemoSidecar, saveExportFile } from '../app/api.ts';
 import { trimDemoInWorker } from '../demo/client.ts';
 import { makeZip } from '../clips/zip.ts';
-import { demoRangeOf, makeSidecar, numberedName, SIDECAR_EXT } from './demoexport.ts';
+import { demoRangeOf, makeSidecar, numberedName, SIDECAR_EXT, type DemoPart } from './demoexport.ts';
 import { highlightName } from './edit.ts';
-import type { Highlight, RenderJob } from './types.ts';
+import type { RenderJob } from './types.ts';
 
 export async function runExport(app: StudioApp, job: RenderJob, title: string): Promise<void> {
   const ctrl = new AbortController();
@@ -73,11 +73,11 @@ function demoFileName(name: string): string {
 }
 
 /**
- * Demo file export: one highlight becomes "<name>.dem" with "<name>.studio.json" next to it;
- * several (a stitched export) become "<name>.zip" holding "01 <highlight>.dem" ... in stitch
- * order, each with its .studio.json. The demo is cut in a worker from the open demo's bytes.
+ * Demo file export: one clip becomes "<name>.dem" with "<name>.studio.json" next to it; several
+ * (a movie) become "<name>.zip" holding "01 <clip>.dem" ... in timeline order, each with its
+ * .studio.json. The demo is cut in a worker from the open demo's bytes.
  */
-export async function runDemoExport(app: StudioApp, hs: Highlight[], name: string, title: string): Promise<void> {
+export async function runDemoExport(app: StudioApp, hs: DemoPart[], name: string, title: string): Promise<void> {
   const ctrl = new AbortController();
   const dlg = new Modal(title, 460);
   const label = el('div.vg-label', { style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, hs.length > 1 ? `${name}.zip` : `${demoFileName(name)}.dem`);
@@ -98,7 +98,7 @@ export async function runDemoExport(app: StudioApp, hs: Highlight[], name: strin
     if (app.demoFile) bytes = new Uint8Array(await app.demoFile.arrayBuffer());
     else if (app.state.demoPath) bytes = await downloadDemo(app.state.demoPath, (n, total) => bar.set(0.2 * n / total), ctrl.signal);
     else throw new Error('The open demo file cannot be read again.');
-    const ranges = hs.map(demoRangeOf);
+    const ranges = hs.map((p) => demoRangeOf(p.items));
     status.textContent = hs.length > 1 ? `Cutting demo 1 of ${hs.length}...` : 'Cutting the demo...';
     const results = await trimDemoInWorker(bytes, ranges.map((r) => ({ start: r.start, end: r.end })), (n) => {
       bar.set(0.2 + 0.7 * n / hs.length);
@@ -112,7 +112,7 @@ export async function runDemoExport(app: StudioApp, hs: Highlight[], name: strin
     } else {
       const enc = new TextEncoder();
       const entries = hs.flatMap((h, i) => {
-        const base = demoFileName(numberedName(i, hs.length, highlightName(h)));
+        const base = demoFileName(numberedName(i, hs.length, highlightName(h.clip)));
         return [
           { name: `${base}.dem`, data: results[i].bytes },
           { name: `${base}${SIDECAR_EXT}`, data: enc.encode(JSON.stringify(sidecars[i], null, 2)) },
@@ -132,7 +132,7 @@ export async function runDemoExport(app: StudioApp, hs: Highlight[], name: strin
       hs.length > 1
         ? 'To play one in Counter-Strike 1.6, unzip it into the cstrike folder and type playdemo with the demo name in quotes.'
         : `To play it in Counter-Strike 1.6, put it in the cstrike folder and type: playdemo "${file.replace(/^.*[\\/]/, '').replace(/\.dem$/i, '')}"`,
-      cuts ? 'Cuts inside a clip are not skipped: the demo plays from the first kept moment to the last.' : '',
+      cuts ? 'Cuts inside a clip are not skipped: the demo plays from its first moment to its last.' : '',
     ].filter(Boolean).join('\n');
   } catch (err) {
     if ((err as Error)?.name === 'AbortError') {

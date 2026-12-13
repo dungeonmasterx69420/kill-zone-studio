@@ -1,11 +1,12 @@
-// Main window (docs/DESIGN.md): top bar, players + rounds on the left, the 3D
-// view with the editor timeline under it in the middle, the Highlights editor on the right,
-// transport + round strip + scrubber below.
-import type { StudioApp } from '../app/app.ts';
+// Main window (docs/DESIGN.md): the top bar with the three screens, and per screen what is around
+// the 3D view. Clips: players + rounds on the left, the rough cut timeline under the view, the
+// clip list on the right, transport + round strip + scrubber below. Edit: the movie timeline
+// under the view and the tools on the right. Export: the export panel on the right.
+import { SCREENS, type Screen, type StudioApp } from '../app/app.ts';
 import { CameraControl } from '../app/cameracontrol.ts';
 import { installKeys } from '../app/keys.ts';
 import type { DemoInfo } from '../contract/types.ts';
-import { formatBytes, formatDuration, h, pickDemoFiles, setText } from './dom.ts';
+import { formatBytes, formatDuration, h, pickDemoFiles, setText, toggleClass } from './dom.ts';
 import { PlayersPanel } from './players.ts';
 import { RoundsList } from './roundslist.ts';
 import { RoundStrip } from './roundstrip.ts';
@@ -24,10 +25,13 @@ export class MainWindow {
   readonly el: HTMLElement;
   readonly view: ViewArea;
   readonly players: PlayersPanel;
-  /** Hosts of the Highlights editor (src/highlights/): the right column and under the view. */
-  readonly highlightsPanel: HTMLElement;
-  readonly timelineHost: HTMLElement;
+  /** Hosts of the screens' panels (src/highlights/index.ts fills them): the right column and
+   *  under the view, one per screen. */
+  readonly hosts: {
+    clipsPanel: HTMLElement; clipTimeline: HTMLElement; editTools: HTMLElement; editTimeline: HTMLElement; exportPanel: HTMLElement;
+  };
   readonly cams: CameraControl;
+  private screenButtons = new Map<Screen, HTMLButtonElement>();
   private app: StudioApp;
   private title: HTMLElement;
   /** "Recording cut off" / "Damaged data skipped" after the title. */
@@ -42,8 +46,18 @@ export class MainWindow {
     this.cams = new CameraControl(app, this.view.el);
     this.players = new PlayersPanel(app);
     const rounds = new RoundsList(app);
-    this.highlightsPanel = h('div.highlights-host');
-    this.timelineHost = h('div.timeline-host');
+    this.hosts = {
+      clipsPanel: h('div.screen-host.on-clips'),
+      clipTimeline: h('div.timeline-host.on-clips'),
+      editTools: h('div.screen-host.on-edit'),
+      editTimeline: h('div.timeline-host.on-edit'),
+      exportPanel: h('div.screen-host.on-export'),
+    };
+    const screens = h('div.studio-screens', null, ...SCREENS.map((s) => {
+      const b = button(SCREEN_LABEL[s], () => app.set({ screen: s }), { title: SCREEN_TITLE[s] });
+      this.screenButtons.set(s, b);
+      return b;
+    }));
 
     const transport = new TransportBar(app, this.cams, this.view.getAspect(), (a) => {
       this.view.setAspect(a);
@@ -60,10 +74,11 @@ export class MainWindow {
       null,
       h('div.studio-top', null,
         button('Open Demo...', () => actions.openBrowser(), { title: 'Choose a demo to open' }),
+        screens,
+        this.view.backBtn,
         this.title,
         this.titleNote,
         h('span.transport-spacer'),
-        this.view.backBtn,
         transport.extras,
         button('Settings...', () => actions.openSettings(), { title: 'Game folder, demo folders, video folder' }),
       ),
@@ -71,16 +86,29 @@ export class MainWindow {
         h('div.vg-group.group-players', null, h('div.vg-group-title', null, 'Players'), this.players.el),
         h('div.vg-group.group-rounds', null, h('div.vg-group-title', null, 'Rounds'), rounds.el),
       ),
-      h('div.studio-center', null, this.view.el, this.timelineHost),
-      h('div.studio-right', null, this.highlightsPanel),
+      h('div.studio-center', null, this.view.el, this.hosts.clipTimeline, this.hosts.editTimeline),
+      h('div.studio-right', null, this.hosts.clipsPanel, this.hosts.editTools, this.hosts.exportPanel),
       h('div.studio-bottom', null, transport.el, strip.el, scrubber.el),
       this.dropHint,
     );
 
     installKeys(app, this.cams, () => this.players.playerOrder());
     this.installDrop(actions.openFile);
-    app.on('timeline', () => this.updateTitle());
+    app.on('timeline', () => { this.updateTitle(); this.updateScreen(); });
+    app.on('state', () => this.updateScreen());
     this.updateTitle();
+    this.updateScreen();
+  }
+
+  /** Show the panels of the screen on show and mark its button. */
+  private updateScreen(): void {
+    const now = this.app.state.screen;
+    for (const s of SCREENS) {
+      toggleClass(this.el, `screen-${s}`, s === now);
+      const b = this.screenButtons.get(s)!;
+      toggleClass(b, 'is-active', s === now);
+      b.disabled = !this.app.timeline && s !== 'clips';
+    }
   }
 
   private updateTitle(): void {
@@ -138,6 +166,13 @@ export class MainWindow {
     });
   }
 }
+
+const SCREEN_LABEL: Record<Screen, string> = { clips: 'Clips', edit: 'Edit', export: 'Export' };
+const SCREEN_TITLE: Record<Screen, string> = {
+  clips: 'Watch the demo, find the clips and set where each starts and ends',
+  edit: 'The kept clips on one timeline: cut, order, effects and transitions',
+  export: 'Make the video or the demo files',
+};
 
 /** Note after the title and a tooltip line for a demo that was cut off or had damaged data skipped. */
 export function damageNote(i: DemoInfo): { note: string; detail: string } {

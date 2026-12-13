@@ -4,6 +4,30 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Making a video is now three screens, picked at the top of the window: Clips, Edit and Export.
+  - Clips: watch the demo, set where each clip starts and ends, keep the ones you want for the
+    movie or throw them away. A single clip can go straight to Export.
+  - Edit: the kept clips on one timeline. Split, trim, delete and reorder them; the clips after a
+    change close up by themselves, and a clip's effects move with it. The effects (x-ray, zoom,
+    speed, HUD, camera) and the transitions between clips live here. Kills, deaths and bomb moments
+    are marked on the timeline.
+  - Export: format, size, frame rate and the export itself, for the movie or for one clip.
+- Editor keys on the Edit screen: J / K / L to play backwards, stop and play forwards, I / O for a
+  range, Q / W to trim to the playhead, M for a marker, the arrow keys for one frame, Delete to
+  remove and close up.
+- Edits saved by earlier versions are converted the first time a demo is opened: trims stay on the
+  clips, a stitched list becomes the movie, and effects and cuts go with their clip. The old data
+  is left on the PC as a backup.
+
+### Added
+
+- Undo and redo (Ctrl + Z, Ctrl + Y) for everything done to clips and the movie.
+- The pieces of a clip can be put in any order on the timeline.
+
 ## [1.1.0] - 2026-12-11
 
 ### Added

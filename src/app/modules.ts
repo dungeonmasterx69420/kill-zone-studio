@@ -6,7 +6,7 @@ import type {
   CsHud, GameAudioApi, MapModel, ParseOptions, RoundKills, ViewerApi,
 } from '../contract/modules.ts';
 import type { DemoTimeline } from '../contract/types.ts';
-import type { HighlightHosts } from '../highlights/index.ts';
+import type { ProjectHosts } from '../highlights/index.ts';
 import type { StudioApp } from './app.ts';
 
 const loaders = import.meta.glob([
@@ -27,7 +27,7 @@ export interface MapModule { loadMap(fs: GameFS, mapName: string, onProgress?: (
 export interface ViewerModule { Viewer: new (canvas: HTMLCanvasElement, fs: GameFS) => ViewerApi }
 export interface HudModule { loadHud(fs: GameFS): Promise<CsHud> }
 export interface AudioModule { GameAudio: new (fs: GameFS, tl: DemoTimeline, map?: MapModel | null) => GameAudioApi }
-export interface HighlightsModule { mountHighlights(hosts: HighlightHosts, app: StudioApp): unknown }
+export interface HighlightsModule { mountHighlights(hosts: ProjectHosts, app: StudioApp): unknown }
 
 interface Spec { path: string; label: string; exports: string[] }
 

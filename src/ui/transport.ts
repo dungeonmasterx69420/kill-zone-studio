@@ -134,7 +134,7 @@ export class TransportBar {
     let text = '0:00 / 0:00', round = '';
     if (app.frameSource) {
       text = `${formatDuration(app.frameTime)} / ${formatDuration(app.frameSource.duration)}`;
-      round = 'highlight preview';
+      round = app.state.screen === 'clips' ? 'clip' : 'preview';
     } else if (app.timeline) {
       const info = app.timeline.info;
       text = `${formatDuration(app.state.time - info.startTime)} / ${formatDuration(info.endTime - info.startTime)}`;

@@ -30,10 +30,11 @@ their HLTV demos for you.
 - **Exports raw first.** A clip exports exactly as it was played: MP4 (H.264 + AAC, with game sound)
   at 1920x1080, 1280x720 or 1440x1080 (4:3), 60 or 30 fps, or as a trimmed `.dem` demo file you can
   play in the game.
-- **Optional edits.** Trim, split and delete pieces of a clip; add x-ray, zoom, slow motion and speed
-  ramps, HUD on or off, or another camera for chosen moments; stitch several clips into one video
-  with cuts, crossfades or other transitions. Edits are saved per demo and only rendered when you
-  export. "Reset to raw" takes them all off again.
+- **Three screens: Clips, Edit, Export.** On **Clips** you set where each clip starts and ends and
+  keep the ones you want. **Edit** puts the kept clips on one timeline: split, trim, delete and
+  reorder them (the rest closes up by itself), add x-ray, zoom, slow motion and speed ramps, HUD on
+  or off, or another camera for chosen moments, and pick a transition between clips. **Export**
+  makes the video. Edits are saved per demo, can be undone, and are only rendered when you export.
 
 ## What you need
 
@@ -71,17 +72,22 @@ the privacy policy are in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
    - **kill-zone.net** lists the matches of the kill-zone.net pug stats site. Double-click a match
      (or pick it and click **Download and open**) to download its HLTV demo and open it; **Match
      page** opens the match stats in your browser. Matches you already downloaded open straight away.
-2. **Find clips.** The **Highlights** column on the right shows a thumbnail for every clip found
+2. **Clips.** The **Clips** column on the right shows a thumbnail for every clip found
    automatically. Click a player on the left to see only theirs, or "All players" for everybody's.
-   To add your own, move to the moment, press **I** (mark in) and **O** (mark out), then click
-   **Add highlight**.
-3. **Export raw.** Click a thumbnail to play it, pick the format, size and frame rate under
-   **Export**, and click **Export clip**. Videos go to `Videos\Kill-Zone Demo Studio` (change it in
-   Settings).
-4. **Edit (optional).** With a highlight picked, the timeline under the view lets you trim, split
-   (**S**) and delete (**Delete**) pieces, and add effects over a range. To join clips into one
-   video, tick two or more thumbnails and choose a transition between each pair in **Stitch
-   clips**.
+   Click a thumbnail to play it; drag the handles on the timeline under the view (or press **I**
+   and **O**) to set where it starts and ends. Tick a clip to keep it for the movie, or throw it
+   away. To add your own, go back to the demo, move to the moment, press **I** (mark in) and **O**
+   (mark out), then click **Add clip**. **Export this clip...** sends one clip straight to Export.
+3. **Edit (optional).** The kept clips sit on one timeline. Click a clip to pick it; drag its edges
+   to trim it, drag it sideways to move it, split it at the playhead (**S**) or delete it
+   (**Delete**): everything after it closes up. Add effects to the picked clip or to a range you
+   drag on the timeline, and pick the transition into each clip on the right. Kills, deaths and
+   bomb moments are marked on the timeline.
+4. **Export.** Pick the format, size and frame rate and click the export button. Videos go to
+   `Videos\Kill-Zone Demo Studio` (change it in Settings).
+
+**Back to the demo**, next to the three screen buttons, returns to watching the demo from any
+screen, at the time you left it.
 
 ### Keyboard shortcuts
 
@@ -97,10 +103,25 @@ the privacy policy are in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 | X | X-ray on / off |
 | H | HUD on / off |
 | Tab (hold) | Scoreboard |
-| I / O | Mark in / mark out |
-| S | Split the clip at the playhead |
-| Delete | Remove the picked piece, cut or effect |
+| I / O | Start / end of the picked clip at the playhead (no clip picked: mark in / mark out) |
 | , / . | One frame back / forward |
+| Ctrl + Z / Ctrl + Y | Undo / redo |
+
+On the Edit screen:
+
+| Key | Action |
+|---|---|
+| Space | Play / pause |
+| J / K / L | Play backwards / stop / play forwards (again for 2x, 4x, 8x) |
+| Left / Right | One frame back / forward |
+| Shift + Left / Right | Previous / next kill, death, bomb moment or marker |
+| Up / Down | Previous / next clip edge |
+| Home / End | Start / end of the movie |
+| I / O | Start / end of the range for new effects |
+| Q / W | Trim the start / end of the clip to the playhead |
+| S | Split the clip at the playhead |
+| M | Add a marker |
+| Delete | Remove the picked clip, effect or marker and close the gap |
 | Esc | Clear the picks |
 
 ### Where files go
@@ -108,7 +129,8 @@ the privacy policy are in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 - Settings: `%APPDATA%\Kill-Zone Demo Studio`
 - Exported videos and demo files: `Videos\Kill-Zone Demo Studio` (changeable in Settings)
 - Demos downloaded from kill-zone.net: `Downloads\Kill-Zone Demo Studio` (changeable in Settings)
-- Highlight edits: saved inside the program, per demo
+- Rough cuts and the movie: saved inside the program, per demo. Edits made in a version before 1.2
+  are converted the first time the demo is opened; the old data stays on the PC
 
 ### Privacy
 

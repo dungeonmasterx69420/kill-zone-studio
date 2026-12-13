@@ -106,7 +106,7 @@ export function watchForUpdates(): void {
 /** The parts of the Highlights module a restart has to wait for. */
 interface ClipsWork {
   exportRunning(): boolean;
-  flushHighlightSaves(): Promise<void>;
+  flushProjectSaves(): Promise<void>;
 }
 
 /** Loaded when needed: the same module instances the Highlights panel uses. Null when they cannot
@@ -114,7 +114,7 @@ interface ClipsWork {
 async function clipsWork(): Promise<ClipsWork | null> {
   try {
     const [exporter, store] = await Promise.all([import('../clips/exporter.ts'), import('../highlights/store.ts')]);
-    return { exportRunning: exporter.exportRunning, flushHighlightSaves: store.flushHighlightSaves };
+    return { exportRunning: exporter.exportRunning, flushProjectSaves: store.flushProjectSaves };
   } catch (err) {
     console.warn('[updates] the Highlights module could not be loaded', err);
     return null;
@@ -141,7 +141,7 @@ async function restartForUpdate(d: DesktopBridge): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<'timeout'>((r) => { timer = setTimeout(() => r('timeout'), FLUSH_TIMEOUT_MS); });
     try {
-      const res = await Promise.race([clips.flushHighlightSaves().then(() => 'saved' as const), timeout]);
+      const res = await Promise.race([clips.flushProjectSaves().then(() => 'saved' as const), timeout]);
       if (res === 'timeout') console.warn(`[updates] the highlight edits were not written within ${FLUSH_TIMEOUT_MS / 1000} s; restarting anyway`);
     } catch (err) {
       console.warn('[updates] saving the highlight edits before the restart failed', err);

@@ -1,0 +1,16 @@
+/* The movie timeline under the main view of the Edit screen (src/edit/timeline.ts). */
+.mt { display: flex; flex-direction: column; gap: 3px; border: 1px solid; border-color: var(--sunken); padding: 3px; background: var(--ControlBG); }
+
+/* toolbar */
+.mt-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 4px; min-height: 22px; font-size: 12px; }
+.mt-play { min-width: 52px; }
+.mt-time { min-width: 96px; text-align: right; font-variant-numeric: tabular-nums; padding: 0 4px; white-space: nowrap; }
+.mt-sep { width: 1px; align-self: stretch; margin: 1px 3px; background: var(--BorderDark); box-shadow: 1px 0 0 var(--BorderBright); }
+.mt-info { margin-left: 6px; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 120px; }
+
+/* the canvas, or the hint while the movie has no clips */
+.mt-host { position: relative; }
+.mt-canvas { display: block; width: 100%; touch-action: none; }
+.mt-empty { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 0 8px; background: var(--WindowBG); color: var(--DimBaseText); font-size: 12px; text-align: center; }
+.mt-host.is-empty .mt-canvas { display: none; }
+.mt-host:not(.is-empty) .mt-empty { display: none; }
