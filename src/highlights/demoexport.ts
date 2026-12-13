@@ -1,8 +1,9 @@
 // Demo file export: which demo range a clip becomes, the .studio.json sidecar that goes next to an
 // exported demo, and turning a sidecar back into a clip when that demo is opened.
 // Plain functions (no DOM): used by the export dialog, the editor and the tests.
-import { draftOf, upgradeEffects, type OldEdit } from './convert.ts';
+import { draftOf, speedToLine, upgradeItem, type OldEdit } from './convert.ts';
 import { cloneEffect, shiftEffect, validEffect } from './edit.ts';
+import { checkSpeedLine, cloneSpeedLine, hasSpeed, shiftSpeedLine } from './speedline.ts';
 import type { DraftItem, Highlight, MovieItem } from './types.ts';
 
 /** One clip of a demo export: the highlight and the items it has (its rough cut raw, or its edit). */
@@ -42,7 +43,7 @@ export function demoParts(items: MovieItem[], clipOf: (clipId: string) => Highli
   for (const it of items) {
     const h = clipOf(it.clipId);
     if (!h || !(it.end > it.start)) continue;
-    const d: DraftItem = { start: it.start, end: it.end, effects: it.effects.map(cloneEffect) };
+    const d: DraftItem = { start: it.start, end: it.end, effects: it.effects.map(cloneEffect), ...(it.speed ? { speed: cloneSpeedLine(it.speed) } : {}) };
     if (lastClip === it.clipId) out[out.length - 1].items.push(d);
     else out.push({ clip: h, items: [d] });
     lastClip = it.clipId;
@@ -56,10 +57,11 @@ const SIDECAR_FORMAT = 'kill-zone-demo-studio/demo-sidecar';
 type SidecarClip = Pick<Highlight, 'id' | 'kind' | 'badges' | 'slot' | 'playerName' | 'round' | 'liveRound' | 'kills' | 'start' | 'end'>;
 
 /** What is written next to an exported demo. Every time in `clip` and `items` is a time of the NEW
- *  demo. Version 3 since 1.3: effects may be camera paths and field of view keys. */
+ *  demo. Version 3 since 1.3: effects may be camera paths and field of view keys. Version 4 since
+ *  1.4: an item has a speed line in place of speed effects. */
 export interface DemoSidecar {
   format: typeof SIDECAR_FORMAT;
-  version: 3;
+  version: 4;
   /** File name of the demo it was cut from. */
   sourceDemo: string;
   /** The range taken from the source demo (source times). */
@@ -71,7 +73,8 @@ export interface DemoSidecar {
   clip: SidecarClip;
   /** The clip's items on the movie timeline when it was exported. */
   items: DraftItem[];
-  /** Effect types the clip has, for people reading the file. */
+  /** Effect types the clip has ("speed" for a speed line that changes the speed), for people
+   *  reading the file. */
   effectsList: string[];
 }
 
@@ -81,7 +84,7 @@ export function makeSidecar(part: DemoPart, sourceDemo: string, range: DemoRange
   const h = part.clip;
   return {
     format: SIDECAR_FORMAT,
-    version: 3,
+    version: 4,
     sourceDemo,
     sourceRange: [range.start, range.end],
     offset,
@@ -95,15 +98,17 @@ export function makeSidecar(part: DemoPart, sourceDemo: string, range: DemoRange
       start: shift(p.start, offset),
       end: shift(p.end, offset),
       effects: p.effects.map((e) => shiftEffect(e, -offset)),
+      ...(p.speed ? { speed: shiftSpeedLine(p.speed, -offset) } : {}),
     })),
-    effectsList: [...new Set(part.items.flatMap((p) => p.effects.map((e) => e.type)))],
+    effectsList: [...new Set(part.items.flatMap((p) => [...p.effects.map((e) => e.type as string), ...(hasSpeed(p.speed) ? ['speed'] : [])]))],
   };
 }
 
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** A sidecar read from JSON, or null when it is not one of ours or is damaged. Sidecars written by
- *  1.x (the edit on the highlight) and by 1.2 (zooms, still free cameras) come back in today's shape. */
+ *  1.x (the edit on the highlight), by 1.2 (zooms, still free cameras) and by 1.3 (speed effects)
+ *  come back in today's shape. */
 export function readSidecar(json: unknown): DemoSidecar | null {
   if (!json || typeof json !== 'object') return null;
   const s = json as Partial<Omit<DemoSidecar, 'version'>> & { version?: number; highlight?: SidecarClip & Partial<OldEdit> };
@@ -113,14 +118,15 @@ export function readSidecar(json: unknown): DemoSidecar | null {
   if (s.version === 1 && s.highlight && typeof s.highlight === 'object') {
     clip = s.highlight;
     items = num(s.highlight.start) && num(s.highlight.end) ? draftOf(s.highlight, -Infinity, Infinity) : [];
-  } else if (s.version === 2 && Array.isArray(items)) {
-    items = items.map((p) => (p && typeof p === 'object' && num(p.start) && num(p.end) ? { ...p, effects: upgradeEffects(p.effects, p) } : p));
-  } else if (s.version !== 3) return null;
+  } else if ((s.version === 2 || s.version === 3) && Array.isArray(items)) {
+    const old = s.version === 2;
+    items = items.map((p) => (p && typeof p === 'object' && num(p.start) && num(p.end) ? (old ? upgradeItem(p) : speedToLine(p)) : p));
+  } else if (s.version !== 4) return null;
   if (!clip || typeof clip !== 'object' || !Array.isArray(items)) return null;
   if (!num(clip.start) || !num(clip.end) || !(clip.end > clip.start) || !num(clip.slot) || !Array.isArray(clip.kills)) return null;
   return {
     format: SIDECAR_FORMAT,
-    version: 3,
+    version: 4,
     sourceDemo: String(s.sourceDemo ?? ''),
     sourceRange: Array.isArray(s.sourceRange) && num(s.sourceRange[0]) && num(s.sourceRange[1]) ? [s.sourceRange[0], s.sourceRange[1]] : [clip.start, clip.end],
     offset: num(s.offset) ? s.offset : 0,
@@ -157,7 +163,8 @@ export function partFromSidecar(s: DemoSidecar, min: number, max: number): DemoP
     if (!p || !num(p.start) || !num(p.end)) continue;
     const a = clamp(p.start), b = clamp(p.end);
     if (!(b - a >= 0.05)) continue;
-    items.push({ start: a, end: b, effects: (Array.isArray(p.effects) ? p.effects : []).filter(validEffect).map(cloneEffect) });
+    const speed = checkSpeedLine(p.speed);
+    items.push({ start: a, end: b, effects: (Array.isArray(p.effects) ? p.effects : []).filter(validEffect).map(cloneEffect), ...(speed ? { speed } : {}) });
   }
   return { clip, items: items.length ? items : [{ start, end, effects: [] }] };
 }

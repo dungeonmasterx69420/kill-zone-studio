@@ -8,17 +8,22 @@
 // ./convert.ts) and never written or deleted, so the old edits stay on disk as a backup and an
 // older version of the program still finds them.
 //
-// Records are version 3 since 1.3 (camera paths, field of view keys). A version 2 record (1.2) is
-// brought up to date when it is read (upgradeEffects in ./convert.ts: zooms become field of view
-// keys, still free cameras become one-key paths). When that changes anything, the record as 1.2
-// wrote it is first copied into the database "kzds-projects-1.2", which is written once per demo
-// and never read by the program: the old data stays on disk as a backup. The record itself is
-// saved as version 3 right away, so this happens once.
+// Records are version 4 since 1.4 (an item has a speed line in place of speed effects). Older
+// records are brought up to date when they are read (./convert.ts):
+//
+//   - version 3 (1.3): the speed effects of every item become its speed line (speedToLine);
+//   - version 2 (1.2): that, and zooms become field of view keys and still free cameras become
+//     one-key paths (upgradeItem).
+//
+// When that changes anything, the record as the old version wrote it is first copied into a
+// backup database: "kzds-projects-1.3" for a version 3 record, "kzds-projects-1.2" for a version
+// 2 record. Each is written once per demo and never read by the program: the old data stays on
+// disk as a backup. The record itself is saved as version 4 right away, so this happens once.
 import type { DraftItem, Highlight, Movie } from './types.ts';
-import { hasOldEffects, upgradeEffects, type OldSavedHighlights } from './convert.ts';
+import { hasOldEffects, hasOldSpeed, speedToLine, upgradeItem, type OldSavedHighlights } from './convert.ts';
 
 export interface SavedProject {
-  version: 3;
+  version: 4;
   /** The demo (a record is only used for the same file name and length). */
   fileName: string;
   endTime: number;
@@ -41,8 +46,9 @@ export function projectIsEmpty(p: SavedProject): boolean {
 
 const DB_NAME = 'kzds-projects';
 const OLD_DB_NAME = 'kzds-highlights';
-/** Version 2 records as they were before they were brought up to date. Write only. */
-const BACKUP_DB_NAME = 'kzds-projects-1.2';
+/** Records of 1.2 (version 2) and of 1.3 (version 3) as they were before they were brought up to
+ *  date. Write only. */
+const BACKUP_DB_NAMES: Record<number, string> = { 2: 'kzds-projects-1.2', 3: 'kzds-projects-1.3' };
 const STORE = 'demos';
 
 const dbs = new Map<string, Promise<IDBDatabase | null>>();
@@ -134,15 +140,17 @@ export function saveProject(demoKey: string, rec: SavedProject): Promise<void> {
 
 /**
  * The project saved for a demo, or null. Fields are checked; bad ones come back empty.
- * `upgraded` says the record was written by 1.2 and had effects that were brought up to date just
- * now: the record as it was is in the backup database, and the caller saves the new one.
+ * `upgraded` says the record was written by 1.2 or 1.3 and had effects that were brought up to
+ * date just now: the record as it was is in the backup database of that version, and the caller
+ * saves the new one.
  */
 export async function loadProject(demoKey: string): Promise<{ project: SavedProject; upgraded: boolean } | null> {
   const raw = await getRecord(DB_NAME, demoKey);
   const project = checkProject(raw);
   if (!project) return null;
   const upgraded = needsUpgrade(raw);
-  if (upgraded) await writeRecord(BACKUP_DB_NAME, demoKey, raw);
+  const backup = upgraded ? backupDbFor(raw) : null;
+  if (backup) await writeRecord(backup, demoKey, raw);
   return { project, upgraded };
 }
 
@@ -157,25 +165,33 @@ function effectHolders(raw: unknown): { start: number; end: number; effects?: un
   return [...items, ...drafts].filter(obj) as { start: number; end: number; effects?: unknown }[];
 }
 
-/** A raw record is from 1.2 and has a zoom or a still free camera. */
+/** A raw record is from 1.2 or 1.3 and has something reading it changes: a speed effect, or in a
+ *  1.2 record a zoom or a still free camera. */
 export function needsUpgrade(raw: unknown): boolean {
-  return obj(raw) && raw.version === 2 && effectHolders(raw).some((it) => hasOldEffects(it.effects));
+  if (!obj(raw) || (raw.version !== 2 && raw.version !== 3)) return false;
+  const old = raw.version === 2;
+  return effectHolders(raw).some((it) => hasOldSpeed(it.effects) || (old && hasOldEffects(it.effects)));
+}
+
+/** The backup database a raw record is copied to before it is brought up to date. */
+export function backupDbFor(raw: unknown): string | null {
+  return obj(raw) && typeof raw.version === 'number' ? BACKUP_DB_NAMES[raw.version] ?? null : null;
 }
 
 /** A raw record as a project of today, or null when it is not one. Records of 1.2 (version 2)
- *  get their effects brought up to date; the raw record is not changed. */
+ *  and 1.3 (version 3) get their effects brought up to date; the raw record is not changed. */
 export function checkProject(raw: unknown): SavedProject | null {
   const v = raw as (Partial<Omit<SavedProject, 'version'>> & { version?: unknown }) | null;
-  if (!v || typeof v !== 'object' || (v.version !== 2 && v.version !== 3) || typeof v.fileName !== 'string') return null;
-  const old = v.version === 2;
+  if (!v || typeof v !== 'object' || (v.version !== 2 && v.version !== 3 && v.version !== 4) || typeof v.fileName !== 'string') return null;
+  const version = v.version;
   const fresh = <T extends { start: number; end: number; effects?: unknown }>(it: T): T => (
-    old && obj(it) ? { ...it, effects: upgradeEffects(it.effects, it) } : it);
+    !obj(it) ? it : version === 2 ? upgradeItem(it) : version === 3 ? speedToLine(it) : it);
   const drafts: SavedProject['drafts'] = {};
   if (obj(v.drafts)) {
     for (const [id, list] of Object.entries(v.drafts)) drafts[id] = Array.isArray(list) ? list.map(fresh) : list;
   }
   return {
-    version: 3,
+    version: 4,
     fileName: v.fileName,
     endTime: typeof v.endTime === 'number' ? v.endTime : 0,
     trims: obj(v.trims) ? v.trims as SavedProject['trims'] : {},

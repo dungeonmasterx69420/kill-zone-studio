@@ -5,14 +5,17 @@ import type { EntityState } from '../contract/types.ts';
 import type { MapModel } from '../contract/modules.ts';
 import type { StudioCache } from './studio/cache.ts';
 import { StudioInstance } from './studio/gpu.ts';
-import { entityBones } from './studio/animate.ts';
+import { entityBones, followBones } from './studio/animate.ts';
 import { entityTransform } from './studio/bones.ts';
 import type { ModelLighting, StudioLight } from './light.ts';
 import { newStudioLight } from './light.ts';
 import type { EffectsRenderer } from './effects.ts';
 
 const EF_NODRAW = 128;
+/** The entity follows its aim entity: drawn on that player's bones. */
+const MOVETYPE_FOLLOW = 12;
 const _m = new Float32Array(12);
+const _at: [number, number, number] = [0, 0, 0];
 
 interface EntSlot {
   path: string;
@@ -49,7 +52,8 @@ export class EntityRenderer {
     }
   }
 
-  update(entities: EntityState[], time: number, lighting: ModelLighting, effects: EffectsRenderer): void {
+  /** `players`: the player bodies drawn this frame by slot, for models that follow a player. */
+  update(entities: EntityState[], time: number, lighting: ModelLighting, effects: EffectsRenderer, players?: Map<number, StudioInstance>): void {
     const seen = new Set<number>();
     this.bomb = null;
     for (const e of entities) {
@@ -75,11 +79,22 @@ export class EntityRenderer {
         }
         const inst = slot.studio;
         inst.configure(e.body, e.skin, e.renderMode);
-        entityBones(gpu.model, {
+        const anim = {
           origin: e.origin, angles: e.angles, sequence: e.sequence, frame: e.frame, frameRate: e.frameRate,
           animTime: e.animTime, scale: e.scale,
-        }, time, inst.bones);
-        lighting.light(e.origin, this.light);
+        };
+        let lightAt = e.origin;
+        if (e.movetype === MOVETYPE_FOLLOW && e.aiment > 0 && e.aiment <= 32) {
+          // on a player's back or body: only where that player is drawn, on his bones
+          const host = players?.get(e.aiment);
+          if (!host) { inst.object.visible = false; continue; }
+          followBones(gpu.model, anim, time, host.gpu.model, host.bones, inst.bones);
+          _at[0] = inst.bones[3]; _at[1] = inst.bones[7]; _at[2] = inst.bones[11];
+          lightAt = _at;
+        } else {
+          entityBones(gpu.model, anim, time, inst.bones);
+        }
+        lighting.light(lightAt, this.light);
         inst.setLight(this.light.ambient, this.light.shade, this.light.dir, this.light.color);
         inst.setOpacity(e.renderMode === 0 ? 1 : e.renderAmt / 255);
         inst.object.visible = true;

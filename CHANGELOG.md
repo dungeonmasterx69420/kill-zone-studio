@@ -4,6 +4,81 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- A speed line for every clip on the Edit screen, in the timeline's Speed lane. Double click the
+  lane (or press R at the playhead) to add a point, drag a point up or down for its speed and
+  sideways for its time, drag the line between two points to change both. The speed goes from
+  0.1x to 4x and is written on every flat stretch and next to the mouse while you drag.
+- Each point has a handle on both sides that sets how long the speed eases into and out of it, so
+  a change of speed can be a hard cut, a straight ramp or a soft curve.
+- "Keep the clip's length": with the box ticked, changing one part of the speed line makes the
+  rest of the clip faster or slower so that the clip stays as long as it was. When the 0.1x and
+  4x limits do not allow it, the Edit screen says how long the clip is now and how long it was.
+- "Slow the range" puts ready slow motion on the picked range (the whole clip without one), and
+  "Reset" takes a clip back to normal speed.
+- A Scoreboard box next to the Radar box. With it on, the game's scoreboard is drawn wherever the
+  player held it open while recording, in the view and in exported videos. It is off unless you
+  switch it on. The board is the game's own: server name, HP, Money, Score, Deaths and Latency, both
+  teams and the spectators. The Steam avatar next to your own name is not drawn.
+
+### Changed
+
+- Slow motion and speed ramps are now the speed line instead of separate speed effects. Every
+  frame of the video is still drawn from the demo at its own moment, so slow motion stays sharp
+  at any speed.
+- Speed effects in edits from earlier versions become speed lines the first time the demo is
+  opened: the same speed over the same part of the clip, and the clip as long as it was. The old
+  data is left on the PC as a backup.
+
+### Fixed
+
+Second batch of fixes from comparing the Studio with the game itself, frame by frame, on the same
+moments of the same demos: other players, the map, and the player's own HUD.
+
+- Other players move evenly. Between two updates from the server they used to stand still for a
+  moment and then jump the whole step, which showed as a stutter in a 60 frames a second video.
+  They are now on the line from one update to the next, as the game draws them.
+- In your own recordings other players are drawn as far behind as the game draws them: one update
+  plus your own `ex_interp` setting (read from your config, as the game clamps it). Against the
+  game's recording of the same moment a running player was up to four frames ahead; now he is
+  within a quarter of a frame.
+- Thrown grenades, dropped weapons and other moving things follow the same rule, so a grenade in
+  flight no longer moves in small jumps.
+- Legs of other players follow the game's own rule. The game keeps a running state for every
+  player's legs: the cycle goes on by the distance moved in all directions, wraps at the length of
+  whichever leg animation is in use, runs on time while standing or in the air, and the legs turn
+  towards the view gradually when the player stops. The Studio worked the stride out from the
+  distance walked on the ground, which gave a different pose from the game at the same moment.
+- A change of animation (aiming to shooting, shooting to reloading) blends over 0.2 seconds
+  instead of snapping.
+- Lamp glows fade with distance, keep their size on screen and are hidden when something is in
+  front of them. On de_tuscan a lamp seen from far away washed a whole passage end out in white.
+- Lights that the server has switched off stay dark. The Studio drew every light of a map as
+  switched on. A flickering light is steady at its mean brightness.
+- A model that a server hangs on a player (the rifle on the back that some servers add) is drawn
+  on that player. It was drawn at the middle of the map instead.
+- A dead body keeps the bomb pack or the defuse kit the player was carrying.
+- HUD numbers and icons are as bright as the game's. The game adds them to the picture; the Studio
+  laid them over it, which dimmed them most on bright ground. While you are blinded by a flashbang
+  they now fade into the white as they do in the game.
+- Kill feed lines stay as long as your own `hud_deathnotice_time` says (the game's 6 seconds when
+  it is not set).
+- Radio lines ("jean (RADIO): Fire in the hole!") and chat lines are drawn in exported videos, at
+  the lower left, five at most, and they leave the screen when the game takes them away. Lines
+  that a server prints with a sender of its own get the colour the game gives them.
+- The game's lines in the middle of the screen are all there ("You must be standing on the ground
+  to plant the C4!", "Defusing bomb WITH Defuse kit.", "darkk dropped the bomb"), in the game's
+  colour, and each stays 2 seconds as in the game. They used to stay 3 to 5 seconds.
+- The plant and defuse progress bar is drawn.
+- The red marks around the crosshair that show where damage comes from are drawn.
+- After you die: the black bars are the game's height, the top right also shows your money and
+  the game's stopwatch, the clock reads as the game writes it (1:07), and the name line at the
+  bottom follows the game ("jean (61)", then the team mate you watch with their health). "Press
+  DUCK for Spectator Menu" is shown. The "Map:" line the game does not have is gone.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added

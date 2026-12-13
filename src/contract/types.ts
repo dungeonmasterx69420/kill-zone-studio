@@ -225,8 +225,8 @@ export interface ChatEvent {
    *  that only gives the colour of 'team' spans. */
   raw?: boolean;
   /** Colour runs of text when the line has colour codes (the span texts joined = text).
-   *  'team' = the team colour of slot at the time; AMX Mod X uses slot 33 / 34 / 35 for grey / red / blue
-   *  (rgb 204,204,204 / T red / CT blue). 'green' = the game's chat green rgb(153,255,153). 'default' = chat colour. */
+   *  'team' = the team colour of slot at the time; a sender that is no player has slot 33 / 34 / 35
+   *  for grey / red / blue (rgb 204,204,204 / T red / CT blue), by the team the server gave it. 'green' = the game's chat green rgb(153,255,153). 'default' = chat colour. */
   spans?: { text: string; color: 'default' | 'team' | 'green' }[];
 }
 
@@ -269,6 +269,8 @@ export interface DemoTimeline {
   readonly effects: EffectEvent[];
   readonly chat: ChatEvent[];
   readonly screenFades: ScreenFadeEvent[];
+  /** The server's light style patterns in the order they came ("m" = normal, "a" = off). */
+  readonly lightStyles?: { time: number; style: number; pattern: string }[];
   readonly bombEvents: BombEvent[];
   /** Precache tables from the demo: index -> path ("" for unused indices). */
   readonly resources: { models: string[]; sounds: string[]; events: string[]; decals: string[] };
@@ -276,6 +278,15 @@ export interface DemoTimeline {
   /** Interpolated state of everything at a demo time. Must be cheap: called every rendered frame. */
   sample(time: number): Snapshot;
   playerAt(slot: number, time: number): PlayerState | null;
+  /** Demo time of every frame of the demo (the frames the recording player's game drew). */
+  readonly frameTimes?: Float64Array;
+  /** The viewer's ex_interp in seconds: how far behind its clock the game draws other players. */
+  setInterp?(seconds: number): void;
+  /** For the leg animation. out: origin x y z, view yaw, gait sequence, frame rate; false = not there. */
+  gaitSample?(slot: number, time: number, out: Float64Array): boolean;
+  /** Last sequence change within `within` seconds. out: old sequence, frame value, animation time,
+   *  frame rate, demo time of the change; false = none. */
+  sequenceChange?(slot: number, time: number, within: number, out: Float64Array): boolean;
   roundAt(time: number): RoundInfo | null;
   roundClockAt(time: number): RoundClock;
   teamAt(slot: number, time: number): Team;
@@ -307,7 +318,60 @@ export interface DemoTimeline {
    * the first-person weapon animations of players the demo has no view model data for. Optional.
    */
   playerAnimEvents?(slot: number): readonly PlayerAnimEvent[];
+
+  // ---- what the recording player's HUD showed besides the numbers (client demos; all optional)
+  /** Lines the game printed through its TextMsg message: the middle of the screen, chat lines, radio lines. */
+  readonly textMessages?: readonly TextMessageEvent[];
+  /** Plant / defuse progress bars (BarTime, BarTime2), in time order. */
+  readonly progressBars?: readonly ProgressBarEvent[];
+  /** Damage the recorder took, with where it came from (the Damage message). */
+  readonly damages?: readonly DamageEvent[];
+  /** Hint lines of the game ("Press DUCK for Spectator Menu": the HudTextArgs message). */
+  readonly hints?: readonly HudHintEvent[];
+  /** Stretches the recorder held the scoreboard open (+showscores / -showscores in the demo). */
+  readonly scoreboardSpans?: readonly { from: number; to: number }[];
+  /** Health reports for the player the recorder watches (SpecHealth2 / SpecHealth); the game rewrites
+   *  its name line at the bottom on each of them. */
+  readonly spectatorUpdates?: readonly SpectatorUpdateEvent[];
+  /** The recorder's observer mode (clientdata iuser1: 0 playing, 1 to 6 the spectator modes) and the
+   *  slot it is locked on (iuser2), null without a recorder. */
+  observerAt?(time: number): { mode: number; target: number } | null;
+  /** A player's latency in milliseconds as the scoreboard had it, null when the demo has none. */
+  pingAt?(slot: number, time: number): number | null;
+  /** The scoreboard's title: the server's name as last sent before `time`. */
+  serverNameAt?(time: number): string;
+  /** Names of everybody on the server at `time` who is on neither team (spectators, an HLTV proxy,
+   *  players still choosing a team), in slot order: the scoreboard's Spectators list. */
+  spectatorNamesAt?(time: number): string[];
+  /** Health and money of a player as the game's scoreboard had them (HealthInfo / Account messages):
+   *  null when never sent or hidden from the recorder. */
+  scoreboardInfoAt?(slot: number, time: number): { health: number | null; money: number | null };
 }
+
+/** A line printed by the game's TextMsg message. `args` is the message and up to four arguments as
+ *  sent; a text starting with # names one of the game's own strings ("#Bomb_Planted"). */
+export interface TextMessageEvent {
+  time: number;
+  /** center: the middle of the screen. chat: the chat lines. radio: a chat line from a player
+   *  (args: "#Game_radio", name, message). */
+  place: 'center' | 'chat' | 'radio';
+  args: string[];
+  /** Radio: the sender's slot, else 0. */
+  slot: number;
+}
+
+/** BarTime / BarTime2: a bar that fills over `duration` seconds, starting `startPercent` full.
+ *  duration 0 takes the bar away. */
+export interface ProgressBarEvent { time: number; duration: number; startPercent: number }
+
+/** The Damage message: armor and health lost and the place the damage came from ([0, 0, 0] = no place). */
+export interface DamageEvent { time: number; armor: number; damage: number; from: Vec3 }
+
+/** HudTextArgs: `token` is the name of the game's string ("#Spec_Duck"). */
+export interface HudHintEvent { time: number; token: string; args: string[] }
+
+/** SpecHealth2 (slot given) or SpecHealth (slot = the player watched at that moment, 0 when none). */
+export interface SpectatorUpdateEvent { time: number; slot: number; health: number }
 
 /** See DemoTimeline.playerAnimEvents. */
 export interface PlayerAnimEvent {

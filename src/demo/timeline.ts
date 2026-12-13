@@ -12,6 +12,26 @@ const CODE_TEAM: Team[] = ['NONE', 'T', 'CT', 'SPEC'];
 const TEAM_CODE: Record<Team, number> = { NONE: 0, T: 1, CT: 2, SPEC: 3 };
 const EF_NODRAW = 4;   // TrackData.flags bit for EF_NODRAW
 
+/** The updates of one player: the frames in which a new state of him arrived. */
+interface PlayerUpdates {
+  /** Frame index of each update. */
+  f: Int32Array;
+  /** Demo time of that frame. */
+  t: Float64Array;
+  /** 1 = he was not in the packets the frame before (nothing to come from). */
+  fresh: Uint8Array;
+  /** Index of the first update of the stretch he has been in the packets. */
+  run: Int32Array;
+  /** Seconds the game draws him behind the arrival of an update (0 = not delayed). */
+  lag: number;
+}
+
+function median(v: number[]): number {
+  if (!v.length) return 0;
+  v.sort((a, b) => a - b);
+  return v[v.length >> 1];
+}
+
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
@@ -26,6 +46,7 @@ export class Timeline implements DemoTimeline {
   readonly effects: EffectEvent[];
   readonly chat: ChatEvent[];
   readonly screenFades: ScreenFadeEvent[];
+  readonly lightStyles: { time: number; style: number; pattern: string }[];
   readonly bombEvents: BombEvent[];
   readonly resources: { models: string[]; sounds: string[]; events: string[]; decals: string[] };
   /** The underlying data (typed arrays), for modules that want direct access. */
@@ -63,6 +84,7 @@ export class Timeline implements DemoTimeline {
     this.effects = data.effects;
     this.chat = data.chat;
     this.screenFades = data.screenFades;
+    this.lightStyles = data.lightStyles ?? [];
     this.bombEvents = data.bombEvents;
     this.resources = data.resources;
     this.ft = data.frameTime;
@@ -86,6 +108,142 @@ export class Timeline implements DemoTimeline {
     this.roundStarts = Float64Array.from(data.rounds.map((r) => r.startTime));
     this.clock = data.roundClock;
     if (data.hud) for (const w of data.hud.weaponList) this.weaponNames.set(w.id, { name: weaponShort(w.name) ?? w.name, ammo1: w.ammo1 });
+  }
+
+  // ---------------------------------------------------------------- other players between updates
+
+  private exInterp = 0.1;
+  private updates: (PlayerUpdates | undefined)[] = [];
+  private motion = new Float64Array(5);
+
+  /**
+   * The viewer's ex_interp in seconds (the game clamps it to 0.1 at most). The game draws other
+   * players that far behind its own clock, on the line between the updates before and after.
+   */
+  setInterp(seconds: number): void {
+    const v = Number.isFinite(seconds) ? Math.min(0.1, Math.max(0, seconds)) : 0.1;
+    if (v === this.exInterp) return;
+    this.exInterp = v;
+    this.updates = [];
+    this.entLag = -1;
+  }
+
+  private entLag = -1;
+
+  /** Seconds the game draws grenades, dropped weapons and other entities behind: as for players. */
+  private entityLag(): number {
+    if (this.entLag >= 0) return this.entLag;
+    const lags: number[] = [];
+    for (const tr of this.data.tracks) {
+      const lag = this.updatesOf(tr.slot, tr).lag;
+      if (lag > 0) lags.push(lag);
+    }
+    this.entLag = median(lags);
+    return this.entLag;
+  }
+
+  private updatesOf(slot: number, tr: TrackData): PlayerUpdates {
+    let u = this.updates[slot];
+    if (u) return u;
+    const ft = this.ft, n = this.n;
+    const fs: number[] = [];
+    const fresh: number[] = [];
+    for (let f = 0; f < n; f++) {
+      if (!tr.present[f]) continue;
+      const first = f === 0 || !tr.present[f - 1];
+      if (first || tr.animtime[f] !== tr.animtime[f - 1] || tr.ox[f] !== tr.ox[f - 1] || tr.oy[f] !== tr.oy[f - 1]
+        || tr.oz[f] !== tr.oz[f - 1] || tr.yaw[f] !== tr.yaw[f - 1] || tr.pitch[f] !== tr.pitch[f - 1]) {
+        fs.push(f);
+        fresh.push(first ? 1 : 0);
+      }
+    }
+    const m = fs.length;
+    u = { f: Int32Array.from(fs), t: new Float64Array(m), fresh: Uint8Array.from(fresh), run: new Int32Array(m), lag: 0 };
+    const gaps: number[] = [], ages: number[] = [];
+    for (let k = 0; k < m; k++) {
+      const f = fs[k];
+      u.t[k] = ft[f];
+      u.run[k] = fresh[k] || k === 0 ? k : u.run[k - 1];
+      if (k > 0 && !fresh[k] && ft[f] - ft[fs[k - 1]] < 0.25) gaps.push(ft[f] - ft[fs[k - 1]]);
+      if (tr.animtime[f] > 0 && Math.abs(ft[f] - tr.animtime[f]) < 0.25) ages.push(ft[f] - tr.animtime[f]);
+    }
+    // The game's clock runs one update behind the newest one and it draws ex_interp behind that,
+    // on positions stamped with the player's own animation time, which is a little older than
+    // the packet. The player who recorded is not delayed (the game predicts him), and through
+    // HLTV everybody, the watched player included, is delayed alike, so nothing is added there.
+    if (!this.info.hltv && slot !== this.info.recorderSlot && gaps.length > 8) {
+      u.lag = Math.max(0, median(gaps) + this.exInterp - Math.max(0, median(ages)));
+    }
+    this.updates[slot] = u;
+    return u;
+  }
+
+  /** Where the game draws a player at `time`: origin x y z, yaw, model pitch into `out`. */
+  private motionAt(slot: number, tr: TrackData, time: number, f: number, out: Float64Array): void {
+    out[0] = tr.ox[f]; out[1] = tr.oy[f]; out[2] = tr.oz[f]; out[3] = tr.yaw[f]; out[4] = normAngle(tr.pitch[f]);
+    if (!tr.present[f]) return;
+    const u = this.updatesOf(slot, tr);
+    const m = u.f.length;
+    // newest update that has arrived
+    let lo = 0, hi = m - 1, now = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (u.f[mid] <= f) { now = mid; lo = mid + 1; } else hi = mid - 1; }
+    if (now < 0) return;
+    const rt = time - u.lag;
+    let k = bsearchLE(u.t, rt);
+    if (k < u.run[now]) k = u.run[now];
+    const fa = u.f[k];
+    out[0] = tr.ox[fa]; out[1] = tr.oy[fa]; out[2] = tr.oz[fa]; out[3] = tr.yaw[fa]; out[4] = normAngle(tr.pitch[fa]);
+    const k1 = k + 1;
+    if (k1 >= m || u.fresh[k1] || rt <= u.t[k]) return;
+    const span = u.t[k1] - u.t[k];
+    if (!(span > 0) || span > 0.35) return;
+    const fb = u.f[k1];
+    const dx = tr.ox[fb] - out[0], dy = tr.oy[fb] - out[1], dz = tr.oz[fb] - out[2];
+    if (dx * dx + dy * dy + dz * dz >= 100 * 100) return;   // a teleport: no in-between
+    const a = Math.min(1, (rt - u.t[k]) / span);
+    out[0] += dx * a; out[1] += dy * a; out[2] += dz * a;
+    out[3] = lerpAngleDeg(out[3], tr.yaw[fb], a);
+    out[4] = lerp(out[4], normAngle(tr.pitch[fb]), a);
+  }
+
+  /**
+   * For the leg animation: where the player is drawn at `time` and what drives his legs.
+   * out: origin x y z, view yaw, gait sequence, frame rate. false = not in the packets then.
+   */
+  gaitSample(slot: number, time: number, out: Float64Array): boolean {
+    const tr = this.trackBySlot[slot];
+    if (!tr || this.n === 0) return false;
+    let f = bsearchLE(this.ft, time);
+    if (f < 0) f = 0;
+    if (!tr.present[f] || (tr.flags[f] & EF_NODRAW)) return false;
+    const mo = this.motion;
+    this.motionAt(slot, tr, time, f, mo);
+    out[0] = mo[0]; out[1] = mo[1]; out[2] = mo[2]; out[3] = mo[3];
+    if (slot === this.info.recorderSlot && this.data.pov.obsMode[f] === 0) out[3] = this.data.pov.yaw[f];
+    out[4] = tr.gait[f]; out[5] = tr.framerate[f];
+    return true;
+  }
+
+  /**
+   * The last change of a player's sequence within `within` seconds before `time`, for the blend
+   * from the old sequence. out: old sequence, its frame value, animation time and frame rate, then
+   * the demo time of the change (the new state's animation time). false = none.
+   */
+  sequenceChange(slot: number, time: number, within: number, out: Float64Array): boolean {
+    const tr = this.trackBySlot[slot];
+    if (!tr || this.n === 0) return false;
+    let f = bsearchLE(this.ft, time);
+    if (f < 1 || !tr.present[f]) return false;
+    const ft = this.ft;
+    for (; f >= 1 && ft[f] > time - within - 0.05; f--) {
+      if (!tr.present[f - 1]) return false;
+      if (tr.seq[f] === tr.seq[f - 1]) continue;
+      const at = tr.animtime[f] > 0 ? tr.animtime[f] : ft[f];
+      if (time - at > within) return false;
+      out[0] = tr.seq[f - 1]; out[1] = tr.frame[f - 1]; out[2] = tr.animtime[f - 1]; out[3] = tr.framerate[f - 1]; out[4] = at;
+      return true;
+    }
+    return false;
   }
 
   // ---------------------------------------------------------------- frames
@@ -114,7 +272,7 @@ export class Timeline implements DemoTimeline {
       if (tm === 'NONE') continue;
       players.push(this.playerStateAt(slot, time, f, f1, a));
     }
-    return { time, frameIndex: f, players, entities: this.entitiesAt(f, f1, a), pov: this.povAt(time, f, f1, a) };
+    return { time, frameIndex: f, players, entities: this.entitiesAt(time, f), pov: this.povAt(time, f, f1, a) };
   }
 
   playerAt(slot: number, time: number): PlayerState | null {
@@ -162,18 +320,14 @@ export class Timeline implements DemoTimeline {
     }
     const p0 = tr.present[f] === 1, p1 = tr.present[f1] === 1;
     const present = p0 && !(tr.flags[f] & EF_NODRAW);
-    let ox = tr.ox[f], oy = tr.oy[f], oz = tr.oz[f];
-    let yaw = tr.yaw[f], mpitch = normAngle(tr.pitch[f]);
+    // between updates the player is on the line from one to the next, as the game draws him
+    const mo = this.motion;
+    this.motionAt(slot, tr, time, f, mo);
+    const ox = mo[0], oy = mo[1], oz = mo[2];
+    let yaw = mo[3];
+    const mpitch = mo[4];
     let dist = tr.dist[f];
-    if (f1 !== f && p0 && p1) {
-      const dx = tr.ox[f1] - ox, dy = tr.oy[f1] - oy, dz = tr.oz[f1] - oz;
-      if (dx * dx + dy * dy + dz * dz < 100 * 100) {
-        ox += dx * a; oy += dy * a; oz += dz * a;
-        yaw = lerpAngleDeg(yaw, tr.yaw[f1], a);
-        mpitch = lerp(mpitch, normAngle(tr.pitch[f1]), a);
-        dist = lerp(dist, tr.dist[f1], a);
-      }
-    }
+    if (f1 !== f && p0 && p1) dist = lerp(dist, tr.dist[f1], a);
     let pitch = -3 * mpitch;
     let ducking = (tr.flags[f] & 1) !== 0;
     if (isRec && pov.obsMode[f] === 0) {
@@ -208,10 +362,15 @@ export class Timeline implements DemoTimeline {
     };
   }
 
-  private entitiesAt(f: number, f1: number, a: number): EntityState[] {
+  private entitiesAt(time: number, f: number): EntityState[] {
     const e = this.data.ents;
     const out: EntityState[] = [];
     const models = this.resources.models;
+    const ft = this.ft;
+    // the place comes from where the game's delayed clock is, the rest from the newest state
+    const rt = time - this.entityLag();
+    let fr = rt < time ? bsearchLE(ft, rt) : f;
+    if (fr < 0) fr = 0;
     const blk = Math.floor(f / ENT_BLOCK);
     if (blk + 1 >= e.blockStart.length) return out;
     for (let k = e.blockStart[blk]; k < e.blockStart[blk + 1]; k++) {
@@ -221,14 +380,21 @@ export class Timeline implements DemoTimeline {
       if (!kn) continue;
       const ki = bsearchLE(e.kFrame, f, k0, k0 + kn - 1);
       if (ki < k0) continue;
-      let ox = e.kox[ki], oy = e.koy[ki], oz = e.koz[ki];
-      let ax = e.kax[ki], ay = e.kay[ki], az = e.kaz[ki];
-      const kj = ki + 1;
-      if (a > 0 && kj < k0 + kn && e.kFrame[kj] === f1 && f1 !== f) {
-        const dx = e.kox[kj] - ox, dy = e.koy[kj] - oy, dz = e.koz[kj] - oz;
-        if (dx * dx + dy * dy + dz * dz < 250 * 250) {
-          ox += dx * a; oy += dy * a; oz += dz * a;
-          ax = lerpAngleDeg(ax, e.kax[kj], a); ay = lerpAngleDeg(ay, e.kay[kj], a); az = lerpAngleDeg(az, e.kaz[kj], a);
+      let kp = fr < f ? bsearchLE(e.kFrame, fr, k0, ki) : ki;
+      if (kp < k0) kp = k0;
+      let ox = e.kox[kp], oy = e.koy[kp], oz = e.koz[kp];
+      let ax = e.kax[kp], ay = e.kay[kp], az = e.kaz[kp];
+      // between two states that follow each other closely it is on the line from one to the next
+      const kj = kp + 1;
+      if (kj < k0 + kn) {
+        const ta = ft[e.kFrame[kp]], span = ft[e.kFrame[kj]] - ta;
+        if (rt > ta && span > 0 && span < 0.15) {
+          const dx = e.kox[kj] - ox, dy = e.koy[kj] - oy, dz = e.koz[kj] - oz;
+          if (dx * dx + dy * dy + dz * dz < 250 * 250) {
+            const a = Math.min(1, (rt - ta) / span);
+            ox += dx * a; oy += dy * a; oz += dz * a;
+            ax = lerpAngleDeg(ax, e.kax[kj], a); ay = lerpAngleDeg(ay, e.kay[kj], a); az = lerpAngleDeg(az, e.kaz[kj], a);
+          }
         }
       }
       const mi = e.kModel[ki];
@@ -481,4 +647,62 @@ export class Timeline implements DemoTimeline {
   get frameTimes(): Float64Array {
     return this.ft;
   }
+
+  // ---------------------------------------------------------------- the recorder's HUD besides the numbers
+
+  get textMessages(): readonly TextMessageEvent[] { return this.data.hudExtra?.textMessages ?? NO_EVENTS; }
+  get progressBars(): readonly ProgressBarEvent[] { return this.data.hudExtra?.progressBars ?? NO_EVENTS; }
+  get damages(): readonly DamageEvent[] { return this.data.hudExtra?.damages ?? NO_EVENTS; }
+  get hints(): readonly HudHintEvent[] { return this.data.hudExtra?.hints ?? NO_EVENTS; }
+  get scoreboardSpans(): readonly { from: number; to: number }[] { return this.data.hudExtra?.scoreboardSpans ?? NO_EVENTS; }
+  get spectatorUpdates(): readonly SpectatorUpdateEvent[] { return this.data.hudExtra?.spectatorUpdates ?? NO_EVENTS; }
+
+  observerAt(time: number): { mode: number; target: number } | null {
+    if (!this.info.recorderSlot || this.info.hltv) return null;
+    const { f } = this.frameAt(time);
+    const p = this.data.pov;
+    return { mode: p.obsMode[f], target: p.obsTarget[f] };
+  }
+
+  pingAt(slot: number, time: number): number | null {
+    const e = this.data.hudExtra?.pings.find((x) => x.slot === slot);
+    if (!e) return null;
+    const i = bsearchLE(e.s.t, time);
+    return i >= 0 ? e.s.v[i] : null;
+  }
+
+  serverNameAt(time: number): string {
+    const names = this.data.hudExtra?.serverNames;
+    let name = this.info.serverName;
+    if (names) for (const n of names) { if (n.time <= time) name = n.name; else break; }
+    return name;
+  }
+
+  spectatorNamesAt(time: number): string[] {
+    const out: string[] = [];
+    for (const seat of this.data.hudExtra?.roster ?? []) {
+      let name = '';
+      for (const c of seat.changes) { if (c.time <= time) name = c.name; else break; }
+      if (!name) continue;
+      const team = this.teamAt(seat.slot, time);
+      if (team !== 'T' && team !== 'CT') out.push(name);
+    }
+    return out;
+  }
+
+  scoreboardInfoAt(slot: number, time: number): { health: number | null; money: number | null } {
+    const last = (s: Series | null | undefined): number | null => {
+      if (!s) return null;
+      const i = bsearchLE(s.t, time);
+      return i >= 0 && !Number.isNaN(s.v[i]) ? s.v[i] : null;
+    };
+    return { health: last(this.healthSer[slot]), money: last(this.moneySer[slot]) };
+  }
 }
+
+const NO_EVENTS: readonly never[] = [];
+type TextMessageEvent = import('../contract/types.ts').TextMessageEvent;
+type ProgressBarEvent = import('../contract/types.ts').ProgressBarEvent;
+type DamageEvent = import('../contract/types.ts').DamageEvent;
+type HudHintEvent = import('../contract/types.ts').HudHintEvent;
+type SpectatorUpdateEvent = import('../contract/types.ts').SpectatorUpdateEvent;

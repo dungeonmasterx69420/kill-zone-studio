@@ -2,10 +2,11 @@
 // Run with:  node test/render-plan.test.ts
 import assert from 'node:assert/strict';
 import type { DemoTimeline, Vec3 } from '../src/contract/types.ts';
-import type { CameraKey, FovKey, HighlightEffect, RenderClip, RenderJob, StitchTransition } from '../src/highlights/types.ts';
+import type { CameraKey, FovKey, HighlightEffect, RenderClip, RenderJob, SpeedLine, StitchTransition } from '../src/highlights/types.ts';
 import { TRANSITION_SECONDS } from '../src/highlights/types.ts';
 import { evalPath } from '../src/clips/campath.ts';
 import { buildSegments, clipOutputDuration, planJob, PLAN_DEFAULTS, xrayLevel, type FrameSpec } from '../src/clips/plan.ts';
+import { SPEED_MAX, SPEED_MIN } from '../src/clips/speed.ts';
 import { buildAudioPlan, CROSSFADE_GAIN } from '../src/clips/audioplan.ts';
 
 let passed = 0;
@@ -43,7 +44,12 @@ function job(clips: RenderClip[]): RenderJob {
 }
 
 const tr = (type: StitchTransition, duration = TRANSITION_SECONDS[type]) => ({ type, duration });
-const speed = (start: number, end: number, s: number, ramp = 0, id = 's'): HighlightEffect => ({ id, type: 'speed', start, end, speed: s, ramp });
+/** A speed line: normal speed, then `s` from start + ramp to end - ramp, with a straight ramp of
+ *  `ramp` demo seconds on both sides (0: hard changes), normal speed again after `end`. */
+const speed = (start: number, end: number, s: number, ramp = 0): SpeedLine => ({
+  keepLength: false,
+  points: [[start, 1], [start + ramp, s], [end - ramp, s], [end, 1]].map(([time, v], i) => ({ id: `p${i}`, time, speed: v, easeIn: 0, easeOut: 0 })),
+});
 const fk = (time: number, fov: number): FovKey => ({ id: `k${time}`, time, fov });
 const ck = (time: number, origin: Vec3, angles: Vec3 = [0, 0, 0], fov = 90): CameraKey => ({ id: `k${time}`, time, origin, angles, fov });
 /** A field of view effect over its keys (one key: over [start, end]). */
@@ -155,83 +161,96 @@ test('transition lengths are clamped to fit both neighbours; zero length is a cu
 
 // ------------------------------------------------------------------ speed
 
-test('speed without ramp: the span plays at the set speed, exact length', () => {
-  const c = clip({ effects: [speed(104, 106, 0.5)] });
+test('speed line with hard changes: the span plays at the set speed, exact length', () => {
+  const c = clip({ speed: speed(104, 106, 0.5) });
   near(clipOutputDuration(c), 4 + 4 + 4);
   const segs = buildSegments(c);
-  assert.deepEqual(segs.map((s) => s.speed), [1, 0.5, 1]);
+  assert.deepEqual(segs.map((s) => [s.speed, s.speedEnd]), [[1, 1], [0.5, 0.5], [1, 1]]);
   for (let i = 1; i < segs.length; i++) near(segs[i].outStart, segs[i - 1].outEnd, 1e-12);
-  const fast = clip({ effects: [speed(104, 108, 2)] });
+  const fast = clip({ speed: speed(104, 108, 2) });
   near(clipOutputDuration(fast), 4 + 2 + 2);
   const plan = planJob(job([c]));
   near(plan.at(5).layers[0].speed, 0.5);
   near(plan.at(5).layers[0].demoTime, 104.5);
+  // a clip without a line, or with a line without points, plays at normal speed
+  near(clipOutputDuration(clip({ speed: { points: [], keepLength: true } })), 10);
+  assert.deepEqual(buildSegments(clip()).map((s) => [s.demoStart, s.demoEnd, s.speed, s.speedEnd]), [[100, 110, 1, 1]]);
 });
 
-test('speed with ramp: eases from 1 to the speed and back in steps, exact length', () => {
+test('speed line with ramps: the speed runs straight from point to point, exact length', () => {
   const s = 0.25, ramp = 0.4;
-  const c = clip({ effects: [speed(104, 107, s, ramp)] });
+  const c = clip({ speed: speed(104, 107, s, ramp) });
   const segs = buildSegments(c);
-  // expected length: the sum of each demo stretch over its speed
-  near(clipOutputDuration(c), segs.reduce((n, x) => n + (x.demoEnd - x.demoStart) / x.speed, 0), 1e-9);
-  const k = segs.length;
-  assert.ok(k >= 2 + 2 * PLAN_DEFAULTS.rampMinSteps + 1, `stepped ramps (${k} segments)`);
-  const inside = segs.filter((x) => x.demoStart >= 104 - 1e-9 && x.demoEnd <= 107 + 1e-9);
-  // steps fall towards the speed, hold, then rise back
-  const speeds = inside.map((x) => x.speed);
-  const lowest = speeds.indexOf(Math.min(...speeds));
-  for (let i = 1; i <= lowest; i++) assert.ok(speeds[i] < speeds[i - 1], 'slowing down');
-  for (let i = lowest + 1; i < speeds.length; i++) assert.ok(speeds[i] > speeds[i - 1], 'speeding up');
-  near(Math.min(...speeds), s);
-  for (const x of speeds) assert.ok(x >= s - 1e-12 && x < 1);
-  near(inside[0].demoStart, 104, 1e-9);
-  near(inside[lowest].demoStart, 104 + ramp, 1e-9, 'ramp in takes `ramp` demo seconds');
-  near(inside[lowest].demoEnd, 107 - ramp, 1e-9);
-  // a ramp longer than half the span is shortened so both fit
-  const tight = buildSegments(clip({ effects: [speed(104, 105, 0.5, 3)] }));
-  near(tight.filter((x) => x.speed < 1).reduce((n, x) => n + x.demoEnd - x.demoStart, 0), 1, 1e-9);
-});
-
-test('speed: where speed effects overlap the slowest wins, no double counting', () => {
-  const c = clip({ effects: [speed(102, 106, 0.5, 0, 'a'), speed(104, 108, 0.25, 0, 'b'), speed(101, 109, 2, 0, 'c')] });
-  const segs = buildSegments(c);
-  assert.deepEqual(segs.map((x) => [x.demoStart, x.demoEnd, x.speed]), [
-    [100, 101, 1], [101, 102, 2], [102, 104, 0.5], [104, 108, 0.25], [108, 109, 2], [109, 110, 1],
+  assert.deepEqual(segs.map((x) => [x.demoStart, x.demoEnd, x.speed, x.speedEnd]), [
+    [100, 104, 1, 1], [104, 104.4, 1, 0.25], [104.4, 106.6, 0.25, 0.25], [106.6, 107, 0.25, 1], [107, 110, 1, 1],
   ]);
-  near(clipOutputDuration(c), 1 + 0.5 + 4 + 16 + 0.5 + 1);
+  // a straight ramp from v0 to v1 over d demo seconds takes d ln(v1 / v0) / (v1 - v0) on screen
+  const rampOut = (ramp * Math.log(1 / s)) / (1 - s);
+  near(clipOutputDuration(c), 4 + rampOut + 2.2 / s + rampOut + 3, 1e-9);
+  const plan = planJob(job([c]));
+  // the speed on screen falls through the ramp, holds, and rises back
+  const p = plan.pieces[0];
+  let prev = 1;
+  for (let d = 104; d <= 104.4; d += 0.02) {
+    const v = p.speedAt(p.outAt(d));
+    assert.ok(v <= prev + 1e-9 && v >= s - 1e-9, `slowing down at ${d}`);
+    near(v, 1 + ((s - 1) * (d - 104)) / ramp, 1e-9, 'straight in demo time');
+    prev = v;
+  }
+  near(p.speedAt(p.outAt(105.5)), s, 1e-12);
+  near(p.speedAt(p.outAt(106.8)), (1 + s) / 2, 1e-9);
 });
 
-test('speed: clipped to the clip; bad values ignored; clamped to the allowed range', () => {
-  const part = clip({ effects: [speed(90, 102, 0.5)] });
+test('speed line: before the first point and after the last the clip plays at their speed', () => {
+  const pt = (time: number, v: number) => ({ id: `p${time}`, time, speed: v, easeIn: 0, easeOut: 0 });
+  // one point: the whole clip at its speed, wherever the point is
+  for (const time of [90, 100, 104, 110, 150]) near(clipOutputDuration(clip({ speed: { points: [pt(time, 0.5)], keepLength: false } })), 20);
+  // 2x until 102, a ramp to 0.5x at 104, then 0.5x to the end
+  const c = clip({ speed: { points: [pt(102, 2), pt(104, 0.5)], keepLength: false } });
+  near(clipOutputDuration(c), 2 / 2 + (2 * Math.log(0.5 / 2)) / (0.5 - 2) + 6 / 0.5, 1e-9);
+});
+
+test('speed line: clipped to the clip; bad values ignored; kept inside the allowed range', () => {
+  const part = clip({ speed: speed(90, 102, 0.5) });
   near(clipOutputDuration(part), 4 + 8);
-  const outside = clip({ effects: [speed(50, 60, 0.5)] });
+  const outside = clip({ speed: speed(50, 60, 0.5) });
   near(clipOutputDuration(outside), 10);
-  const bad = clip({ effects: [speed(102, 104, 0), speed(102, 104, NaN), speed(104, 102, 0.5), speed(102, 104, 1), speed(NaN, 104, 0.5)] });
+  const pt = (time: number, v: number) => ({ id: `p${time}`, time, speed: v, easeIn: 0, easeOut: 0 });
+  const bad = clip({ speed: { points: [pt(NaN, 0.5), null as never, { id: 'x' } as never], keepLength: false } });
   near(clipOutputDuration(bad), 10);
-  const slow = clip({ effects: [speed(100, 101, 0.001)] });
-  near(clipOutputDuration(slow), 1 / PLAN_DEFAULTS.minSpeed + 9);
-  const fast = clip({ effects: [speed(100, 108, 100)] });
-  near(clipOutputDuration(fast), 8 / PLAN_DEFAULTS.maxSpeed + 2);
+  const noSpeed = clip({ speed: { points: [pt(100, 0), pt(105, NaN), pt(105, -3)], keepLength: false } });
+  near(clipOutputDuration(noSpeed), 10, 1e-9, 'a speed that is not one is normal speed');
+  const slow = clip({ speed: { points: [pt(100, 1), pt(100, 0.001), pt(101, 0.001), pt(101, 1)], keepLength: false } });
+  near(clipOutputDuration(slow), 1 / SPEED_MIN + 9);
+  const fast = clip({ speed: { points: [pt(100, 100), pt(108, 100), pt(108, 1)], keepLength: false } });
+  near(clipOutputDuration(fast), 8 / SPEED_MAX + 2);
+  // points out of order are put in order; a hard change keeps the order of its two points
+  const mixed = clip({ speed: { points: [pt(106, 0.5), pt(104, 1), pt(104, 0.5), pt(106, 1)], keepLength: false } });
+  near(clipOutputDuration(mixed), 4 + 4 + 4);
 });
 
-test('speed ramps carry across a cut inside a highlight (they follow the demo span)', () => {
-  const eff = speed(103, 108, 0.5, 0.5);
-  const a = clip({ id: 'h#0', highlightId: 'h', demoStart: 100, demoEnd: 105, effects: [eff] });
-  const b = clip({ id: 'h#1', highlightId: 'h', demoStart: 105, demoEnd: 110, effects: [eff] });
-  const whole = clip({ demoStart: 100, demoEnd: 110, effects: [eff] });
+test('the speed line carries across a cut inside a highlight (it follows the demo)', () => {
+  const line = speed(103, 108, 0.5, 0.5);
+  const a = clip({ id: 'h#0', highlightId: 'h', demoStart: 100, demoEnd: 105, speed: line });
+  const b = clip({ id: 'h#1', highlightId: 'h', demoStart: 105, demoEnd: 110, speed: line });
+  const whole = clip({ demoStart: 100, demoEnd: 110, speed: line });
   near(planJob(job([a, b])).duration, clipOutputDuration(whole), 1e-9);
   const plan = planJob(job([a, b]));
   near(plan.at(plan.pieces[1].outStart).layers[0].speed, 0.5, 1e-9, 'no ramp at the cut');
+  // a cut in the middle of a ramp: both halves play their part of it
+  const c = clip({ demoStart: 100, demoEnd: 103.3, speed: line }), d = clip({ demoStart: 103.3, demoEnd: 110, speed: line });
+  near(clipOutputDuration(c) + clipOutputDuration(d), clipOutputDuration(whole), 1e-9);
+  near(planJob(job([c, d])).pieces[1].speedAt(0), 0.7, 1e-9, 'the second half starts at the speed the ramp has at the cut');
 });
 
 // ------------------------------------------------------------------ demoAt / outAt
 
 test('demoAt / outAt round trip, monotonic inside clips, incoming clip past half a transition', () => {
   const plan = planJob(job([
-    clip({ effects: [speed(103, 105, 0.3, 0.2)] }),
+    clip({ speed: speed(103, 105, 0.3, 0.2) }),
     clip({ demoStart: 200, demoEnd: 206, transitionIn: tr('fade') }),
     clip({ demoStart: 300, demoEnd: 305, transitionIn: tr('cut', 0) }),
-    clip({ demoStart: 400, demoEnd: 404, transitionIn: tr('whip'), effects: [speed(401, 402, 2)] }),
+    clip({ demoStart: 400, demoEnd: 404, transitionIn: tr('whip'), speed: speed(401, 402, 2) }),
   ]));
   let prev: { clip: number; demo: number } | null = null;
   for (let t = 0; t < plan.duration; t += 0.013) {
@@ -283,7 +302,7 @@ test('field of view: eased from key to key, 90 outside, the first person view on
   near(at(6).fov, 90, 1e-9, 'back to 90 after the last key');
   for (let t = 0; t < 10; t += 0.01) assert.ok(at(t).fov >= 45 - 1e-9 && at(t).fov <= 90 + 1e-9, `never past a key's value (${t})`);
   // keys are demo times: under slow motion the ease takes longer on screen
-  const slow = planJob(job([clip({ effects: [speed(100, 110, 0.5), f] })]));
+  const slow = planJob(job([clip({ speed: speed(100, 110, 0.5), effects: [f] })]));
   near(slow.at(slow.outAt(0, 102.5)).layers[0].fov, 45, 1e-6);
   near(slow.outAt(0, 102.5) - slow.outAt(0, 102), 1, 1e-9);
   // one key: that value over the effect's span, hard at its edges
@@ -397,7 +416,7 @@ test('hud: status, kill feed and crosshair on by default; a hud effect sets them
   assert.deepEqual(both.at(4.5).layers[0].hud, { status: true, killFeed: false, crosshair: true }, 'later wins');
   assert.deepEqual(both.at(3.5).layers[0].hud, { status: false, killFeed: true, crosshair: false });
   // under slow motion the window follows the demo span
-  const slow = planJob(job([clip({ effects: [speed(102, 106, 0.5), h] })]));
+  const slow = planJob(job([clip({ speed: speed(102, 106, 0.5), effects: [h] })]));
   assert.equal(slow.at(slow.outAt(0, 103) + 0.01).layers[0].hud.status, false);
   assert.equal(slow.at(slow.outAt(0, 105) + 0.01).layers[0].hud.status, true);
 });
@@ -456,7 +475,7 @@ test('camera path: every frame gets the path camera of its demo time', () => {
   const a = at(2.5).camera, b = at(2.5 + 1 / 30).camera;
   assert.ok(a.mode === 'free' && b.mode === 'free' && b.origin[0] > a.origin[0]);
   // under slow motion the same demo time gives the same camera, later on screen
-  const slow = planJob(job([clip({ slot: 3, effects: [speed(100, 110, 0.5), p] })]));
+  const slow = planJob(job([clip({ slot: 3, speed: speed(100, 110, 0.5), effects: [p] })]));
   assert.deepEqual(slow.at(slow.outAt(0, 103)).layers[0].camera, plan.at(plan.outAt(0, 103)).layers[0].camera);
   near(slow.outAt(0, 103), 6, 1e-9);
   // the plan's own camera function, used for the sound's listener too
@@ -496,7 +515,7 @@ test('effects outside the clip are left out; spans are clipped to it', () => {
 });
 
 test('kills inside the clip get output times', () => {
-  const plan = planJob(job([clip({ killTimes: [95, 104, 102, 112], effects: [speed(101, 103, 0.5)] })]));
+  const plan = planJob(job([clip({ killTimes: [95, 104, 102, 112], speed: speed(101, 103, 0.5) })]));
   const p = plan.pieces[0];
   assert.deepEqual(p.killDemo, [102, 104]);
   near(p.killOut[0], 1 + 2);
@@ -505,12 +524,11 @@ test('kills inside the clip get output times', () => {
 
 test('frame spec is a pure function of t', () => {
   const effects: HighlightEffect[] = [
-    speed(102, 104, 0.3, 0.3),
     fovFx('z', [fk(103, 90), fk(103.4, 50), fk(105.6, 50), fk(106, 90)]),
     pathFx('p', [ck(107, [0, 0, 0], [0, 350, 0]), ck(108, [50, 60, 70], [10, 20, 0], 70), ck(109.5, [90, 0, 0], [0, 100, 5])]),
     { id: 'x', type: 'xray', start: 101, end: 103, strength: 0.8, look: 'flash' },
   ];
-  const j = job([clip({ effects }), clip({ demoStart: 200, demoEnd: 206, transitionIn: tr('glitch') })]);
+  const j = job([clip({ effects, speed: speed(102, 104, 0.3, 0.3) }), clip({ demoStart: 200, demoEnd: 206, transitionIn: tr('glitch') })]);
   const a = planJob(j), b = planJob(j);
   for (let t = 0; t < a.duration; t += 0.37) {
     const sa: FrameSpec = a.at(t), sb: FrameSpec = b.at(t);
@@ -568,9 +586,9 @@ test('audio plan: each clip covered, crossfades equal power, hard start and end,
 });
 
 test('audio plan: follows the clip speed, and a cut inside a highlight keeps one run', () => {
-  const eff = speed(103, 107, 0.5, 0.3);
-  const a = clip({ id: 'h#0', highlightId: 'h', demoStart: 100, demoEnd: 105, effects: [eff] });
-  const b = clip({ id: 'h#1', highlightId: 'h', demoStart: 105, demoEnd: 110, effects: [eff] });
+  const line = speed(103, 107, 0.5, 0.3);
+  const a = clip({ id: 'h#0', highlightId: 'h', demoStart: 100, demoEnd: 105, speed: line });
+  const b = clip({ id: 'h#1', highlightId: 'h', demoStart: 105, demoEnd: 110, speed: line });
   const j = job([a, b]);
   const plan = planJob(j);
   const ap = buildAudioPlan(j, plan, null);

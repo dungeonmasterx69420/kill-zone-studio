@@ -1,10 +1,12 @@
 // Edits as plain data changes. On a clip: its rough cut (start and end). On the movie: add and
 // remove clips, split, trim, delete and reorder items, effects, transitions and markers. And
 // turning the movie (or one clip) into a render job for the preview and the export.
+// The speed line of an item has its own file (./speedline.ts).
 // Pure functions (no DOM), so the tests run them in Node.
 import type { DemoTimeline, Vec3 } from '../contract/types.ts';
 import { clampFov, FOV_NORMAL } from '../clips/campath.ts';
 import { coverageOf } from '../demo/analysis.ts';
+import { cloneSpeedLine, hasSpeed, splitSpeedLine } from './speedline.ts';
 import {
   TRANSITION_SECONDS,
   type CameraKey, type DraftItem, type EffectOf, type EffectType, type FovKey, type Highlight, type HighlightEffect, type KeyedEffect,
@@ -119,9 +121,9 @@ export function inMovie(movie: Movie, clipId: string): boolean {
   return movie.items.some((it) => it.clipId === clipId);
 }
 
-/** An item has more than its raw range: effects, or a transition into it. */
+/** An item has more than its raw range: effects, a speed change, or a transition into it. */
 export function isEditedItem(it: MovieItem): boolean {
-  return it.effects.length > 0 || it.transitionIn !== 'cut';
+  return it.effects.length > 0 || it.transitionIn !== 'cut' || hasSpeed(it.speed);
 }
 
 /**
@@ -130,7 +132,10 @@ export function isEditedItem(it: MovieItem): boolean {
  */
 export function addClip(movie: Movie, h: Highlight, draft?: DraftItem[] | null, index?: number): MovieItem[] {
   const made: MovieItem[] = draft?.length
-    ? draft.map((d) => ({ id: newId('it-'), clipId: h.id, start: d.start, end: d.end, effects: d.effects.map(cloneEffect), transitionIn: 'cut' as StitchTransition }))
+    ? draft.map((d) => ({
+      id: newId('it-'), clipId: h.id, start: d.start, end: d.end, effects: d.effects.map(cloneEffect),
+      ...(d.speed ? { speed: cloneSpeedLine(d.speed) } : {}), transitionIn: 'cut' as StitchTransition,
+    }))
     : [newItem(h)];
   const at = index === undefined ? movie.items.length : Math.max(0, Math.min(movie.items.length, index));
   movie.items.splice(at, 0, ...made);
@@ -158,9 +163,10 @@ export function removeItem(movie: Movie, id: string): boolean {
 /**
  * Split an item at demo time t into two. Both halves keep the effects that reach into them, so an
  * effect across the split keeps its shape: a camera path or a field of view effect across it is in
- * both halves with all of its keys, and each half shows its part of the same motion. Markers at or
- * after t move to the second half. Returns the second half, or null when t is outside the item or
- * too close to an edge.
+ * both halves with all of its keys, and each half shows its part of the same motion. The speed
+ * line is divided at the split (splitSpeedLine): each half plays its part at the speeds it had.
+ * Markers at or after t move to the second half. Returns the second half, or null when t is
+ * outside the item or too close to an edge.
  */
 export function splitItem(movie: Movie, id: string, t: number): MovieItem | null {
   const i = movie.items.findIndex((it) => it.id === id);
@@ -178,6 +184,7 @@ export function splitItem(movie: Movie, id: string, t: number): MovieItem | null
   };
   it.end = at;
   it.effects = it.effects.filter((e) => e.start < at);
+  if (it.speed) [it.speed, second.speed] = splitSpeedLine(it.speed, at);
   movie.items.splice(i + 1, 0, second);
   for (const m of movie.markers) if (m.itemId === id && m.time >= at) m.itemId = second.id;
   return second;
@@ -238,12 +245,11 @@ export function removeMarker(movie: Movie, id: string): boolean {
 
 // ---------------------------------------------------------------- effects
 
-export const EFFECT_ORDER: EffectType[] = ['camera', 'fov', 'speed', 'xray', 'hud'];
+export const EFFECT_ORDER: EffectType[] = ['camera', 'fov', 'xray', 'hud'];
 
 export const EFFECT_LABEL: Record<EffectType, string> = {
   xray: 'X-ray',
   fov: 'Field of view',
-  speed: 'Speed',
   hud: 'HUD',
   camera: 'Camera',
 };
@@ -251,7 +257,6 @@ export const EFFECT_LABEL: Record<EffectType, string> = {
 export const EFFECT_TITLE: Record<EffectType, string> = {
   xray: 'See players through walls',
   fov: 'Zoom the first person view in and out with field of view keys',
-  speed: 'Slow motion or speed up, with a ramp',
   hud: 'Show or hide the HUD, kill feed and crosshair',
   camera: 'First person of another player, victim view or a camera path',
 };
@@ -348,7 +353,6 @@ export function makeEffect(type: EffectType, h: Highlight, start: number, end: n
       ];
       return { ...base, type, keys };
     }
-    case 'speed': return { ...base, type, speed: 0.5, ramp: 0.15 };
     case 'hud': return { ...base, type, hud: false, killFeed: false, crosshair: false };
     case 'camera': {
       // the victim of the first kill in the range, else the last victim before it
@@ -524,7 +528,6 @@ export function effectSummary(e: HighlightEffect, playerName: (slot: number) => 
       const low = Math.min(...e.keys.map((k) => k.fov)), high = Math.max(...e.keys.map((k) => k.fov));
       return e.keys.length === 1 ? fmtFov(low) : `${count(e.keys.length)}, ${low === high ? fmtFov(low) : `${fmtFov(low)} to ${fmtFov(high)}`}`;
     }
-    case 'speed': return `${fmtSpeed(e.speed)}`;
     case 'hud': {
       const on = [e.hud && 'HUD', e.killFeed && 'kill feed', e.crosshair && 'crosshair'].filter(Boolean);
       return on.length === 3 ? 'All shown' : on.length ? `Only ${on.join(', ')}` : 'All hidden';
@@ -542,7 +545,7 @@ export function fmtSpeed(s: number): string {
 // ---------------------------------------------------------------- render jobs
 
 /** The render clip of one movie item. */
-export function renderClipOf(it: Pick<MovieItem, 'id' | 'start' | 'end' | 'effects'>, h: Highlight, transition: StitchTransition): RenderClip {
+export function renderClipOf(it: Pick<MovieItem, 'id' | 'start' | 'end' | 'effects' | 'speed'>, h: Highlight, transition: StitchTransition): RenderClip {
   return {
     id: it.id,
     highlightId: h.id,
@@ -551,6 +554,7 @@ export function renderClipOf(it: Pick<MovieItem, 'id' | 'start' | 'end' | 'effec
     demoEnd: it.end,
     killTimes: h.kills.map((k) => k.time),
     effects: it.effects.map(cloneEffect),
+    ...(it.speed?.points.length ? { speed: cloneSpeedLine(it.speed) } : {}),
     transitionIn: { type: transition, duration: TRANSITION_SECONDS[transition] },
   };
 }

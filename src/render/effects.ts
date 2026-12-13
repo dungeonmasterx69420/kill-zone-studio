@@ -321,6 +321,23 @@ interface DecalSpan {
 
 interface BloodDrop { p0: Vec3; v0: Vec3; land: number; at: Vec3; die: number; scale: number; frame: number; roll: number }
 
+/** Render effect "constant glow": a glow that does not fade with distance. */
+const FX_NO_DISSIPATION = 14;
+
+/**
+ * How the game draws a sprite in glow mode (its GlowBlend): nothing when more than 8 units of the
+ * line from the eye to it are blocked; otherwise 19000 / distance squared of its brightness,
+ * between 5 % and all of it, and a size that grows with the distance (distance / 200), so it stays
+ * as large on screen. A constant glow keeps its brightness and its size.
+ * `free` is the share of the line from the eye that is not blocked (1 = all).
+ */
+export function glowBlend(dist: number, free: number, renderFx: number): { brightness: number; scale: number } {
+  if ((1 - free) * dist > 8) return { brightness: 0, scale: 1 };
+  if (renderFx === FX_NO_DISSIPATION) return { brightness: 1, scale: 1 };
+  const brightness = Math.min(1, Math.max(0.05, 19000 / Math.max(1e-6, dist * dist)));
+  return { brightness, scale: dist / 200 };
+}
+
 export class EffectsRenderer {
   private sprites: SpriteCache;
   private scene: THREE.Object3D;
@@ -443,11 +460,12 @@ export class EffectsRenderer {
   }
 
   /** 'smoke': smoke grenade clouds, which also hide players from the x-ray's "visible" test. */
-  private batch(atlas: SpriteAtlas, blend: 'additive' | 'alpha', where: 'world' | 'view' | 'ground' | 'smoke' = 'world'): BillboardBatch {
+  private batch(atlas: SpriteAtlas, blend: 'additive' | 'alpha', where: 'world' | 'view' | 'ground' | 'smoke' | 'glow' = 'world'): BillboardBatch {
     const key = `${atlas.path}|${blend}|${where}`;
     let b = this.batches.get(key);
     if (!b) {
-      b = new BillboardBatch(atlas, blend, { polygonOffset: where === 'ground' });
+      // a glow is drawn over whatever is in front of it (the game switches the depth test off)
+      b = new BillboardBatch(atlas, blend, { polygonOffset: where === 'ground', depthTest: where !== 'glow' });
       if (where === 'ground') b.mesh.renderOrder = -5;
       (where === 'view' ? this.vmScene : this.scene).add(b.mesh);
       // after the x-ray marker (-2000), before the viewer's depth reset (-1000)
@@ -458,7 +476,16 @@ export class EffectsRenderer {
   }
 
   /** Start a frame: forget last frame's quads. */
-  begin(): void {
+  private eye: Vec3 | null = null;
+  private sight: ((from: Vec3, to: Vec3) => number) | null = null;
+
+  /**
+   * Start of a frame. `eye` is the camera position and `sight` says how much of the way from one
+   * point to another is free (1 = all of it): glows need both.
+   */
+  begin(eye?: Vec3, sight?: (from: Vec3, to: Vec3) => number): void {
+    this.eye = eye ?? null;
+    this.sight = sight ?? null;
     for (const b of this.batches.values()) b.clear();
     this.streaks.clear();
     this.shells.begin();
@@ -1169,7 +1196,19 @@ export class EffectsRenderer {
     const additive = e.renderMode === 3 || e.renderMode === 5 || atlas.blend === 'additive';
     const rc = e.renderColor;
     const color: [number, number, number] = e.renderMode !== 0 && (rc[0] || rc[1] || rc[2]) ? [rc[0] / 255, rc[1] / 255, rc[2] / 255] : [1, 1, 1];
-    const alpha = e.renderMode === 0 ? 1 : e.renderAmt / 255;
+    let alpha = e.renderMode === 0 ? 1 : e.renderAmt / 255;
+    let scale = e.scale > 0 ? e.scale : 1;
+    const glow = e.renderMode === 3 && this.eye !== null;
+    if (glow) {
+      // a glow (lamp flare) fades with distance, keeps its size on screen and is not drawn at
+      // all when something stands between it and the eye
+      const eye = this.eye!;
+      const dist = Math.hypot(e.origin[0] - eye[0], e.origin[1] - eye[1], e.origin[2] - eye[2]);
+      const free = this.sight ? this.sight(eye, e.origin) : 1;
+      const g = glowBlend(dist, free, e.renderFx);
+      alpha *= g.brightness;
+      scale *= g.scale;
+    }
     if (alpha <= 0) return;
     const type = atlas.sprite.type;
     let orient: BillboardItem['orient'] = type === 0 || type === 1 ? 'upright' : type === 3 || type === 4 ? 'oriented' : 'parallel';
@@ -1179,8 +1218,8 @@ export class EffectsRenderer {
       axes = { right: new THREE.Vector3(...v.right), up: new THREE.Vector3(...v.up) };
       if (type === 4) orient = 'parallel';
     }
-    this.batch(atlas, additive ? 'additive' : 'alpha').add({
-      center: e.origin, scale: e.scale > 0 ? e.scale : 1, frame, roll: type === 4 ? e.angles[2] : 0, color, alpha, orient, axes,
+    this.batch(atlas, additive ? 'additive' : 'alpha', glow ? 'glow' : 'world').add({
+      center: e.origin, scale, frame, roll: type === 4 ? e.angles[2] : 0, color, alpha, orient, axes,
     });
   }
 

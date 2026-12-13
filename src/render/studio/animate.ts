@@ -5,11 +5,12 @@ import type { StudioModel } from '../../formats/mdl.ts';
 import type { PlayerState, Vec3 } from '../../contract/types.ts';
 import {
   buildBoneMatrices, calcBoneAdj, calcRotations, copyBone, entityTransform, estimateFrame, mergeBoneMatrices,
-  newPose, sequencePose, wrapFrame,
+  newPose, sequencePose, slerpBones, wrapFrame,
 } from './bones.ts';
 
 const pose = newPose();
 const gaitPose = newPose();
+const oldPose = newPose();
 const root = new Float32Array(12);
 const adj = new Float32Array(8);
 
@@ -54,6 +55,17 @@ function gaitMask(model: StudioModel): Uint8Array {
   return m;
 }
 
+/** What the game's client adds to a player's state when it draws him (see ../gait.ts). */
+export interface PlayerPoseExt {
+  /** Legs: the yaw the model is drawn at, the aim blend column and the frame of the leg cycle. */
+  gait?: { bodyYaw: number; blendYaw: number; frame: number };
+  /** The sequence he was in until a moment ago: `weight` of its last pose is still mixed in. */
+  old?: { sequence: number; frame: number; weight: number };
+}
+
+/** Seconds the game takes to blend from the old sequence to a new one. */
+export const SEQUENCE_BLEND_TIME = 0.2;
+
 export interface PlayerPoseInfo {
   /** Yaw the model is drawn at (legs direction). */
   bodyYaw: number;
@@ -68,9 +80,11 @@ export interface PlayerPoseInfo {
  * (yaw column = view yaw relative to the legs, pitch row = view pitch over -45..45, as CS's client
  * computes them). Legs: gait sequence, frame from the distance walked / the sequence's linear
  * movement; legs face the movement direction (or the view when standing), turned around and played
- * backwards when moving backwards.
+ * backwards when moving backwards. With `ext` the legs come from the game's own running state
+ * and the old sequence is blended out, as the game draws it; without, the legs are worked out from
+ * the distance walked.
  */
-export function playerBones(model: StudioModel, ps: PlayerState, time: number, out: Float32Array): PlayerPoseInfo {
+export function playerBones(model: StudioModel, ps: PlayerState, time: number, out: Float32Array, ext?: PlayerPoseExt): PlayerPoseInfo {
   const nseq = model.sequences.length;
   const seqIndex = ps.sequence >= 0 && ps.sequence < nseq ? ps.sequence : 0;
   const seq = model.sequences[seqIndex];
@@ -90,7 +104,11 @@ export function playerBones(model: StudioModel, ps: PlayerState, time: number, o
   const gaitIndex = ps.gaitSequence > 0 && ps.gaitSequence < nseq ? ps.gaitSequence : 0;
   const useGait = gaitIndex > 0 && !death && !swim;
 
-  if (useGait) {
+  if (useGait && ext?.gait) {
+    bodyYaw = ext.gait.bodyYaw;
+    blendYaw = ext.gait.blendYaw;
+    gaitFrame = ext.gait.frame;
+  } else if (useGait) {
     const speed = Math.hypot(ps.velocity[0], ps.velocity[1]);
     const moveYaw = speed > 5 ? (Math.atan2(ps.velocity[1], ps.velocity[0]) * 180) / Math.PI : viewYaw;
     let flYaw = norm180(viewYaw - moveYaw);
@@ -112,6 +130,12 @@ export function playerBones(model: StudioModel, ps: PlayerState, time: number, o
   calcBoneAdj(model, ps.controller, 0, adj);
   if (!sequencePose(model, seqIndex, f, [blendYaw, blendPitch], adj, pose)) {
     calcRotations(model, 0, 0, 0, adj, pose);
+  }
+  // blend from the last sequence (StudioSetupBones: the old pose stays as it was and fades out)
+  const old = ext?.old;
+  if (old && old.weight > 0 && old.sequence >= 0 && old.sequence < nseq
+    && sequencePose(model, old.sequence, old.frame, [blendYaw, blendPitch], adj, oldPose)) {
+    slerpBones(pose, oldPose, old.weight, model.bones.length);
   }
   if (useGait && calcRotations(model, gaitIndex, 0, gaitFrame, adj, gaitPose)) {
     const mask = gaitMask(model);
@@ -155,6 +179,21 @@ export function entityBones(model: StudioModel, e: EntityAnimState, time: number
   if (!sequencePose(model, seqIndex, f, e.blending ?? [0, 0], adj, pose)) pose.pos.fill(0);
   entityTransform(e.origin, e.angles, e.scale, root);
   buildBoneMatrices(model, pose, root, out);
+}
+
+/**
+ * A model that follows a player (movetype 12 with the player as its aim entity, for example a
+ * server's rifle-on-the-back model): the game merges its bones onto the player's, as it does for
+ * the weapon in hand, and never draws it at its own origin.
+ */
+export function followBones(model: StudioModel, e: EntityAnimState, time: number, player: StudioModel, playerMats: Float32Array, out: Float32Array): void {
+  const nseq = model.sequences.length;
+  const seqIndex = e.sequence >= 0 && e.sequence < nseq ? e.sequence : 0;
+  const seq = model.sequences[seqIndex];
+  const f = seq ? estimateFrame(seq, e.frame, e.animTime, e.frameRate, time) : 0;
+  if (!calcRotations(model, seqIndex, 0, f, null, pose)) pose.pos.fill(0);
+  entityTransform(e.origin, e.angles, 1, root);
+  mergeBoneMatrices(model, pose, root, player, playerMats, out);
 }
 
 /** A corpse: last frame of its death sequence. */

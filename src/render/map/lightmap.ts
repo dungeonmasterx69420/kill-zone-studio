@@ -12,6 +12,8 @@ export interface FaceSurfaces {
   lmH: Int32Array;
   /** Number of light styles with data (0..4). */
   numStyles: Uint8Array;
+  /** How bright each of the 256 light styles is (1 = normal, 0 = switched off). */
+  styleScale: Float32Array;
   /** Atlas page of the face's lightmap, -1 none. */
   lmPage: Int16Array;
   /** Atlas texel of sample (0, 0) (inside the border). */
@@ -29,6 +31,18 @@ export interface LightmapAtlas {
   white: { x: number; y: number };
   /** Faces whose lightmap data runs past the end of the lighting lump (drawn black). */
   badFaces: number;
+}
+
+/**
+ * Brightness of a light style from its pattern, 1 = normal. The engine takes one letter of the
+ * pattern every tenth of a second: "a" is 0, "m" is 264 and normal, "z" is 550; no pattern is 256.
+ * A pattern that changes (a flickering light) is taken at its mean, so such a light is steady here.
+ */
+export function lightStyleScale(pattern: string): number {
+  if (!pattern.length) return 256 / 264;
+  let sum = 0;
+  for (let i = 0; i < pattern.length; i++) sum += (pattern.charCodeAt(i) - 97) * 22;
+  return Math.max(0, sum / pattern.length / 264);
 }
 
 /** Texture-space extents of every face, as the engine computes them (doubles, floor/ceil of value / 16). */
@@ -66,7 +80,7 @@ export function computeSurfaces(bsp: BspFile): FaceSurfaces {
     numStyles[f] = ns;
   }
   return {
-    texMinS, texMinT, lmW, lmH, numStyles,
+    texMinS, texMinT, lmW, lmH, numStyles, styleScale: new Float32Array(256).fill(1),
     lmPage: new Int16Array(n).fill(-1), lmX: new Int32Array(n), lmY: new Int32Array(n),
   };
 }
@@ -173,9 +187,11 @@ export function fillLightmapAtlas(bsp: BspFile, atlas: LightmapAtlas, tables: Ga
       } else {
         for (let s = 0; s < ns; s++) {
           const base = ofs + s * size * 3;
-          for (let i = 0; i < size * 3; i++) acc[i] += bsp.lighting[base + i];
+          const scale = surf.styleScale[bsp.faceStyles[f * 4 + s]];
+          if (scale === 0) continue;   // a light that is switched off
+          for (let i = 0; i < size * 3; i++) acc[i] += bsp.lighting[base + i] * scale;
         }
-        for (let i = 0; i < size * 3; i++) acc[i] = light[Math.min(top, acc[i])];
+        for (let i = 0; i < size * 3; i++) acc[i] = light[Math.min(top, Math.round(acc[i]))];
       }
     }
     const bx = surf.lmX[f], by = surf.lmY[f];
@@ -216,8 +232,8 @@ export function sampleFaceLight(bsp: BspFile, surf: FaceSurfaces, tables: GammaT
   for (let c = 0; c < 3; c++) {
     const texel = (x: number, y: number) => {
       let v = 0;
-      for (let st = 0; st < ns; st++) v += L[ofs + st * size * 3 + (y * w + x) * 3 + c];
-      return light[Math.min(last, v)];
+      for (let st = 0; st < ns; st++) v += L[ofs + st * size * 3 + (y * w + x) * 3 + c] * surf.styleScale[bsp.faceStyles[f * 4 + st]];
+      return light[Math.min(last, Math.round(v))];
     };
     const top = texel(x0, y0) * (1 - ax) + texel(x1, y0) * ax;
     const bot = texel(x0, y1) * (1 - ax) + texel(x1, y1) * ax;

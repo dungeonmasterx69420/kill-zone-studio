@@ -119,7 +119,6 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
   const scene = makeCanvas(), sceneCtx = ctx2d(scene);
   const tmp = makeCanvas(), tmpCtx = ctx2d(tmp);
   const tmp2 = makeCanvas(), tmp2Ctx = ctx2d(tmp2);
-  const hud = makeCanvas(), hudCtx = ctx2d(hud);
   let lastSpec: FrameSpec | null = null;
   let lastCamera: CameraResult | null = null;
   let warned = false;
@@ -157,31 +156,37 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
     return true;
   }
 
+  /** The HUD goes straight onto the layer's picture: the game adds its HUD sprites to the frame, and
+   *  that only comes out right on the frame itself (on a see-through layer of its own the sprites
+   *  would darken what is under them instead of adding to it). */
   function drawHud(g: CanvasRenderingContext2D, layer: LayerSpec, w: number, h: number) {
     const tl = app.timeline;
     const parts = layer.hud;
     if (!tl || !app.hud || !(parts.status || parts.killFeed || parts.crosshair)) return;
-    fit(hud, w, h);
-    reset(hudCtx);
-    hudCtx.clearRect(0, 0, w, h);
+    const state = app.state as { showRadar?: boolean; showScoreboard?: boolean };
     const opts: HudOptions = {
       status: parts.status,
       killFeed: parts.killFeed,
-      chat: false,
+      // chat and radio lines belong to the player's own HUD like the numbers do
+      chat: parts.status,
       crosshair: parts.crosshair,
       scoreboard: false,
+      // the Scoreboard box of the window: the scoreboard where the player had it open
+      recordedScoreboard: parts.status && layer.firstPerson && state.showScoreboard === true,
       spectatorBars: parts.status && deadRecorder(tl, layer.demoTime, layer.hudSlot),
       // the game draws the radar with the rest of the HUD; the Radar box of the window switches it
-      radar: parts.status && layer.firstPerson && (app.state as { showRadar?: boolean }).showRadar !== false,
+      radar: parts.status && layer.firstPerson && state.showRadar !== false,
       scale: 1,
     };
+    reset(g);
+    g.save();
     try {
-      app.hud.draw(hudCtx, w, h, tl, layer.demoTime, layer.hudSlot, opts);
+      app.hud.draw(g, w, h, tl, layer.demoTime, layer.hudSlot, opts);
     } catch (err) {
       if (!warned) { console.warn('[clips] HUD draw failed', err); warned = true; }
     }
+    g.restore();
     reset(g);
-    g.drawImage(hud, 0, 0);
   }
 
   function renderLayer(i: number, layer: LayerSpec, w: number, h: number) {
@@ -388,7 +393,7 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
     get lastCamera() { return lastCamera; },
     draw,
     dispose() {
-      for (const c of [...layerCanvas, scene, tmp, tmp2, hud]) { c.width = 1; c.height = 1; }
+      for (const c of [...layerCanvas, scene, tmp, tmp2]) { c.width = 1; c.height = 1; }
     },
   };
 }

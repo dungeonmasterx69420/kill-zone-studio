@@ -1,24 +1,26 @@
 // The right column of the Edit screen: the movie's clips in order (drag to reorder, the transition
 // between each pair), the camera tools (the fly camera, a camera key or a field of view key at the
-// playhead) and the tools of the clip picked on the timeline: add effects, the settings of the
-// picked effect with its keys, take the clip off the movie.
+// playhead) and the tools of the clip picked on the timeline: add effects, its speed line, the
+// settings of the picked effect with its keys or of the picked speed point, take the clip off the
+// movie.
 import './tools.css';
 import type { StudioApp } from '../app/app.ts';
 import { FOV_MAX, FOV_MIN, FOV_NORMAL } from '../clips/campath.ts';
 import { clearEl, el, fmtLength, vgButton, vgCheck, vgGroup, vgSelect } from '../clips/dom.ts';
+import { SPEED_MAX, SPEED_MIN } from '../clips/speed.ts';
 import {
   cameraBehind, cameraKey, EFFECT_LABEL, EFFECT_ORDER, EFFECT_TITLE, effectSummary, fitKeys, fmtFov, fmtSpeed, isKeyed, itemLength,
   roundText, victimsOf,
 } from '../highlights/edit.ts';
-import type { Project } from '../highlights/project.ts';
+import type { Project, SpeedEdit } from '../highlights/project.ts';
+import { easeRoom, roundSpeed, setPointEase, setPointSpeed, speedSummary } from '../highlights/speedline.ts';
 import {
   TRANSITION_LABEL, TRANSITION_ORDER,
   type CameraKey, type CameraMode, type EffectOf, type FovKey, type Highlight, type HighlightEffect, type KeyedEffect, type MovieItem,
-  type StitchTransition, type XrayLook,
+  type SpeedLine, type SpeedPoint, type StitchTransition, type XrayLook,
 } from '../highlights/types.ts';
 import { nameOfSlot } from '../ui/players.ts';
 
-const SPEEDS = [0.1, 0.2, 0.25, 0.35, 0.5, 0.75, 1.5, 2, 3, 4];
 const CAMERA_LABEL: Record<CameraMode, string> = { pov: 'First person', victim: 'Victim POV', path: 'Camera path' };
 const FLY_TITLE = 'Look at the scene from a camera you fly (F): W A S D to move, Q and E down and up, Shift faster, drag the view to look around. '
   + 'The camera paths are drawn in the view; drag a key\'s square to move it. Play shows the movie as it will be exported. '
@@ -26,6 +28,12 @@ const FLY_TITLE = 'Look at the scene from a camera you fly (F): W A S D to move,
 const CAMERA_KEY_TITLE = 'Put a camera key at the playhead with the fly camera\'s place, direction and field of view (C). '
   + 'On a key of the path it replaces that key. The first key makes a still camera, more keys make a path.';
 const FOV_KEY_TITLE = 'Put a field of view key at the playhead for the first person view (V). Set its value in the key\'s settings.';
+const SPEED_POINT_TITLE = 'Put a point on the speed line at the playhead (R). It has the speed the line has there: '
+  + 'drag it up or down on the timeline\'s speed lane, or set its speed here.';
+const SLOW_TITLE = 'Slow motion: play the picked range at half the speed it has, easing in and out. Without a range the whole clip plays at half its speed.';
+const RESET_SPEED_TITLE = 'Take every point off the speed line: the clip plays at normal speed again';
+const KEEP_LENGTH_TITLE = 'Changing the speed line leaves the clip as long on screen as it is now: '
+  + 'the points you are not changing all get faster or slower by one factor to make up for it, as far as 0.1x and 4x allow.';
 const EMPTY_HINT = 'The movie is empty. Keep clips on the Clips screen to put them on the timeline.';
 const PICK_HINT = 'Click a clip on the timeline to pick it. Effects and transitions stay on the clip until you export.';
 
@@ -48,7 +56,9 @@ export class EditTools {
   private itemTitle: HTMLElement;
   /** The picked item's facts, the add buttons and its effect list. */
   private itemTop: HTMLElement;
-  /** The settings of the picked effect. */
+  /** The picked item's speed line: what it is, its buttons, "keep the clip's length". */
+  private speedBox: HTMLElement;
+  /** The settings of the picked effect or speed point. */
   private settings: HTMLElement;
   private itemFoot: HTMLElement;
   // what each part shows now, as JSON: a part is rebuilt only when this changes
@@ -56,10 +66,16 @@ export class EditTools {
   private movieKey = '';
   private cameraKey = '';
   private itemKey = '';
+  private speedKey = '';
   private settingsKey = '';
   /** The effect the settings were built for. Undo puts new objects in the project, and the
    *  controls must change the live one. */
   private settingsOf: HighlightEffect | null = null;
+  /** The speed point the settings were built for, as "<item id>/<point id>" (its controls find
+   *  the live point by id: every edit of a speed line puts a new line on the item). */
+  private settingsPoint = '';
+  /** The slider of a speed point that is being dragged: its steps are one edit of the line. */
+  private speedEdit: SpeedEdit | null = null;
   /** A control of the settings is changing its effect: keep the settings as they are, so a slider
    *  is not rebuilt under the mouse. */
   private quiet = false;
@@ -83,10 +99,11 @@ export class EditTools {
     this.cameraGroup = vgGroup('Camera', el('div.hl-row', null, this.flyBtn, this.cameraKeyBtn, this.fovKeyBtn));
     this.itemTitle = el('div.vg-group-title');
     this.itemTop = el('div');
+    this.speedBox = el('div.et-speed');
     this.settings = el('div.vg-inset.hl-settings');
     this.settings.hidden = true;
     this.itemFoot = el('div.hl-row.et-foot');
-    this.itemGroup = el('div.vg-group', null, this.itemTitle, this.itemTop, this.settings, this.itemFoot);
+    this.itemGroup = el('div.vg-group', null, this.itemTitle, this.itemTop, this.speedBox, this.settings, this.itemFoot);
     this.body = el('div.hl-tools.vg-scroll', null, this.movieGroup, this.cameraGroup, this.hint, this.itemGroup);
     this.el = el('div.et-panel', null, el('div.hl-label', null, 'Edit'), this.head, this.body);
     project.on(() => this.render());
@@ -102,6 +119,7 @@ export class EditTools {
     this.renderMovie();
     this.renderCamera();
     this.renderItem();
+    this.renderSpeed();
     this.renderSettings();
     if (this.body.scrollTop !== keep) this.body.scrollTop = keep;
   }
@@ -255,15 +273,19 @@ export class EditTools {
     const hasRange = r.a !== null && r.b !== null && Math.abs(r.b - r.a) > 0.05;
     const kills = h ? h.kills.filter((k) => k.time >= item.start && k.time <= item.end).length : 0;
     const chosen = p.sel?.kind === 'effect' ? p.sel.id : p.sel?.kind === 'key' ? p.sel.effect : null;
+    const length = p.itemOutLength(item).toFixed(1);
     const key = JSON.stringify([
-      item.id, item.start, item.end, h ? [h.id, h.playerName, roundText(h), h.badges] : null, kills, item.effects, chosen, hasRange, p.exporting,
+      item.id, item.start, item.end, h ? [h.id, h.playerName, roundText(h), h.badges] : null, kills, item.effects, chosen, hasRange, p.exporting, length,
     ]);
     if (key === this.itemKey) return;
     this.itemKey = key;
 
     const itemId = item.id;
     this.itemTitle.textContent = h ? `${h.playerName}, ${roundText(h)}` : 'Clip';
-    const facts = [h?.badges.join(', ') ?? '', fmtLength(itemLength(item)), kills ? `${kills} kill${kills === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+    // a clip whose speed was changed: how long it is on screen, and how much of the demo that is
+    const demoLength = fmtLength(itemLength(item)), shown = fmtLength(p.itemOutLength(item));
+    const lengthText = shown === demoLength ? demoLength : `${shown} (${demoLength} of the demo)`;
+    const facts = [h?.badges.join(', ') ?? '', lengthText, kills ? `${kills} kill${kills === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
     const add = el('div.hl-row', null, ...EFFECT_ORDER.map((t) => vgButton(EFFECT_LABEL[t], () => { p.addEffect(t); },
       { small: true, disabled: p.exporting, title: `${EFFECT_TITLE[t]}. Adds it to ${hasRange ? 'the picked range' : 'the whole clip'}.` })));
     const scope = el('div.vg-label-dim.hl-note', null, hasRange
@@ -307,10 +329,51 @@ export class EditTools {
       { disabled: p.exporting, title: 'Take this clip off the movie timeline' }));
   }
 
+  // ------------------------------------------------------------ the picked item's speed line
+
+  private renderSpeed(): void {
+    const p = this.project;
+    const item = this.app.timeline ? p.selectedItem() : null;
+    if (!item) {
+      if (this.speedKey === '') return;
+      this.speedKey = '';
+      clearEl(this.speedBox);
+      return;
+    }
+    const r = p.range;
+    const hasRange = r.a !== null && r.b !== null && Math.abs(r.b - r.a) > 0.05;
+    const line = item.speed;
+    const points = line?.points ?? [];
+    const note = p.speedNote && p.speedNote.item === item.id ? p.speedNote : null;
+    const summary = speedSummary(line, fmtSpeed);
+    const key = JSON.stringify([item.id, summary, points.length, !!line?.keepLength, hasRange, p.exporting, !!p.previewing(), note]);
+    if (key === this.speedKey) return;
+    this.speedKey = key;
+    const itemId = item.id;
+    const off = p.exporting;
+    const keep = vgCheck('Keep the clip\'s length', !!line?.keepLength, (v) => p.setKeepLength(itemId, v), KEEP_LENGTH_TITLE);
+    keep.input.disabled = off;
+    const rows: (HTMLElement | null)[] = [
+      el('div.vg-label.hl-sub', null, 'Speed'),
+      el('div.vg-label-dim.hl-note', null, `${summary}.`),
+      el('div.hl-row', null,
+        vgButton('Add point', () => { p.addSpeedPoint(); }, { small: true, disabled: off || !p.previewing(), title: SPEED_POINT_TITLE }),
+        vgButton(hasRange ? 'Slow the range' : 'Slow the clip', () => { p.slowDown(); }, { small: true, disabled: off, title: SLOW_TITLE }),
+        vgButton('Reset', () => { p.resetSpeed(itemId); }, { small: true, disabled: off || !points.length, title: RESET_SPEED_TITLE })),
+      el('div.hl-row', null, keep.label),
+      note ? el('div.hl-note.et-speed-warn', null,
+        `The length could not be kept: the clip is ${note.got.toFixed(2)} s now, it was ${note.wanted.toFixed(2)} s. `
+        + 'The other points are at the 0.1x or 4x limit, or there is no other point to change.') : null,
+    ];
+    this.speedBox.replaceChildren(...rows.filter((x): x is HTMLElement => !!x));
+  }
+
   // ------------------------------------------------------------ the picked effect's settings
 
   private renderSettings(): void {
     const p = this.project, tl = this.app.timeline;
+    const speed = tl ? p.selectedSpeedPoint() : null;
+    if (speed) { this.renderPointSettings(speed.item, speed.point); return; }
     const pick = p.selectedEffect();
     const h = pick ? p.clipOf(pick.item) : null;
     const e = pick && h && tl ? pick.effect : null;
@@ -318,9 +381,10 @@ export class EditTools {
       pick.item.id, pick.item.start, e, p.sel?.kind === 'key' ? p.sel.key : null, p.fly, h.slot, victimsOf(h),
     ]) : '';
     if (this.quiet && e === this.settingsOf) { this.settingsKey = key; return; }
-    if (key === this.settingsKey && e === this.settingsOf) return;
+    if (key === this.settingsKey && e === this.settingsOf && !this.settingsPoint) return;
     this.settingsKey = key;
     this.settingsOf = e;
+    this.settingsPoint = '';
     this.settings.hidden = !e;
     clearEl(this.settings);
     if (!e || !pick || !h) return;
@@ -330,7 +394,6 @@ export class EditTools {
     switch (e.type) {
       case 'xray': body.push(...this.xraySettings(e)); break;
       case 'fov': body.push(...this.keySettings(item, e)); break;
-      case 'speed': body.push(...this.speedSettings(e)); break;
       case 'hud': body.push(...this.hudSettings(e)); break;
       case 'camera': body.push(...this.cameraSettings(item, h, e)); break;
     }
@@ -443,13 +506,80 @@ export class EditTools {
     return out;
   }
 
-  private speedSettings(e: EffectOf<'speed'>): HTMLElement[] {
-    const opts = SPEEDS.map((s) => [String(s), `${fmtSpeed(s)}${s < 1 ? ' (slow)' : ' (fast)'}`] as [string, string]);
-    if (!SPEEDS.includes(e.speed)) opts.push([String(e.speed), fmtSpeed(e.speed)]);
-    return [
-      this.field('Speed', vgSelect(opts, String(e.speed), (v) => { e.speed = Number(v); this.edited(true); })),
-      this.slider('Ramp', 0, 1, 0.05, e.ramp, (v) => `${v.toFixed(2)} s`, (v) => { e.ramp = v; }),
-    ];
+  /**
+   * The settings of the picked speed point: its speed (a slider on the lane's scale and a number),
+   * the length of its two handles, and a button to take it out.
+   */
+  private renderPointSettings(item: MovieItem, point: SpeedPoint): void {
+    const p = this.project;
+    const line = item.speed as SpeedLine;
+    const rooms = [easeRoom(line, point.id, 'in'), easeRoom(line, point.id, 'out')];
+    const ident = `${item.id}/${point.id}`;
+    const key = JSON.stringify(['speed', item.id, item.start, point, line.points.length, line.points.indexOf(point), rooms, p.exporting]);
+    if (this.quiet && ident === this.settingsPoint) { this.settingsKey = key; return; }
+    if (key === this.settingsKey && ident === this.settingsPoint) return;
+    this.settingsKey = key;
+    this.settingsOf = null;
+    this.settingsPoint = ident;
+    this.speedEdit = null;
+    this.settings.hidden = false;
+    clearEl(this.settings);
+    const itemId = item.id, id = point.id;
+
+    /** One step of a control of this point; the steps of one drag are one edit of the line. */
+    const step = (change: (line: SpeedLine) => boolean): void => {
+      this.speedEdit ??= p.speedEditStart(itemId);
+      if (!this.speedEdit) return;
+      this.quiet = true;
+      try { p.speedEditStep(this.speedEdit, (l) => (change(l) ? [id] : null)); } finally { this.quiet = false; }
+    };
+    const done = (): void => { this.speedEdit = null; p.commit(); };
+    const live = (): SpeedPoint => p.item(itemId)?.speed?.points.find((x) => x.id === id) ?? point;
+
+    // speed: the slider is on the lane's scale (half and double speed the same distance from normal)
+    const span = Math.log(SPEED_MAX / SPEED_MIN);
+    const toSlider = (s: number): number => Math.round((Math.log(s / SPEED_MIN) / span) * 1000);
+    const slider = el('input.vg-slider', { type: 'range', min: 0, max: 1000, step: 1 });
+    const number = el('input.vg-input.et-fov', { type: 'number', min: SPEED_MIN, max: SPEED_MAX, step: 0.05, title: `${SPEED_MIN} to ${SPEED_MAX}. 1 is normal speed, less is slow motion.` });
+    slider.value = String(toSlider(point.speed));
+    number.value = String(point.speed);
+    const setSpeed = (v: number, from: HTMLInputElement): void => {
+      const speed = roundSpeed(v);
+      if (from !== slider) slider.value = String(toSlider(speed));
+      if (from !== number) number.value = String(speed);
+      step((l) => setPointSpeed(l, id, speed));
+    };
+    slider.addEventListener('input', () => setSpeed(SPEED_MIN * Math.exp((Number(slider.value) / 1000) * span), slider));
+    slider.addEventListener('change', done);
+    number.addEventListener('input', () => { if (number.value !== '' && Number(number.value) > 0) setSpeed(Number(number.value), number); });
+    number.addEventListener('change', () => { number.value = String(live().speed); done(); });
+
+    /** A handle: how long the ease is on that side, as far as the neighbour. */
+    const ease = (label: string, side: 'in' | 'out', room: number, title: string): HTMLElement => {
+      const value = Math.min(room, side === 'in' ? point.easeIn : point.easeOut);
+      const out = el('span.hl-val', null, `${value.toFixed(2)} s`);
+      const input = el('input.vg-slider', { type: 'range', min: 0, max: Math.max(0.01, Math.round(room * 100) / 100), step: 0.01, title });
+      input.value = String(value);
+      input.disabled = !(room > 0);
+      input.addEventListener('input', () => {
+        const v = Number(input.value);
+        out.textContent = `${v.toFixed(2)} s`;
+        step((l) => setPointEase(l, id, side, v));
+      });
+      input.addEventListener('change', done);
+      return el('div.hl-field', null, el('label', null, label), input, out);
+    };
+
+    const n = line.points.indexOf(point) + 1;
+    const at = `${(Math.round((point.time - item.start) * 100) / 100 + 0).toFixed(2)} s`;
+    this.settings.append(
+      el('div.vg-label-bright', null, `Speed point ${n} of ${line.points.length}`),
+      el('div.vg-label-dim.hl-note', null, `At ${at} of the clip. Drag it on the timeline's speed lane to move it.`),
+      el('div.hl-field.et-fov-field', null, el('label', null, 'Speed'), slider, number),
+      ease('Ease in', 'in', rooms[0], 'How long the speed eases into this point, coming from the point before it. 0 is a straight ramp.'),
+      ease('Ease out', 'out', rooms[1], 'How long the speed eases out of this point, on the way to the point after it. 0 is a straight ramp.'),
+      el('div.hl-row.et-remove', null, vgButton('Remove point', () => { p.removeSpeedPoint(itemId, id); },
+        { small: true, title: 'Take this point off the speed line (Delete key does the same)' })));
   }
 
   private hudSettings(e: EffectOf<'hud'>): HTMLElement[] {

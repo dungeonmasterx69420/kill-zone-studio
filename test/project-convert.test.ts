@@ -1,10 +1,12 @@
 // Edits saved by 1.x turned into a project (src/highlights/convert.ts) and the saved project's
-// checks (src/highlights/store.ts).  node test/project-convert.test.ts
+// checks (src/highlights/store.ts). Speed effects turned into speed lines have their own tests in
+// test/speed-line.test.ts.  node test/project-convert.test.ts
 import assert from 'node:assert/strict';
 import { fovToZoom } from '../src/clips/campath.ts';
 import { planJob } from '../src/clips/plan.ts';
 import {
-  convertOldRecord, draftOf, hasOldEffects, keptRanges, upgradeEffects, zoomToFovEffect, type OldSavedHighlights, type OldZoomEffect, type SavedEffect,
+  convertOldRecord, draftOf, hasOldEffects, keptRanges, speedLineOf, upgradeEffects, zoomToFovEffect,
+  type OldSavedHighlights, type OldSpeedEffect, type OldZoomEffect, type SavedEffect,
 } from '../src/highlights/convert.ts';
 import { checkProject, needsUpgrade, projectIsEmpty } from '../src/highlights/store.ts';
 import type { Highlight, HighlightEffect, RenderClip } from '../src/highlights/types.ts';
@@ -23,7 +25,7 @@ function hl(id: string, start: number, end: number, over: Partial<Highlight> = {
   };
 }
 const xray = (id: string, start: number, end: number): HighlightEffect => ({ id, type: 'xray', start, end, strength: 1, look: 'steady' });
-const speed = (id: string, start: number, end: number): HighlightEffect => ({ id, type: 'speed', start, end, speed: 0.5, ramp: 0.1 });
+const speed = (id: string, start: number, end: number): OldSpeedEffect => ({ id, type: 'speed', start, end, speed: 0.5, ramp: 0.1 });
 const zoom = (id: string, start: number, end: number, amount = 2, ease = 0.5, x = 0.5, y = 0.5): OldZoomEffect => ({ id, type: 'zoom', start, end, amount, x, y, ease });
 const near = (a: number, b: number, eps = 1e-6, msg = '') => assert.ok(Math.abs(a - b) <= eps, `${msg} expected ${b}, got ${a}`);
 
@@ -41,8 +43,11 @@ test('kept pieces: cuts split, deleted pieces go, a fully deleted edit plays who
 
 test('a draft gives each piece the effects that reach into it, each copy with its own id', () => {
   const d = draftOf({ start: 97, end: 106, cuts: [100, 103], removed: [[100, 103]], effects: [xray('e1', 99, 104), speed('e2', 104, 105)] }, 0, 900);
-  assert.deepEqual(d.map((p) => [p.start, p.end, p.effects.map((e) => e.id)]), [[97, 100, ['e1']], [103, 106, ['e1-2', 'e2-2']]]);
+  assert.deepEqual(d.map((p) => [p.start, p.end, p.effects.map((e) => e.id)]), [[97, 100, ['e1']], [103, 106, ['e1-2']]]);
   assert.deepEqual([d[1].effects[0].start, d[1].effects[0].end], [99, 104], 'the effect keeps its span');
+  // the speed effect is the second piece's speed line; the first piece, which it does not reach, has none
+  assert.equal(d[0].speed, undefined);
+  assert.deepEqual(d[1].speed!.points.map((p) => [p.time, p.speed]), [[104, 1], [104.1, 0.5], [104.9, 0.5], [105, 1]]);
 });
 
 test('the ticked highlights become the movie in order, with pieces, effects and transitions', () => {
@@ -56,7 +61,7 @@ test('the ticked highlights become the movie in order, with pieces, effects and 
     transitions: { 'b>a': 'fade', 'a>gone': 'glitch' },
   });
   const p = convertOldRecord(old, [a, b, c], 0, 900);
-  assert.equal(p.version, 3);
+  assert.equal(p.version, 4);
   assert.equal(p.convertedFrom, 1);
   assert.deepEqual(p.trims, { a: { start: 96, end: 106 } }, 'only a range that differs from the detected one is a rough cut');
   assert.deepEqual(p.movie.items.map((it) => [it.clipId, it.start, it.end, it.transitionIn, it.effects.map((e) => e.id)]), [
@@ -66,7 +71,7 @@ test('the ticked highlights become the movie in order, with pieces, effects and 
   ]);
   assert.equal(new Set(p.movie.items.map((it) => it.id)).size, 3);
   assert.deepEqual(Object.keys(p.drafts), ['c'], 'edited but not ticked: the edit waits with the clip');
-  assert.deepEqual(p.drafts.c.map((d) => [d.start, d.end, d.effects.length]), [[300, 305, 1]]);
+  assert.deepEqual(p.drafts.c.map((d) => [d.start, d.end, d.effects.length, d.speed?.points.length]), [[300, 305, 0, 4]], 'a speed effect alone is an edit: the speed line');
   assert.deepEqual(p.discarded, []);
 });
 
@@ -108,8 +113,12 @@ test('a saved project is read back with every field in place', () => {
 // ------------------------------------------------------------------ zooms and free cameras from before 1.3
 
 /** The enlargement of the picture's middle the plan gives at output time t of one clip. */
-function zoomOnScreen(item: { start: number; end: number; effects: HighlightEffect[] }, t: number): number {
-  const clip: RenderClip = { id: 'c', highlightId: 'h', slot: 1, demoStart: item.start, demoEnd: item.end, killTimes: [], effects: item.effects, transitionIn: { type: 'cut', duration: 0 } };
+function zoomOnScreen(item: { start: number; end: number; effects: SavedEffect[] }, t: number): number {
+  const speed = speedLineOf(item.effects, item);
+  const clip: RenderClip = {
+    id: 'c', highlightId: 'h', slot: 1, demoStart: item.start, demoEnd: item.end, killTimes: [], effects: upgradeEffects(item.effects, item),
+    ...(speed ? { speed } : {}), transitionIn: { type: 'cut', duration: 0 },
+  };
   const plan = planJob({ name: 'x', demoPath: 'x.dem', clips: [clip], output: { width: 1280, height: 720, fps: 30, crf: 18 } });
   return fovToZoom(plan.at(t).layers[0].fov);
 }
@@ -149,7 +158,7 @@ test('a zoom\'s ease was counted on screen: slow motion puts the keys closer in 
   const e = zoomToFovEffect(zoom('z', 102, 106, 2, 0.5), { start: 100, end: 110, effects: slow })!;
   assert.ok(e.type === 'fov');
   assert.deepEqual(e.keys.map((k) => k.time), [102, 102.25, 105.75, 106]);
-  const shown = { start: 100, end: 110, effects: [...slow, e] as HighlightEffect[] };
+  const shown = { start: 100, end: 110, effects: [...slow, e] };
   // 102 is on screen at 4 s; the ease in is over half a second later, as it was
   near(zoomOnScreen(shown, 4), 1, 1e-9);
   near(zoomOnScreen(shown, 4.5), 2, 1e-4);
@@ -225,14 +234,16 @@ test('a project saved by 1.2 is read as one of today, once; the saved record is 
   assert.equal(needsUpgrade(raw), true);
   const p = checkProject(raw)!;
   assert.equal(JSON.stringify(raw), before, 'the record as 1.2 wrote it is not touched (it goes to the backup)');
-  assert.equal(p.version, 3);
-  const [z, s] = p.movie.items[0].effects;
-  assert.ok(z.type === 'fov' && s.type === 'speed');
+  assert.equal(p.version, 4);
+  assert.equal(p.movie.items[0].effects.length, 1, 'the speed effect is not an effect any more');
+  const [z] = p.movie.items[0].effects;
+  assert.ok(z.type === 'fov');
   assert.deepEqual(z.keys.map((k) => k.time), [102, 102.25, 105.75, 106], 'the item plays at half speed');
+  assert.deepEqual(p.movie.items[0].speed!.points.map((x) => [x.time, x.speed]), [[100, 1], [100, 0.5], [110, 0.5], [110, 1]], 'and has it as its speed line');
   assert.deepEqual(p.movie.items[1].effects, raw.movie.items[1].effects);
   const f = p.drafts.c[0].effects[0];
   assert.ok(f.type === 'camera' && f.mode === 'path' && f.keys?.length === 1);
-  // saved again it is version 3: nothing left to convert, and reading it changes nothing
+  // saved again it is version 4: nothing left to convert, and reading it changes nothing
   const saved = JSON.parse(JSON.stringify(p));
   assert.equal(needsUpgrade(saved), false);
   assert.deepEqual(checkProject(saved), p);

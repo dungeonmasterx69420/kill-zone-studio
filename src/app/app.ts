@@ -40,6 +40,9 @@ export const SCREENS: Screen[] = ['clips', 'edit', 'export'];
 export interface StudioState extends AppState {
   /** CS 1.6 radar in the HUD (saved in localStorage) */
   showRadar: boolean;
+  /** Draw the game's scoreboard at the times the player had it open while recording (saved in
+   *  localStorage; off unless it was switched on). */
+  showScoreboard: boolean;
   /** Player picked in the left panel whose clips the Clips panel shows; null = everybody. */
   highlightPlayer: number | null;
   /** The screen on show. */
@@ -47,10 +50,16 @@ export interface StudioState extends AppState {
 }
 
 const RADAR_KEY = 'studio.radar';
+const SCOREBOARD_KEY = 'studio.scoreboard';
 
 /** The saved radar setting; on unless it was switched off (the game draws the radar by default). */
 function savedRadar(): boolean {
   try { return localStorage.getItem(RADAR_KEY) !== '0'; } catch { return true; }
+}
+
+/** The saved scoreboard setting: off unless it was switched on. */
+function savedScoreboard(): boolean {
+  try { return localStorage.getItem(SCOREBOARD_KEY) === '1'; } catch { return false; }
 }
 
 export class StudioApp implements AppContext {
@@ -74,6 +83,7 @@ export class StudioApp implements AppContext {
     showHud: true,
     showViewModel: true,
     showRadar: savedRadar(),
+    showScoreboard: savedScoreboard(),
     highlightPlayer: null,
     screen: 'clips',
     volume: 0.8,
@@ -147,6 +157,9 @@ export class StudioApp implements AppContext {
     if (patch.playing && !prev.playing) this.ensureAudioContext();
     if (patch.showRadar !== undefined && patch.showRadar !== prev.showRadar) {
       try { localStorage.setItem(RADAR_KEY, next.showRadar ? '1' : '0'); } catch { /* storage off */ }
+    }
+    if (patch.showScoreboard !== undefined && patch.showScoreboard !== prev.showScoreboard) {
+      try { localStorage.setItem(SCOREBOARD_KEY, next.showScoreboard ? '1' : '0'); } catch { /* storage off */ }
     }
     this.emit('state');
   }
@@ -434,11 +447,16 @@ export class StudioApp implements AppContext {
           killFeed: true,
           crosshair: camera.mode === 'pov',
           scoreboard: this.scoreboardHeld,
+          recordedScoreboard: this.state.showScoreboard && camera.mode === 'pov',
           spectatorBars: camera.mode === 'pov' && deadRecorder(tl, time, this.state.watched),
           radar: this.state.showRadar,
           scale: 1,
         };
         try {
+          // The game adds its HUD sprites to the picture. That needs the picture under them, so the
+          // 3D frame is copied onto the overlay first (the overlay then covers the viewer's canvas).
+          const frame = this.viewer.canvas;
+          if (frame.width > 0 && frame.height > 0) ctx.drawImage(frame, 0, 0, pw, ph);
           this.hud.draw(ctx, pw, ph, tl, time, this.state.watched, opts);
         } catch (err) {
           if (this.hudErrors++ === 0) console.error('[app] hud.draw failed', err);

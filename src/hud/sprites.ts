@@ -38,6 +38,9 @@ export class HudSprites {
   private defs = new Map<string, HudSpriteDef>();
   private weaponDefs = new Map<string, Map<string, HudSpriteDef>>();
   private sheets = new Map<string, Sheet>();
+  /** sprites/640_pain.spr: the four damage direction marks (frame 0 front, 1 right, 2 rear, 3 left). */
+  private pain: Sprite | null = null;
+  private painTinted = new Map<string, HTMLCanvasElement>();
   readonly missing: string[] = [];
 
   static async load(fs: GameFS): Promise<HudSprites> {
@@ -65,8 +68,37 @@ export class HudSprites {
         s.missing.push(`sprites/${f}.spr (${(e as Error).message})`);
       }
     }));
+    const pain = await fs.read('sprites/640_pain.spr');
+    if (pain) {
+      try { s.pain = parseSprite(pain); } catch (e) { s.missing.push(`sprites/640_pain.spr (${(e as Error).message})`); }
+    } else s.missing.push('sprites/640_pain.spr');
     if (s.missing.length) console.warn('[hud] sprites not loaded:', s.missing.join(', '));
     return s;
+  }
+
+  /** Size of a damage direction mark (frame of 640_pain.spr), null when the sprite is missing. */
+  painSize(frame: number): { w: number; h: number } | null {
+    const fr = this.pain?.frames[frame];
+    return fr ? { w: fr.width, h: fr.height } : null;
+  }
+
+  /** SPR_Set(rgb scaled by alpha) + SPR_DrawAdditive of one damage direction mark. */
+  drawPain(ctx: CanvasRenderingContext2D, frame: number, x: number, y: number, rgb: RGB, alpha: number): void {
+    const fr = this.pain?.frames[frame];
+    if (!fr || alpha <= 0) return;
+    const key = `${frame}:${rgb.join(',')}:${gammaKey()}`;
+    let c = this.painTinted.get(key);
+    if (!c) {
+      c = tintAdditive(fr.rgba, fr.width, fr.height, rgb, true) ?? undefined;
+      if (!c) return;
+      this.painTinted.set(key, c);
+    }
+    const prevOp = ctx.globalCompositeOperation, prevA = ctx.globalAlpha;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = Math.min(1, alpha / 255);
+    ctx.drawImage(c, x, y);
+    ctx.globalCompositeOperation = prevOp;
+    ctx.globalAlpha = prevA;
   }
 
   def(name: string): HudSpriteDef | null {
@@ -164,29 +196,38 @@ export class HudSprites {
     if (c) return c;
     const fr = sheet.sprite.frames[0];
     if (!fr) return null;
-    c = document.createElement('canvas');
-    c.width = fr.width;
-    c.height = fr.height;
-    const g = c.getContext('2d');
-    if (!g) return null;
-    const img = g.createImageData(fr.width, fr.height);
-    const src = fr.rgba, dst = img.data;
-    const additive = sheet.sprite.texFormat === 1;
-    // The game loads HUD sprites like every other texture, through its texture gamma table: with
-    // gamma 3 the green of the solid radar (171 in the file) shows as 153 after its tint of 200.
-    const table = texGammaTable();
-    for (let i = 0; i < src.length; i += 4) {
-      // additive sprites: black adds nothing, whatever alpha the reader set
-      const a0 = additive ? 1 : src[i + 3] / 255;
-      const r = (table[src[i]] * rgb[0] / 255) * a0;
-      const gg = (table[src[i + 1]] * rgb[1] / 255) * a0;
-      const b = (table[src[i + 2]] * rgb[2] / 255) * a0;
-      const m = Math.max(r, gg, b);
-      if (m < 0.5) { dst[i + 3] = 0; continue; }
-      dst[i] = (r / m) * 255; dst[i + 1] = (gg / m) * 255; dst[i + 2] = (b / m) * 255; dst[i + 3] = m;
-    }
-    g.putImageData(img, 0, 0);
+    c = tintAdditive(fr.rgba, fr.width, fr.height, rgb, sheet.sprite.texFormat === 1) ?? undefined;
+    if (!c) return null;
     sheet.tinted.set(key, c);
     return c;
   }
+}
+
+/**
+ * A sprite picture times rgb / 255 as a canvas to draw with 'lighter': the added colour stored
+ * with alpha = its brightest channel. The game loads HUD sprites like every other texture, through
+ * its texture gamma table: with gamma 3 the green of the solid radar (171 in the file) shows as 153
+ * after its tint of 200.
+ */
+function tintAdditive(src: Uint8ClampedArray, width: number, height: number, rgb: RGB, additive: boolean): HTMLCanvasElement | null {
+  const c = document.createElement('canvas');
+  c.width = width;
+  c.height = height;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  const img = g.createImageData(width, height);
+  const dst = img.data;
+  const table = texGammaTable();
+  for (let i = 0; i < src.length; i += 4) {
+    // additive sprites: black adds nothing, whatever alpha the reader set
+    const a0 = additive ? 1 : src[i + 3] / 255;
+    const r = (table[src[i]] * rgb[0] / 255) * a0;
+    const gg = (table[src[i + 1]] * rgb[1] / 255) * a0;
+    const b = (table[src[i + 2]] * rgb[2] / 255) * a0;
+    const m = Math.max(r, gg, b);
+    if (m < 0.5) { dst[i + 3] = 0; continue; }
+    dst[i] = (r / m) * 255; dst[i + 1] = (gg / m) * 255; dst[i + 2] = (b / m) * 255; dst[i + 3] = m;
+  }
+  g.putImageData(img, 0, 0);
+  return c;
 }

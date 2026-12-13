@@ -8,7 +8,7 @@
 // Export test: exportJob into memory (or to the real server).
 import type { AppContext, CsHud, FrameSource, GameAudioApi, HudOptions, MapModel, ServerApiClient, ViewerApi, CameraSpec, RenderOptions, CameraResult } from '../src/contract/modules.ts';
 import type { DemoTimeline, KillEvent, RoundInfo, Snapshot } from '../src/contract/types.ts';
-import { TRANSITION_SECONDS, type HighlightEffect, type RenderClip, type RenderJob, type StitchTransition } from '../src/highlights/types.ts';
+import { TRANSITION_SECONDS, type HighlightEffect, type RenderClip, type RenderJob, type SpeedLine, type StitchTransition } from '../src/highlights/types.ts';
 import { createJobSource, type JobSource } from '../src/clips/compositor.ts';
 import { HttpGameFS } from '../src/core/gamefs.ts';
 import { exportJob } from '../src/clips/exporter.ts';
@@ -313,7 +313,6 @@ function multiKillClips(tl: DemoTimeline, slot: number, minKills = 3): RenderCli
 
 /** Effects the page can put on the first clips (ticked in the side bar). */
 const EFFECT_TESTS: Record<string, (c: RenderClip) => HighlightEffect> = {
-  speed: (c) => ({ id: 'speed', type: 'speed', start: c.killTimes[0] - 0.6, end: c.killTimes[0] + 0.8, speed: 0.3, ramp: 0.25 }),
   fov: (c) => ({
     id: 'fov', type: 'fov', start: c.killTimes[0] - 1, end: c.killTimes[0] + 1.2,
     keys: [
@@ -333,6 +332,15 @@ const EFFECT_TESTS: Record<string, (c: RenderClip) => HighlightEffect> = {
   }),
 };
 
+/** The speed test (ticked like an effect): slow motion around the first kill, eased in and out. */
+const SPEED_TEST = 'speed';
+function speedTest(c: RenderClip): SpeedLine {
+  const a = c.killTimes[0] - 0.6, b = c.killTimes[0] + 0.8;
+  const point = (n: number, time: number, speed: number) => ({ id: `sp-${n}`, time, speed, easeIn: 0.12, easeOut: 0.12 });
+  return { points: [point(1, a, 1), point(2, a + 0.25, 0.3), point(3, b - 0.25, 0.3), point(4, b, 1)], keepLength: false };
+}
+const TEST_NAMES = [SPEED_TEST, ...Object.keys(EFFECT_TESTS)];
+
 /** The test job: one clip per transition type, the first one split by a cut into two pieces of
  *  the same highlight, the ticked effects on the first two clips. */
 function makeTestJob(clips: RenderClip[], name: string, effects: string[]): RenderJob {
@@ -340,15 +348,17 @@ function makeTestJob(clips: RenderClip[], name: string, effects: string[]): Rend
   clips.forEach((c, i) => {
     const type = i === 0 ? 'cut' : TRANSITIONS[(i - 1) % TRANSITIONS.length];
     const transitionIn = { type, duration: TRANSITION_SECONDS[type] };
-    const fx = i < 2 && c.killTimes.length >= 3 ? effects.map((e) => EFFECT_TESTS[e](c)) : [];
+    const on = i < 2 && c.killTimes.length >= 3;
+    const fx = on ? effects.filter((e) => e in EFFECT_TESTS).map((e) => EFFECT_TESTS[e](c)) : [];
+    const speed = on && effects.includes(SPEED_TEST) ? { speed: speedTest(c) } : {};
     if (i === 0 && c.killTimes.length >= 2) {
       // split after the second kill, as the editor does: a hard cut between pieces of one highlight
       const at = c.killTimes[1] + 0.3;
-      list.push({ ...c, id: `${c.highlightId}#0`, demoEnd: at, effects: fx, transitionIn });
-      list.push({ ...c, id: `${c.highlightId}#1`, demoStart: at, effects: fx, transitionIn: { type: 'cut', duration: 0 } });
+      list.push({ ...c, id: `${c.highlightId}#0`, demoEnd: at, effects: fx, ...speed, transitionIn });
+      list.push({ ...c, id: `${c.highlightId}#1`, demoStart: at, effects: fx, ...speed, transitionIn: { type: 'cut', duration: 0 } });
       return;
     }
-    list.push({ ...c, effects: fx, transitionIn });
+    list.push({ ...c, effects: fx, ...speed, transitionIn });
   });
   const [width, height] = $<HTMLSelectElement>('size').value.split('x').map(Number);
   return { name, demoPath: app.state.demoPath ?? '', clips: list, output: { width, height, fps: 30, crf: 18 } };
@@ -367,7 +377,7 @@ let t = 0;
 let playing = false;
 
 function tickedEffects(): string[] {
-  return Object.keys(EFFECT_TESTS).filter((k) => $<HTMLInputElement>(`fx-${k}`)?.checked);
+  return TEST_NAMES.filter((k) => $<HTMLInputElement>(`fx-${k}`)?.checked);
 }
 
 function applyUi() {
@@ -431,7 +441,7 @@ function buildJumps() {
 }
 
 $('scrub').addEventListener('input', () => { playing = false; drawAt(Number($<HTMLInputElement>('scrub').value)); });
-for (const id of ['size', ...Object.keys(EFFECT_TESTS).map((k) => `fx-${k}`)]) $(id).addEventListener('change', applyUi);
+for (const id of ['size', ...TEST_NAMES.map((k) => `fx-${k}`)]) $(id).addEventListener('change', applyUi);
 $('play').addEventListener('click', () => {
   playing = !playing;
   $('play').textContent = playing ? 'Pause' : 'Play';
@@ -574,9 +584,9 @@ window.__reel = {
   },
   /** Tick effect tests by name (speed, fov, xray, hud, victim, path); none = all off. */
   effects(names: string[] = []) {
-    for (const k of Object.keys(EFFECT_TESTS)) $<HTMLInputElement>(`fx-${k}`).checked = names.includes(k);
+    for (const k of TEST_NAMES) $<HTMLInputElement>(`fx-${k}`).checked = names.includes(k);
     applyUi();
-    return job.clips.map((c) => c.effects.map((e) => e.type));
+    return job.clips.map((c) => [...(c.speed ? [SPEED_TEST] : []), ...c.effects.map((e) => e.type)]);
   },
 };
 

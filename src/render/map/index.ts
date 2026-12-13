@@ -12,7 +12,7 @@ import type { GameFS } from '../../core/gamefs.ts';
 import { parseBsp, type BspFile } from '../../formats/bsp.ts';
 import { buildGammaTables, DEFAULT_GAMMA, gammaFromCvars, type GammaSettings, type GammaTables } from './gamma.ts';
 import { readCvars } from '../../hud/formats.ts';
-import { buildLightmapAtlas, computeSurfaces, fillLightmapAtlas, type LightmapAtlas } from './lightmap.ts';
+import { buildLightmapAtlas, computeSurfaces, fillLightmapAtlas, lightStyleScale, type LightmapAtlas } from './lightmap.ts';
 import { loadMapTextures, type MapTextureSet } from './textures.ts';
 import { buildModelGeometry, type ModelGeometry, type SurfaceGroup } from './geometry.ts';
 import {
@@ -33,6 +33,8 @@ export interface MapLoadOptions {
   gamma?: Partial<GammaSettings>;
   /** Anisotropic filtering of world textures; the user's config has gl_ansio 0 (= 1). */
   anisotropy?: number;
+  /** The server's light style patterns (style number -> pattern), from the demo. Without them every style is on. */
+  lightStyles?: Map<number, string>;
 }
 
 export interface MapStats {
@@ -425,6 +427,7 @@ export async function loadMap(fs: GameFS, mapName: string, onProgress?: (fractio
 
   // Lightmaps for every face that is lit (all models, so brush entities have theirs too).
   const surf = computeSurfaces(bsp);
+  if (opts.lightStyles) for (const [style, pattern] of opts.lightStyles) if (style >= 0 && style < 256) surf.styleScale[style] = lightStyleScale(pattern);
   const nFaces = bsp.faceTexinfo.length;
   const faceLit = new Uint8Array(nFaces);
   const litFaces: number[] = [];

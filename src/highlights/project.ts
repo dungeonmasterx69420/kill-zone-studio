@@ -8,6 +8,7 @@ import type { DemoTimeline, Vec3 } from '../contract/types.ts';
 import { clampFov, FOV_NORMAL } from '../clips/campath.ts';
 import { createJobSource, type JobSource, type LookFrom } from '../clips/compositor.ts';
 import { planJob, type JobPlan, type LayerSpec, type PlannedPiece } from '../clips/plan.ts';
+import { outputLength } from '../clips/speed.ts';
 import { convertOldRecord } from './convert.ts';
 import { detectHighlights } from './detect.ts';
 import { demoParts, partFromSidecar, rawPart, readSidecar, type DemoPart, type DemoSidecar } from './demoexport.ts';
@@ -17,11 +18,14 @@ import {
   putCameraKey, putFovKey, removeClip, removeEffect, removeItem, removeKey, removeMarker, resetClip, round3, splitItem, trimClip, trimItem,
   validEffect, type CameraPose,
 } from './edit.ts';
+import {
+  addPoint, checkSpeedLine, cloneSpeedLine, emptyLine, keepLength, pointAt, removePoint, scalePoints, slowStretch, SLOW_FACTOR,
+} from './speedline.ts';
 import { flushProjectSaves, loadOldRecord, loadProject, onFlushProjectSaves, saveProject, type SavedProject } from './store.ts';
 import {
   DEFAULT_OUTPUT, TRANSITION_ORDER,
   type CameraKey, type DraftItem, type EffectOf, type EffectType, type FovKey, type Highlight, type HighlightEffect, type KeyedEffect,
-  type Movie, type MovieItem, type MovieMarker, type RenderJob, type StitchTransition,
+  type Movie, type MovieItem, type MovieMarker, type RenderJob, type SpeedLine, type SpeedPoint, type StitchTransition,
 } from './types.ts';
 
 /** Clips where the player was in the demo less than this share of the time are hidden until the
@@ -44,8 +48,26 @@ export type EditSelection =
   | { kind: 'effect'; item: string; id: string }
   /** One key of a camera path or a field of view effect (`effect` is the effect's id). */
   | { kind: 'key'; item: string; effect: string; key: string }
+  /** One point of an item's speed line. */
+  | { kind: 'speed'; item: string; point: string }
   | { kind: 'marker'; id: string }
   | null;
+
+/** An edit of an item's speed line that is under way (a drag, a slider): the line and the item's
+ *  length on screen as they were when it began. */
+export interface SpeedEdit {
+  item: string;
+  line: SpeedLine;
+  length: number;
+}
+
+/** What keeping an item's length came to on the last edit of its speed line. */
+export interface SpeedNote {
+  item: string;
+  /** Seconds on screen the item should have kept, and the seconds it has. */
+  wanted: number;
+  got: number;
+}
 
 /** A moment marked on the movie timeline, in movie time. */
 export interface TimelineMark {
@@ -101,6 +123,9 @@ export class Project {
   /** The view shows the movie's moment from the fly camera (app.state.camera, free) with the
    *  camera paths drawn in it, in place of the movie as it will be exported. */
   fly = false;
+  /** Set when the last edit of a speed line could not keep its item's length (see keepLength in
+   *  ./speedline.ts); the Edit screen says so. */
+  speedNote: SpeedNote | null = null;
   /** Draws over the fly camera's picture (the camera paths; set by the Edit screen's path view). */
   flyOverlay: LookFrom['over'] | null = null;
   /** The camera the Clips screen had before the fly camera took its place. */
@@ -176,6 +201,7 @@ export class Project {
     this.dropPreview(false);
     this.selectedId = null;
     this.sel = null;
+    this.speedNote = null;
     this.range = { a: null, b: null };
     this.marks = { a: null, b: null };
     // a new demo starts in first person (the app set its camera already)
@@ -217,13 +243,13 @@ export class Project {
         if (this.demo !== d || this.app.timeline !== tl) return;
         let imported: Highlight | null = null;
         let convertedNow = false;
-        // a project of 1.2 whose zooms and free cameras were brought up to date: saved right away
+        // a project of 1.2 or 1.3 whose effects were brought up to date: saved right away
         let upgradedNow = false;
         // edits saved for this demo win; the sidecar only fills a demo opened for the first time
         if (saved && same(saved)) {
           this.applyRecord(tl, d, saved);
           upgradedNow = !!loaded?.upgraded;
-          if (upgradedNow) console.info(`[project] zooms and free cameras of an earlier version were converted for ${d.fileName}`);
+          if (upgradedNow) console.info(`[project] effects of an earlier version were converted for ${d.fileName}`);
         } else if (old && same(old)) {
           this.applyRecord(tl, d, convertOldRecord(old, d.detected, tl.info.startTime, tl.info.endTime));
           convertedNow = true;
@@ -276,6 +302,10 @@ export class Project {
       if (isKeyed(copy)) fitKeys(copy);
       return copy;
     });
+    const speedOf = (p: { speed?: SpeedLine }): { speed?: SpeedLine } => {
+      const speed = checkSpeedLine(p.speed);
+      return speed ? { speed } : {};
+    };
     const seen = new Set<string>();
     d.movie = { items: [], markers: [] };
     for (const it of saved.movie.items) {
@@ -283,7 +313,7 @@ export class Project {
       seen.add(it.id);
       d.movie.items.push({
         id: it.id, clipId: it.clipId, start: round3(Math.max(min, it.start)), end: round3(Math.min(max, it.end)), effects: effectsOf(it),
-        transitionIn: TRANSITION_ORDER.includes(it.transitionIn) ? it.transitionIn : 'cut',
+        ...speedOf(it), transitionIn: TRANSITION_ORDER.includes(it.transitionIn) ? it.transitionIn : 'cut',
       });
     }
     for (const m of saved.movie.markers) {
@@ -293,7 +323,7 @@ export class Project {
     d.drafts = {};
     for (const [id, list] of Object.entries(saved.drafts)) {
       if (!ids.has(id) || !Array.isArray(list) || inMovie(d.movie, id)) continue;
-      const items = list.filter(okRange).map((p) => ({ start: round3(Math.max(min, p.start)), end: round3(Math.min(max, p.end)), effects: effectsOf(p) }));
+      const items = list.filter(okRange).map((p) => ({ start: round3(Math.max(min, p.start)), end: round3(Math.min(max, p.end)), effects: effectsOf(p), ...speedOf(p) }));
       if (items.length) d.drafts[id] = items;
     }
     d.convertedFrom = saved.convertedFrom;
@@ -323,18 +353,22 @@ export class Project {
       if (h.kind === 'manual') manual.push({ ...h, badges: [...h.badges], kills: h.kills.map((k) => ({ ...k, tags: [...k.tags] })) });
       else if (h.start !== h.autoStart || h.end !== h.autoEnd) trims[h.id] = { start: h.start, end: h.end };
     }
+    const speedOf = (p: { speed?: SpeedLine }): { speed?: SpeedLine } => (p.speed ? { speed: cloneSpeedLine(p.speed) } : {});
+    const draft = (p: DraftItem): DraftItem => ({ start: p.start, end: p.end, effects: p.effects.map(cloneEffect), ...speedOf(p) });
     return {
-      version: 3,
+      version: 4,
       fileName: d.fileName,
       endTime: d.endTime,
       trims,
       manual,
       discarded: [...d.discarded],
       movie: {
-        items: d.movie.items.map((it) => ({ ...it, effects: it.effects.map(cloneEffect) })),
+        items: d.movie.items.map((it) => ({
+          id: it.id, clipId: it.clipId, start: it.start, end: it.end, effects: it.effects.map(cloneEffect), ...speedOf(it), transitionIn: it.transitionIn,
+        })),
         markers: d.movie.markers.map((m) => ({ ...m })),
       },
-      drafts: Object.fromEntries(Object.entries(d.drafts).map(([id, list]) => [id, list.map((p) => ({ ...p, effects: p.effects.map(cloneEffect) }))])),
+      drafts: Object.fromEntries(Object.entries(d.drafts).map(([id, list]) => [id, list.map(draft)])),
       ...(d.convertedFrom ? { convertedFrom: d.convertedFrom } : {}),
     };
   }
@@ -409,7 +443,9 @@ export class Project {
     if (this.sel?.kind === 'item' && !this.item(this.sel.id)) this.sel = null;
     if (this.sel?.kind === 'effect' && !this.item(this.sel.item)?.effects.some((e) => e.id === (this.sel as { id: string }).id)) this.sel = null;
     if (this.sel?.kind === 'key' && !this.selectedKey()) this.sel = null;
+    if (this.sel?.kind === 'speed' && !this.selectedSpeedPoint()) this.sel = null;
     if (this.sel?.kind === 'marker' && !d.movie.markers.some((m) => m.id === (this.sel as { id: string }).id)) this.sel = null;
+    this.speedNote = null;
     if (this.target.kind === 'clip' && !this.byId(this.target.id)) this.target = { kind: 'movie' };
     this.range = { a: null, b: null };
     this.queueSave();
@@ -571,7 +607,8 @@ export class Project {
 
   /** Take a clip's items off the timeline; an edit on them waits with the clip. */
   private takeOff(d: DemoState, h: Highlight): void {
-    const items = itemsOfClip(d.movie, h.id).map((it) => ({ start: it.start, end: it.end, effects: it.effects.map(cloneEffect) }));
+    const items = itemsOfClip(d.movie, h.id).map((it): DraftItem => (
+      { start: it.start, end: it.end, effects: it.effects.map(cloneEffect), ...(it.speed ? { speed: cloneSpeedLine(it.speed) } : {}) }));
     if (!items.length) return;
     if (!isRawDraft(items, h)) d.drafts[h.id] = items;
     removeClip(d.movie, h.id);
@@ -621,10 +658,10 @@ export class Project {
 
   clipOf(it: MovieItem | null): Highlight | null { return it ? this.byId(it.clipId) : null; }
 
-  /** The item picked on the timeline (also the item of a picked effect or key). */
+  /** The item picked on the timeline (also the item of a picked effect, key or speed point). */
   selectedItem(): MovieItem | null {
     const s = this.sel;
-    return s?.kind === 'item' ? this.item(s.id) : s?.kind === 'effect' || s?.kind === 'key' ? this.item(s.item) : null;
+    return s?.kind === 'item' ? this.item(s.id) : s?.kind === 'effect' || s?.kind === 'key' || s?.kind === 'speed' ? this.item(s.item) : null;
   }
 
   /** The effect picked on the timeline (also the effect of a picked key). */
@@ -737,13 +774,14 @@ export class Project {
     return true;
   }
 
-  /** Delete what is picked on the timeline: an item, an effect, a key or a marker. */
+  /** Delete what is picked on the timeline: an item, an effect, a key, a speed point or a marker. */
   deleteSelection(): boolean {
     const d = this.demo, s = this.sel;
     if (!d || !s) return false;
     if (s.kind === 'item') return this.removeItem(s.id);
     if (s.kind === 'effect') return this.removeEffect(s.item, s.id);
     if (s.kind === 'key') return this.removeKey(s.item, s.effect, s.key);
+    if (s.kind === 'speed') return this.removeSpeedPoint(s.item, s.point);
     return this.removeMarker(s.id);
   }
 
@@ -1039,6 +1077,188 @@ export class Project {
     return true;
   }
 
+  // ------------------------------------------------------------ the speed line
+
+  /** The speed point picked on the timeline or in the tools. */
+  selectedSpeedPoint(): { item: MovieItem; point: SpeedPoint } | null {
+    const s = this.sel;
+    if (s?.kind !== 'speed') return null;
+    const item = this.item(s.item);
+    const point = item?.speed?.points.find((p) => p.id === s.point);
+    return item && point ? { item, point } : null;
+  }
+
+  /** Seconds of video an item takes by itself, at the speeds of its line. */
+  itemOutLength(it: Pick<MovieItem, 'start' | 'end' | 'speed'>): number {
+    return outputLength(it.speed, it.start, it.end);
+  }
+
+  /** Pick a speed point; the playhead goes to it. */
+  selectSpeedPoint(itemId: string, pointId: string, seek = true): void {
+    const it = this.item(itemId);
+    const point = it?.speed?.points.find((p) => p.id === pointId);
+    if (!it || !point) return;
+    this.sel = { kind: 'speed', item: itemId, point: pointId };
+    if (seek) { this.app.pause(); this.seekItem(itemId, Math.min(it.end, Math.max(it.start, point.time))); }
+    this.emit();
+  }
+
+  /**
+   * Begin an edit of an item's speed line. Every step of the edit (speedEditStep) is applied to
+   * the line as it is now, and the length that "keep the clip's length" keeps is the one the item
+   * has now, so a drag can go to a limit and come back without the length drifting.
+   */
+  speedEditStart(itemId: string): SpeedEdit | null {
+    const it = this.item(itemId);
+    if (!it || this.exporting) return null;
+    return { item: itemId, line: it.speed ? cloneSpeedLine(it.speed) : emptyLine(), length: this.itemOutLength(it) };
+  }
+
+  /**
+   * One step of an edit of a speed line: `change` edits a copy of the line the edit began with and
+   * returns the ids of the points it is editing (null: nothing to do). With "keep the clip's
+   * length" on, the other points then make up for the change (keepLength); speedNote says when
+   * they could not. A drag or a slider commits when it ends.
+   */
+  speedEditStep(edit: SpeedEdit, change: (line: SpeedLine) => readonly string[] | null): boolean {
+    const it = this.item(edit.item);
+    if (!it || this.exporting) return false;
+    const line = cloneSpeedLine(edit.line);
+    const fixed = change(line);
+    if (!fixed) return false;
+    let note: SpeedNote | null = null;
+    if (line.keepLength && !keepLength(line, it.start, it.end, edit.length, new Set(fixed))) {
+      note = { item: it.id, wanted: edit.length, got: outputLength(line, it.start, it.end) };
+    }
+    const noteChanged = JSON.stringify(note) !== JSON.stringify(this.speedNote);
+    this.speedNote = note;
+    if (JSON.stringify(line) === JSON.stringify(it.speed ?? emptyLine())) {
+      if (noteChanged) this.emit();
+      return false;
+    }
+    this.setSpeedLine(it, line);
+    this.touch();
+    return true;
+  }
+
+  /** Put a line on an item; a line with nothing to say is taken off. */
+  private setSpeedLine(it: MovieItem, line: SpeedLine): void {
+    if (line.points.length || line.keepLength) it.speed = line;
+    else delete it.speed;
+  }
+
+  /** An edit of a speed line in one go (a button, a key): one undo step. */
+  private speedOnce(itemId: string, change: (line: SpeedLine) => readonly string[] | null): boolean {
+    const edit = this.speedEditStart(itemId);
+    if (!edit || !this.speedEditStep(edit, change)) return false;
+    this.commit();
+    return true;
+  }
+
+  /** R: a speed point at the playhead. */
+  addSpeedPoint(): SpeedPoint | null {
+    const at = this.itemAt(this.outTime());
+    if (!this.demo || !at) return null;
+    return this.addSpeedPointAt(at.item.id, at.demo);
+  }
+
+  /**
+   * A speed point at demo time t of an item, with the speed the line has there, so nothing changes
+   * until the point is moved. On a point that is already there it picks that point.
+   */
+  addSpeedPointAt(itemId: string, t: number): SpeedPoint | null {
+    const it = this.item(itemId);
+    if (!it || this.exporting) return null;
+    const time = round3(Math.min(it.end, Math.max(it.start, t)));
+    const there = it.speed ? pointAt(it.speed, time) : null;
+    const made: { point: SpeedPoint | null } = { point: null };
+    if (!there) {
+      this.speedOnce(itemId, (line) => {
+        made.point = addPoint(line, time);
+        return [made.point.id];
+      });
+    }
+    const point = there ?? made.point;
+    if (!point) return null;
+    this.sel = { kind: 'speed', item: itemId, point: point.id };
+    this.emit();
+    return point;
+  }
+
+  /** Take a speed point out. */
+  removeSpeedPoint(itemId: string, pointId: string): boolean {
+    if (!this.speedOnce(itemId, (line) => (removePoint(line, pointId) ? [] : null))) return false;
+    if (this.sel?.kind === 'speed' && this.sel.point === pointId) this.sel = { kind: 'item', id: itemId };
+    this.emit();
+    return true;
+  }
+
+  /** Back to normal speed: every point of an item's speed line goes. */
+  resetSpeed(itemId: string): boolean {
+    const it = this.item(itemId);
+    if (!it?.speed?.points.length || this.exporting) return false;
+    this.setSpeedLine(it, { points: [], keepLength: it.speed.keepLength });
+    this.speedNote = null;
+    if (this.sel?.kind === 'speed' && this.sel.item === itemId) this.sel = { kind: 'item', id: itemId };
+    this.touch();
+    this.commit();
+    return true;
+  }
+
+  /** Turn "keep the clip's length" on or off for an item. */
+  setKeepLength(itemId: string, on: boolean): void {
+    const it = this.item(itemId);
+    if (!it || this.exporting || !!it.speed?.keepLength === on) return;
+    this.setSpeedLine(it, { points: it.speed?.points ?? [], keepLength: on });
+    this.speedNote = null;
+    this.touch();
+    this.commit();
+  }
+
+  /**
+   * Slow motion in one go. Over the picked range (every item it reaches gets its part): the range
+   * plays at half the speed it had, easing in and out (slowStretch). Without a range: the whole
+   * picked item, else the whole item under the playhead, plays at half its speed.
+   */
+  slowDown(): boolean {
+    const plan = this.moviePlan();
+    if (!plan || this.exporting) return false;
+    let first: { item: string; point: string } | null = null;
+    const { a, b } = this.range;
+    if (a !== null && b !== null && Math.abs(b - a) > 0.05) {
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      for (const p of plan.pieces) {
+        const from = Math.max(lo, p.outStart), to = Math.min(hi, p.outEnd);
+        const item = this.item(p.clip.id);
+        if (!item || to - from < 0.02) continue;
+        const start = p.demoAt(from - p.outStart), end = p.demoAt(to - p.outStart);
+        if (end - start < MIN_PIECE / 2) continue;
+        const edit = this.speedEditStart(item.id);
+        let slow = '';
+        if (edit && this.speedEditStep(edit, (line) => {
+          const made = slowStretch(line, start, end);
+          slow = made[1].id;
+          return made.map((x) => x.id);
+        })) first ??= { item: item.id, point: slow };
+      }
+    } else {
+      const item = this.selectedItem() ?? this.itemAt(this.outTime())?.item ?? null;
+      const edit = item ? this.speedEditStart(item.id) : null;
+      let whole = '';
+      if (item && edit && this.speedEditStep(edit, (line) => {
+        if (!line.points.length) addPoint(line, item.start, SLOW_FACTOR);
+        else scalePoints(line, line.points.map((x) => x.id), SLOW_FACTOR);
+        whole = line.points[0].id;
+        return line.points.map((x) => x.id);
+      })) first = { item: item.id, point: whole };
+    }
+    if (!first) return false;
+    this.sel = { kind: 'speed', ...first };
+    this.commit();
+    this.emit();
+    return true;
+  }
+
   /** M: a marker at the playhead. */
   addMarkerAtPlayhead(): MovieMarker | null {
     const d = this.demo;
@@ -1110,7 +1330,7 @@ export class Project {
   private fixPicks(): void {
     const s = this.sel;
     if (s?.kind === 'item' && !this.item(s.id)) this.sel = null;
-    else if ((s?.kind === 'effect' || s?.kind === 'key') && !this.item(s.item)) this.sel = null;
+    else if ((s?.kind === 'effect' || s?.kind === 'key' || s?.kind === 'speed') && !this.item(s.item)) this.sel = null;
     else if (s?.kind === 'marker' && !this.movie().markers.some((m) => m.id === s.id)) this.sel = null;
   }
 
@@ -1134,7 +1354,7 @@ export class Project {
     const d = this.demo;
     if (!d) return null;
     const on = itemsOfClip(d.movie, h.id);
-    if (on.length) return on.map((it) => ({ start: it.start, end: it.end, effects: it.effects }));
+    if (on.length) return on.map((it) => ({ start: it.start, end: it.end, effects: it.effects, ...(it.speed ? { speed: it.speed } : {}) }));
     return d.drafts[h.id] ?? null;
   }
 
@@ -1290,7 +1510,7 @@ function cloneClip(h: Highlight): Highlight {
 
 /** Items that say nothing a raw clip over the rough cut would not. */
 function isRawDraft(items: DraftItem[], h: Highlight): boolean {
-  return items.length === 1 && !items[0].effects.length && Math.abs(items[0].start - h.start) < 1e-6 && Math.abs(items[0].end - h.end) < 1e-6;
+  return items.length === 1 && !items[0].effects.length && !items[0].speed && Math.abs(items[0].start - h.start) < 1e-6 && Math.abs(items[0].end - h.end) < 1e-6;
 }
 
 /** By round, then the time the clip was found at (so a trim does not move it in the list), then player. */

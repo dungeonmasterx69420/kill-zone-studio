@@ -231,12 +231,13 @@ export class Viewer implements ViewerApi {
     this.lighting.dlights = dlights;
     setDlights(dlights);
     this.players.update({ snap, time, tl: this.tl, opts, firstPerson, lighting: this.lighting });
-    this.effects.begin();
+    const world = this.map;
+    this.effects.begin(plan.origin, world ? (from, to) => world.traceLine(from, to).fraction : undefined);
     // the round shadow under every living player that is drawn
     for (const ps of snap.players) {
       if (ps.alive && this.players.drawn.has(ps.slot)) this.effects.shadow(ps.origin, 12, this.map);
     }
-    this.entities.update(snap.entities, time, this.lighting, this.effects);
+    this.entities.update(snap.entities, time, this.lighting, this.effects, this.players.drawn);
     if (this.entities.bomb) this.effects.bombLight(this.entities.bomb, time);
     // what the game shows for one drawn frame (muzzle flashes) stays for the time this frame covers
     const frameTime = oneFrameTime(time - this.lastTime);

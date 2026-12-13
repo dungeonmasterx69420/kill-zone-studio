@@ -23,7 +23,7 @@ export interface DemoClientModule { parseDemoInWorker(bytes: Uint8Array, opts?: 
 export interface AnalysisModule {
   killsByRound(tl: DemoTimeline, slot: number): RoundKills[];
 }
-export interface MapModule { loadMap(fs: GameFS, mapName: string, onProgress?: (f: number) => void): Promise<MapModel> }
+export interface MapModule { loadMap(fs: GameFS, mapName: string, onProgress?: (f: number) => void, opts?: { lightStyles?: Map<number, string> }): Promise<MapModel> }
 export interface ViewerModule { Viewer: new (canvas: HTMLCanvasElement, fs: GameFS) => ViewerApi }
 export interface HudModule { loadHud(fs: GameFS): Promise<CsHud> }
 export interface AudioModule { GameAudio: new (fs: GameFS, tl: DemoTimeline, map?: MapModel | null) => GameAudioApi }

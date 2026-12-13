@@ -12,36 +12,29 @@
 // The video starts and ends on a hard cut (raw): the first clip's transitionIn is ignored and
 // there is no fade at the end.
 //
-// Inside a clip, demo time advances at speed 1 except inside speed effects. Each speed effect
-// eases from 1 to its speed over `ramp` demo seconds at its edges (in steps); where speed effects
-// overlap the slowest wins. The speed curve is piecewise constant, so output time <-> demo time is
-// piecewise linear, continuous and exact in both directions.
+// Inside a clip, demo time advances at the speed of the clip's speed line (./speed.ts): normal
+// speed without one. The line is cut into stretches where the speed is straight in demo time, so
+// output time <-> demo time is exact in both directions, continuous and never runs backwards.
+// Every output frame shows one demo time: slow motion is more frames of the demo, never frames
+// mixed together.
 //
 // The other effects cover the output time of their demo span (the part inside the clip): x-ray
 // (strength and look), hud (which HUD parts show), camera (whose eyes, or a camera path) and field
 // of view. Where two effects of the same type overlap, the later one in the list wins.
 //
 // A camera path and a field of view effect are worked out per frame from the frame's demo time
-// (src/clips/campath.ts), so they follow speed effects and are the same in the preview and the
+// (src/clips/campath.ts), so they follow the speed line and are the same in the preview and the
 // export. A path gives a free camera with its own field of view. A field of view effect changes
 // the first person view only; there it multiplies with the fov the demo has (a scope), so a
 // scoped shot stays scoped and gets closer still. It does nothing while a path camera is on.
 import type { CameraSpec } from '../contract/modules.ts';
 import type { HighlightEffect, RenderClip, RenderJob, StitchTransition, XrayLook, EffectOf } from '../highlights/types.ts';
 import { FOV_NORMAL, makeFovCurve, makePath, type CameraPath, type FovCurve } from './campath.ts';
+import { demoAtSegments, outAtSegments, segmentAtOut, segmentSpeedAt, speedSegments, type SpeedSegment } from './speed.ts';
+
+export type { SpeedSegment } from './speed.ts';
 
 // ---------------------------------------------------------------- public types
-
-/** One stretch of a clip where demo time runs at a constant speed. Times are local output
- *  seconds from the start of the piece. */
-export interface SpeedSegment {
-  outStart: number;
-  outEnd: number;
-  demoStart: number;
-  demoEnd: number;
-  /** demo seconds per output second */
-  speed: number;
-}
 
 /** Which parts of the HUD show. */
 export interface HudParts {
@@ -181,12 +174,6 @@ export interface JobPlan {
 export const PLAN_DEFAULTS = {
   /** A transition may use at most this fraction of either neighbouring piece. */
   maxTransitionShare: 0.45,
-  /** Speed ramps: one step per this many demo seconds, at least rampMinSteps, at most rampMaxSteps. */
-  rampStepLength: 0.03,
-  rampMinSteps: 4,
-  rampMaxSteps: 16,
-  minSpeed: 0.1,
-  maxSpeed: 4,
   /** Steady x-ray: fade in / out (output seconds, at most a third of the window). */
   xrayRamp: 0.12,
   /** X-ray flash: rise to full (output seconds, at most 15% of the window), full until this share
@@ -217,101 +204,15 @@ export function smoothstep(x: number): number {
 
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
-// ---------------------------------------------------------------- speed curve
+// ---------------------------------------------------------------- speed line
 
-interface Window { a: number; b: number; speed: number }
-
-function clampSpeed(s: number): number {
-  if (!finite(s) || s <= 0) return 1;
-  return Math.min(PLAN_DEFAULTS.maxSpeed, Math.max(PLAN_DEFAULTS.minSpeed, s));
-}
-
-/** Speed windows of one speed effect in demo time: stepped ramps at both edges, then the plateau. */
-function speedWindows(e: EffectOf<'speed'>): Window[] {
-  const speed = clampSpeed(e.speed);
-  const a = e.start, b = e.end;
-  if (speed === 1 || !finite(a) || !finite(b) || !(b > a)) return [];
-  const ramp = Math.min(Math.max(0, finite(e.ramp) ? e.ramp : 0), (b - a) / 2);
-  if (ramp <= 1e-9) return [{ a, b, speed }];
-  const D = PLAN_DEFAULTS;
-  const k = Math.min(D.rampMaxSteps, Math.max(D.rampMinSteps, Math.round(ramp / D.rampStepLength)));
-  const out: Window[] = [];
-  // geometric steps from near 1 towards the target speed
-  for (let j = 0; j < k; j++) {
-    const s = Math.pow(speed, (j + 0.5) / (k + 0.5));
-    out.push({ a: a + (j * ramp) / k, b: a + ((j + 1) * ramp) / k, speed: s });
-    out.push({ a: b - ((j + 1) * ramp) / k, b: b - (j * ramp) / k, speed: s });
-  }
-  if (b - a - 2 * ramp > 1e-9) out.push({ a: a + ramp, b: b - ramp, speed });
-  return out;
-}
-
-/** Piecewise-constant speed segments for a clip (local output time starts at 0). */
+/** The stretches of a clip in order (local output time starts at 0): see ./speed.ts. */
 export function buildSegments(clip: RenderClip): SpeedSegment[] {
-  const start = clip.demoStart;
-  const end = clip.demoEnd;
-  if (!finite(start) || !finite(end) || !(end > start)) return [];
-  const windows: Window[] = [];
-  for (const e of clip.effects) if (e.type === 'speed') windows.push(...speedWindows(e));
-  // Elementary intervals between every breakpoint inside [start, end].
-  const pts = new Set<number>([start, end]);
-  for (const w of windows) {
-    if (w.a > start && w.a < end) pts.add(w.a);
-    if (w.b > start && w.b < end) pts.add(w.b);
-  }
-  const sorted = [...pts].sort((x, y) => x - y);
-  const segs: SpeedSegment[] = [];
-  let out = 0;
-  for (let i = 0; i + 1 < sorted.length; i++) {
-    const a = sorted[i], b = sorted[i + 1];
-    if (b - a < 1e-9) continue;
-    const mid = (a + b) / 2;
-    // the slowest window wins
-    let speed = Infinity;
-    for (const w of windows) if (w.a <= mid && mid < w.b && w.speed < speed) speed = w.speed;
-    if (speed === Infinity) speed = 1;
-    const last = segs[segs.length - 1];
-    if (last && Math.abs(last.speed - speed) < 1e-9) {
-      last.demoEnd = b;
-      last.outEnd = last.outStart + (b - last.demoStart) / speed;
-      out = last.outEnd;
-      continue;
-    }
-    const dur = (b - a) / speed;
-    segs.push({ outStart: out, outEnd: out + dur, demoStart: a, demoEnd: b, speed });
-    out += dur;
-  }
-  return segs;
+  return speedSegments(clip.speed, clip.demoStart, clip.demoEnd);
 }
 
-function segmentAtOut(segs: SpeedSegment[], local: number): SpeedSegment {
-  // Binary search on outStart; segments are contiguous.
-  let lo = 0, hi = segs.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (segs[mid].outStart <= local) lo = mid;
-    else hi = mid - 1;
-  }
-  return segs[lo];
-}
-
-function demoAtSegs(segs: SpeedSegment[], local: number, fallback: number): number {
-  if (segs.length === 0) return fallback;
-  const first = segs[0], last = segs[segs.length - 1];
-  if (local <= first.outStart) return first.demoStart;
-  if (local >= last.outEnd) return last.demoEnd;
-  const s = segmentAtOut(segs, local);
-  return s.demoStart + (local - s.outStart) * s.speed;
-}
-
-function outAtSegs(segs: SpeedSegment[], demo: number): number {
-  if (segs.length === 0) return 0;
-  if (demo <= segs[0].demoStart) return 0;
-  for (const s of segs) {
-    if (demo <= s.demoEnd && demo >= s.demoStart) return s.outStart + (demo - s.demoStart) / s.speed;
-  }
-  return segs[segs.length - 1].outEnd;
-}
+const demoAtSegs = demoAtSegments;
+const outAtSegs = outAtSegments;
 
 /** Output length of one clip on its own (no transitions), for lists in the UI. */
 export function clipOutputDuration(clip: RenderClip): number {
@@ -348,9 +249,10 @@ export function xrayLevel(w: { start: number; end: number; look: XrayLook; fullS
 
 // ---------------------------------------------------------------- pieces
 
-/** Speed of the first (or, with `last`, the last) segment: how the clip plays at that edge. */
+/** Speed at the start of the first (or, with `last`, the end of the last) segment: how the clip
+ *  plays at that edge. */
 function edgeSpeed(segs: SpeedSegment[], last: boolean): number {
-  const s = segs.length ? segs[last ? segs.length - 1 : 0].speed : 1;
+  const s = !segs.length ? 1 : last ? segs[segs.length - 1].speedEnd : segs[0].speed;
   return s > 0 && finite(s) ? s : 1;
 }
 
@@ -435,7 +337,11 @@ function makePiece(clip: RenderClip, clipIndex: number): Omit<PlannedPiece, 'ind
     clipIndex, clip, duration, segments, killDemo, killOut, xray, huds, cameras, fovs,
     demoAt: (local) => demoAtSegs(segments, local, clip.demoStart),
     outAt: (demo) => outAtSegs(segments, demo),
-    speedAt: (local) => (segments.length ? segmentAtOut(segments, Math.max(0, local)).speed : 1),
+    speedAt: (local) => {
+      if (!segments.length) return 1;
+      const s = segmentAtOut(segments, Math.max(0, local));
+      return segmentSpeedAt(s, Math.min(s.outEnd, Math.max(s.outStart, local)) - s.outStart);
+    },
     cameraAt,
     fovAt: (d) => lastCovering(fovs, d)?.curve.at(d) ?? FOV_NORMAL,
     hudAt: (d) => lastCovering(huds, d)?.hud ?? { ...BASE_HUD },

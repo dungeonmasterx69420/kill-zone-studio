@@ -87,6 +87,8 @@ export interface TLData {
   effects: EffectEvent[];
   chat: ChatEvent[];
   screenFades: ScreenFadeEvent[];
+  /** The server's light style patterns in the order they came ("m" = normal, "a" = off). */
+  lightStyles?: { time: number; style: number; pattern: string }[];
   bombEvents: BombEvent[];
   resources: { models: string[]; sounds: string[]; events: string[]; decals: string[] };
   frameTime: Float64Array;
@@ -116,6 +118,9 @@ export interface TLData {
   /** Team scores over time as the game's scoreboard showed them (TeamScore messages); null without any. */
   teamScore?: { T: Series; CT: Series } | null;
   hud: HudData | null;
+  /** What the recorder's HUD showed besides the numbers (see hudextra.ts). Missing in data made
+   *  before it existed. */
+  hudExtra?: import('./hudextra.ts').HudExtraData;
   /** Parser statistics for tools and the UI. */
   stats: {
     parseMs: number; errors: number; userMsgErrors: number; missingDeltaBase: number;

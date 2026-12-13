@@ -4,7 +4,8 @@
 // gaps, and everything after a change closes up by itself because every position comes from the
 // movie's plan. Rows from the top: the ruler, the clips with the marks of their moments (kills,
 // deaths, the bomb, the user's markers) and the joins where a clip comes in with a transition,
-// then one lane per effect type, and over it all the picked range and the playhead.
+// then one lane per effect type and the speed lane, and over it all the picked range and the
+// playhead.
 //
 // Mouse: ruler = scrub; a clip: click = pick it and go there, drag an edge = trim, drag the body
 // sideways = reorder; a marker flag = pick it; effect lanes: drag a bar to move it, its edges to
@@ -12,19 +13,27 @@
 // shift + wheel pans.
 // A camera path and a field of view effect show a diamond per key on their bar: click one to pick
 // it (the playhead goes there), drag it to move it in time as far as its neighbours.
+// The speed lane shows each clip's speed line (slow is low, fast is high, on a scale where half
+// and double speed are the same distance from normal) with a square per point: drag a point up
+// and down for its speed and sideways for its time (Shift keeps to one direction; it stops at its
+// neighbours, and on a neighbour the two are a hard change), drag the line between two points up
+// and down to change both, double click to add a point. The picked point has a round handle on
+// each side: drag it away from the point for a longer ease.
 // Keys (Edit screen only): J / K / L shuttle, I / O range in / out, Q / W trim to the playhead,
 // S split, M marker, Delete removes what is picked, arrows step a frame, shift + arrows jump to
 // the next mark, up / down to the next clip edge, Home / End, Escape clears the picks. F turns the
 // fly camera on and off, C puts a camera key at the playhead (fly camera on, movie paused), V a
-// field of view key (fly camera off). While the fly camera is on, W A S D Q E move it, so Q, W
-// and S do not trim or split until it is off again.
+// field of view key (fly camera off), R a speed point. While the fly camera is on, W A S D Q E
+// move it, so Q, W and S do not trim or split until it is off again.
 import './timeline.css';
 import type { StudioApp } from '../app/app.ts';
 import { isTyping } from '../app/cameracontrol.ts';
 import { el, vgButton } from '../clips/dom.ts';
 import type { PlannedPiece } from '../clips/plan.ts';
-import { EFFECT_LABEL, EFFECT_ORDER, effectSummary, fmtFov, isKeyed, keysOf, moveEffect, resizeEffect, roundText } from '../highlights/edit.ts';
-import type { Project, TimelineMark } from '../highlights/project.ts';
+import { outputLength, SPEED_MAX, SPEED_MIN } from '../clips/speed.ts';
+import { EFFECT_LABEL, EFFECT_ORDER, effectSummary, fmtFov, fmtSpeed, isKeyed, keysOf, moveEffect, resizeEffect, roundText } from '../highlights/edit.ts';
+import type { Project, SpeedEdit, TimelineMark } from '../highlights/project.ts';
+import { addPoint, cloneSpeedLine, easeRoom, movePoint, roundSpeed, scalePoints, setPointEase, setPointSpeed } from '../highlights/speedline.ts';
 import { TRANSITION_LABEL, type EffectType, type HighlightEffect, type MovieItem } from '../highlights/types.ts';
 
 const LABEL_W = 58;
@@ -35,7 +44,16 @@ const TRACK_H = 28;
 const LANES_Y = TRACK_Y + TRACK_H + 5;
 const LANE_H = 11;
 const LANE_GAP = 2;
-const HEIGHT = LANES_Y + EFFECT_ORDER.length * (LANE_H + LANE_GAP) + 2;
+/** The speed lane is tall enough to drag a point up and down in. */
+const SPEED_H = 46;
+/** Room above the fastest and under the slowest speed of the speed lane. */
+const SPEED_PAD = 5;
+
+/** The lanes under the clips, from the top: one per effect type, and the speed line. */
+type Lane = EffectType | 'speed';
+const LANES: Lane[] = ['camera', 'fov', 'speed', 'xray', 'hud'];
+const laneHeight = (lane: Lane): number => (lane === 'speed' ? SPEED_H : LANE_H);
+const HEIGHT = LANES_Y + LANES.reduce((n, lane) => n + laneHeight(lane) + LANE_GAP, 0) + 2;
 const HANDLE_W = 5;
 /** How close to a clip's edge a press starts a trim. */
 const EDGE_PX = 6;
@@ -52,20 +70,28 @@ const C = {
   itemText: 'rgb(31,31,31)', handle: 'rgb(216,222,211)', line: 'rgb(255,255,255)', kill: 'rgb(216,222,211)', hs: 'rgb(255,160,0)',
   death: 'rgb(255,64,64)', bomb: 'rgb(255,216,0)', marker: 'rgb(153,204,255)', playhead: 'rgb(255,96,48)',
   range: 'rgba(153,204,255,0.18)', rangeEdge: 'rgba(153,204,255,0.9)',
+  speed: 'rgb(190,160,225)', speedFill: 'rgba(150,110,190,0.35)', speedGuide: 'rgba(160,170,149,0.35)',
 };
 
 const EFFECT_COLOR: Record<EffectType, string> = {
   xray: 'rgb(84,150,200)',
   fov: 'rgb(190,140,60)',
-  speed: 'rgb(150,110,190)',
   hud: 'rgb(110,160,110)',
   camera: 'rgb(190,90,90)',
 };
 
 /** The lanes' names: the effect's label where it fits beside the lane. */
-const LANE_LABEL: Record<EffectType, string> = { ...EFFECT_LABEL, fov: 'FOV' };
+const LANE_LABEL: Record<Lane, string> = { ...EFFECT_LABEL, fov: 'FOV', speed: 'Speed' };
 /** How near the mouse has to be to a key's diamond to take it (pixels). */
 const KEY_PX = 5;
+/** How near the mouse has to be to a speed point, a handle or the speed line (pixels). */
+const SPEED_PX = 6;
+/** A handle of a speed point is drawn this far from the point plus the length of its ease. */
+const HANDLE_GAP = 9;
+/** A dragged speed snaps to normal speed this close to it (pixels). */
+const SNAP_PX = 3;
+/** Dragging a speed point one way lets go of the other direction after this many pixels. */
+const AXIS_PX = 8;
 
 /** One clip of the movie as the track draws it. */
 interface Cell {
@@ -80,6 +106,18 @@ interface Cell {
   name: string;
   /** Texts for the block, longest first; the first that fits is drawn. */
   labels: string[];
+  /** The points of its speed line that are inside the clip (n counts from 1 over all of them). */
+  points: SpeedDot[];
+}
+
+/** One point of a speed line as the speed lane draws it. */
+interface SpeedDot {
+  id: string;
+  n: number;
+  /** Demo time and movie time. */
+  time: number;
+  t: number;
+  speed: number;
 }
 
 /** The part of an effect inside its clip, in movie time. */
@@ -111,6 +149,14 @@ type Drag =
   | { kind: 'item'; id: string; x0: number; to: number | null; moved: boolean }
   | { kind: 'effect'; item: string; id: string; mode: 'move' | Edge; grab: number; x0: number; moved: boolean }
   | { kind: 'key'; item: string; effect: string; key: string; x0: number; moved: boolean }
+  /** A speed point: `grab` is how far right of the point the press was. Each direction joins in
+   *  once the mouse has gone far enough that way (`free`). */
+  | { kind: 'spoint'; item: string; point: string; edit: SpeedEdit; x0: number; y0: number; grab: number; time0: number; speed0: number; freeX: boolean; freeY: boolean; moved: boolean }
+  /** The speed line between two points (one at an end of the line, none on a line without points:
+   *  `fresh` is the id of the point the drag makes then). */
+  | { kind: 'sline'; item: string; ids: string[]; fresh: string; edit: SpeedEdit; x0: number; y0: number; speed0: number; moved: boolean }
+  /** A handle of the picked speed point. */
+  | { kind: 'sease'; item: string; point: string; side: 'in' | 'out'; edit: SpeedEdit; x0: number; y0: number; moved: boolean }
   | { kind: 'range'; from: number; x0: number; moved: boolean };
 
 export class MovieTimeline {
@@ -144,6 +190,10 @@ export class MovieTimeline {
   private barKey = '';
   private drawn = '';
   private drag: Drag | null = null;
+  /** What a speed drag is setting (the speed, or the length of an ease), shown next to it. */
+  private dragLabel = '';
+  /** Where a drag of the speed line shows it: at the mouse, on the line. */
+  private dragSpot: { x: number; y: number } | null = null;
   private lastPlayhead = 0;
   private wasHidden = true;
 
@@ -231,12 +281,17 @@ export class MovieTimeline {
       const who = h?.playerName ?? '';
       const badge = h?.badges[0] ?? '';
       const labels = [[who, round, badge], [who, round], [round || who]].map((parts) => parts.filter(Boolean).join(' ')).filter(Boolean);
+      const points: SpeedDot[] = (item.speed?.points ?? [])
+        .map((sp, i) => ({ id: sp.id, n: i + 1, time: sp.time, t: 0, speed: sp.speed }))
+        .filter((sp) => sp.time >= item.start && sp.time <= item.end);
       const cell: Cell = {
         item, piece, a: piece.outStart, b: piece.outEnd,
         join: cells.length && piece.transitionIn.type !== 'cut' ? piece.transitionIn.duration : 0,
         name: h ? [h.playerName, roundText(h), badge].filter(Boolean).join(', ') : '',
         labels: [...new Set(labels)],
+        points,
       };
+      for (const sp of points) sp.t = Math.min(piece.outEnd, piece.outStart + piece.outAt(sp.time));
       cells.push(cell);
       byItem.set(item.id, cell);
       for (const effect of item.effects) {
@@ -267,8 +322,30 @@ export class MovieTimeline {
     return this.view.a + ((x - LABEL_W) / this.plotWidth()) * (this.view.b - this.view.a);
   }
 
-  private laneY(type: EffectType): number {
-    return LANES_Y + EFFECT_ORDER.indexOf(type) * (LANE_H + LANE_GAP);
+  private laneY(lane: Lane): number {
+    let y = LANES_Y;
+    for (const other of LANES) {
+      if (other === lane) break;
+      y += laneHeight(other) + LANE_GAP;
+    }
+    return y;
+  }
+
+  /** Where a speed is in the speed lane: 4x at the top, 0.1x at the bottom, even steps for even
+   *  factors. */
+  private speedY(speed: number): number {
+    const share = Math.log(clamp(speed, SPEED_MIN, SPEED_MAX) / SPEED_MIN) / Math.log(SPEED_MAX / SPEED_MIN);
+    return this.laneY('speed') + SPEED_PAD + (1 - share) * (SPEED_H - 2 * SPEED_PAD);
+  }
+
+  private speedOfY(y: number): number {
+    const share = 1 - (y - this.laneY('speed') - SPEED_PAD) / (SPEED_H - 2 * SPEED_PAD);
+    return SPEED_MIN * Math.pow(SPEED_MAX / SPEED_MIN, clamp(share, 0, 1));
+  }
+
+  private inSpeedLane(y: number): boolean {
+    const top = this.laneY('speed');
+    return y >= top && y <= top + SPEED_H;
   }
 
   /** Keep the view on the movie: all of it while it fits, else the zoomed part inside it. */
@@ -336,6 +413,9 @@ export class MovieTimeline {
     } else if (sel?.kind === 'key') {
       const hit = p.selectedKey();
       if (hit) return this.keyText(hit.effect, hit.key.id);
+    } else if (sel?.kind === 'speed') {
+      const hit = p.selectedSpeedPoint();
+      if (hit) return `${this.speedPointText(hit.item, hit.point.id)} · clip ${p.itemOutLength(hit.item).toFixed(2)} s${this.speedNoteText(hit.item)}`;
     } else if (sel?.kind === 'marker') {
       const m = L.marks.find((x) => x.id === sel.id);
       if (m) return `Marker at ${fmt(m.t)}`;
@@ -356,6 +436,19 @@ export class MovieTimeline {
     if (i < 0) return '';
     const which = `key ${i + 1} of ${keys.length}`;
     return e.type === 'fov' ? `Field of view ${which}: ${fmtFov(keys[i].fov)}` : `Camera ${which}`;
+  }
+
+  /** "Speed point 2 of 4: 0.25x" */
+  private speedPointText(item: MovieItem, pointId: string): string {
+    const pts = item.speed?.points ?? [];
+    const i = pts.findIndex((x) => x.id === pointId);
+    return i < 0 ? '' : `Speed point ${i + 1} of ${pts.length}: ${fmtSpeed(pts[i].speed)}`;
+  }
+
+  /** " · length not kept: it was 3.80 s" when the last speed edit could not keep the item's length. */
+  private speedNoteText(item: MovieItem): string {
+    const note = this.project.speedNote;
+    return note && note.item === item.id ? ` · length not kept: it was ${note.wanted.toFixed(2)} s` : '';
   }
 
   private updateTime(): void {
@@ -405,7 +498,18 @@ export class MovieTimeline {
     c.addEventListener('pointermove', (ev) => {
       const { x, y } = this.pos(ev);
       if (!this.drag) { this.hover(x, y); return; }
-      this.dragTo(this.drag, x);
+      this.dragTo(this.drag, x, y, ev.shiftKey);
+    });
+    c.addEventListener('dblclick', (ev) => {
+      if (this.empty || this.project.exporting) return;
+      const { x, y } = this.pos(ev);
+      if (x < LABEL_W - 2 || !this.inSpeedLane(y)) return;
+      const L = this.layout();
+      const cell = this.cellAt(L, x);
+      if (!cell || this.speedPointAt(L, x, y)) return;
+      const demo = this.demoAt(cell.item.id, x);
+      if (demo !== null) this.project.addSpeedPointAt(cell.item.id, demo);
+      ev.preventDefault();
     });
     const end = (ev: PointerEvent) => {
       const d = this.drag;
@@ -542,6 +646,63 @@ export class MovieTimeline {
     return best;
   }
 
+  /** The speed point under the mouse (the nearest), with its clip. */
+  private speedPointAt(L: Layout, x: number, y: number): { cell: Cell; dot: SpeedDot } | null {
+    if (!this.inSpeedLane(y)) return null;
+    let best: { cell: Cell; dot: SpeedDot } | null = null, bd = SPEED_PX + 0.5;
+    for (const cell of L.cells) {
+      for (const dot of cell.points) {
+        const d = Math.max(Math.abs(x - this.xOf(dot.t)), Math.abs(y - this.speedY(dot.speed)));
+        if (d < bd) { bd = d; best = { cell, dot }; }
+      }
+    }
+    return best;
+  }
+
+  /** Where the two handles of the picked speed point are drawn (null for a side without a
+   *  neighbour: there is nothing to ease towards). */
+  private speedHandles(): { item: MovieItem; point: string; y: number; in: number | null; out: number | null } | null {
+    const hit = this.project.selectedSpeedPoint();
+    const line = hit?.item.speed;
+    if (!hit || !line || hit.point.time < hit.item.start || hit.point.time > hit.item.end) return null;
+    const { item, point } = hit;
+    const x = this.xOf(this.project.outOf(item.id, point.time));
+    const end = (side: 'in' | 'out'): number | null => {
+      const room = easeRoom(line, point.id, side);
+      if (!(room > 0)) return null;
+      const ease = Math.min(room, side === 'in' ? point.easeIn : point.easeOut);
+      const at = this.xOf(this.project.outOf(item.id, point.time + (side === 'in' ? -ease : ease)));
+      return side === 'in' ? Math.min(x, at) - HANDLE_GAP : Math.max(x, at) + HANDLE_GAP;
+    };
+    return { item, point: point.id, y: this.speedY(point.speed), in: end('in'), out: end('out') };
+  }
+
+  /** The handle of the picked speed point under the mouse. */
+  private speedHandleAt(x: number, y: number): { item: MovieItem; point: string; side: 'in' | 'out' } | null {
+    const h = this.speedHandles();
+    if (!h || Math.abs(y - h.y) > SPEED_PX) return null;
+    for (const side of ['in', 'out'] as const) {
+      const hx = h[side];
+      if (hx !== null && Math.abs(x - hx) <= SPEED_PX) return { item: h.item, point: h.point, side };
+    }
+    return null;
+  }
+
+  /** The speed line under the mouse: its clip and the points on both sides of that moment. */
+  private speedLineAt(L: Layout, x: number, y: number): { cell: Cell; ids: string[]; speed: number } | null {
+    if (!this.inSpeedLane(y)) return null;
+    const cell = this.cellAt(L, x);
+    const demo = cell ? this.demoAt(cell.item.id, x) : null;
+    if (!cell || demo === null) return null;
+    const speed = cell.piece.speedAt(clamp(this.tOf(x), cell.a, cell.b) - cell.a);
+    if (Math.abs(y - this.speedY(speed)) > SPEED_PX) return null;
+    const pts = cell.item.speed?.points ?? [];
+    let next = 0;
+    while (next < pts.length && pts[next].time <= demo) next++;
+    const ids = [pts[next - 1]?.id, pts[next]?.id].filter((id): id is string => !!id);
+    return { cell, ids, speed };
+  }
+
   /** Demo time of an item under x (the mouse is kept inside the item). */
   private demoAt(itemId: string, x: number): number | null {
     const piece = this.project.pieceOf(itemId);
@@ -564,6 +725,19 @@ export class MovieTimeline {
         if (mark?.kind === 'marker') cursor = 'pointer';
         else if (this.edgeAt(L, x)) cursor = 'col-resize';
         title = mark?.label ?? (join ? TRANSITION_LABEL[join.piece.transitionIn.type] : cell?.name ?? '');
+      } else if (this.inSpeedLane(y)) {
+        const dot = this.speedPointAt(L, x, y);
+        const line = dot ? null : this.speedLineAt(L, x, y);
+        if (this.speedHandleAt(x, y)) {
+          cursor = 'ew-resize';
+          title = 'Drag away from the point for a longer ease, towards it for a shorter one';
+        } else if (dot) {
+          cursor = 'move';
+          title = `${this.speedPointText(dot.cell.item, dot.dot.id)}. Drag up or down for the speed, sideways for the time. Shift keeps to one direction.`;
+        } else if (line) {
+          cursor = 'ns-resize';
+          title = `${fmtSpeed(roundSpeed(line.speed))}. Drag up or down to change the speed here. Double click adds a point.`;
+        }
       } else {
         const key = this.keyAt(L, x, y);
         const hit = key ? null : this.barAt(L, x, y);
@@ -602,6 +776,33 @@ export class MovieTimeline {
       if (cell) {
         this.pick({ kind: 'item', id: cell.item.id });
         return { kind: 'item', id: cell.item.id, x0: x, to: null, moved: false };
+      }
+      return { kind: 'range', from: this.tOf(x), x0: x, moved: false };
+    }
+    if (this.inSpeedLane(y)) {
+      const handle = this.speedHandleAt(x, y);
+      if (handle) {
+        const edit = p.speedEditStart(handle.item.id);
+        return edit ? { kind: 'sease', item: handle.item.id, point: handle.point, side: handle.side, edit, x0: x, y0: y, moved: false } : null;
+      }
+      const dot = this.speedPointAt(L, x, y);
+      if (dot) {
+        // picked at once: the playhead goes to the point
+        p.selectSpeedPoint(dot.cell.item.id, dot.dot.id);
+        const edit = p.speedEditStart(dot.cell.item.id);
+        return edit ? {
+          kind: 'spoint', item: dot.cell.item.id, point: dot.dot.id, edit, x0: x, y0: y, grab: x - this.xOf(dot.dot.t),
+          time0: dot.dot.time, speed0: dot.dot.speed, freeX: false, freeY: false, moved: false,
+        } : null;
+      }
+      const line = this.speedLineAt(L, x, y);
+      if (line) {
+        const edit = p.speedEditStart(line.cell.item.id);
+        const first = line.cell.item.speed?.points.find((sp) => sp.id === line.ids[0]);
+        return edit ? {
+          kind: 'sline', item: line.cell.item.id, ids: line.ids, fresh: `sp-${Date.now().toString(36)}${Math.floor(Math.random() * 46656).toString(36)}`,
+          edit, x0: x, y0: y, speed0: first?.speed ?? 1, moved: false,
+        } : null;
       }
       return { kind: 'range', from: this.tOf(x), x0: x, moved: false };
     }
@@ -648,11 +849,13 @@ export class MovieTimeline {
     return L.len;
   }
 
-  private dragTo(d: Drag, x: number): void {
+  private dragTo(d: Drag, x: number, y: number, shift: boolean): void {
     const p = this.project;
     if (d.kind === 'scrub') { this.scrub(x); return; }
-    if (!d.moved && Math.abs(x - d.x0) < DRAG_PX) return;
+    const up = d.kind === 'spoint' || d.kind === 'sline' ? Math.abs(y - d.y0) : 0;
+    if (!d.moved && Math.max(Math.abs(x - d.x0), up) < DRAG_PX) return;
     d.moved = true;
+    if (d.kind === 'spoint' || d.kind === 'sline' || d.kind === 'sease') { this.speedDragTo(d, x, y, shift); return; }
     if (d.kind === 'trim') {
       // one demo second per movie second, counted from where the drag began
       p.trimItem(d.id, d.edge, d.demo0 + (x - d.x0) / d.pps);
@@ -698,6 +901,16 @@ export class MovieTimeline {
     if (d.kind === 'trim' || d.kind === 'effect' || d.kind === 'key') {
       if (d.moved) p.commit();
       else if (d.kind === 'trim' && !cancelled) p.seekOut(there);
+    } else if (d.kind === 'spoint' || d.kind === 'sline' || d.kind === 'sease') {
+      this.dragLabel = '';
+      this.dragSpot = null;
+      if (d.moved) p.commit();
+      else if (d.kind === 'sline' && !cancelled) {
+        // a click on the line: its clip is picked and the playhead goes there
+        p.sel = { kind: 'item', id: d.item };
+        p.seekOut(there);
+        p.emit();
+      }
     } else if (d.kind === 'item') {
       // a click goes there; a drag puts the clip where the line was
       if (!d.moved) { if (!cancelled) p.seekOut(there); }
@@ -711,6 +924,194 @@ export class MovieTimeline {
     this.canvas.style.cursor = 'default';
     this.drawn = '';
     this.draw();
+  }
+
+  // ------------------------------------------------------------ the speed lane
+
+  /** A speed from a drag: normal speed when the mouse is close to its line. */
+  private snapSpeed(speed: number): number {
+    return Math.abs(this.speedY(speed) - this.speedY(1)) <= SNAP_PX ? 1 : speed;
+  }
+
+  /**
+   * The demo time a dragged speed point has to be at to sit under movie time `t`. Moving the
+   * point changes how long the stretches around it take, so the place under the mouse is found by
+   * trying: the point's movie time grows with its demo time between its two neighbours.
+   */
+  private pointTimeUnder(d: Extract<Drag, { kind: 'spoint' }>, item: MovieItem, speed: number, t: number): number {
+    const piece = this.project.pieceOf(item.id);
+    const pts = d.edit.line.points;
+    const i = pts.findIndex((sp) => sp.id === d.point);
+    if (!piece || i < 0) return d.time0;
+    const target = t - piece.outStart;
+    const lo = Math.max(item.start, i > 0 ? pts[i - 1].time : -Infinity);
+    const hi = Math.min(item.end, i + 1 < pts.length ? pts[i + 1].time : Infinity);
+    if (!(hi > lo)) return lo;
+    const outOf = (time: number): number => {
+      const line = cloneSpeedLine(d.edit.line);
+      line.points[i].time = time;
+      line.points[i].speed = speed;
+      return outputLength(line, item.start, time);
+    };
+    if (outOf(lo) >= target) return lo;
+    if (outOf(hi) <= target) return hi;
+    let a = lo, b = hi;
+    for (let n = 0; n < 30; n++) {
+      const mid = (a + b) / 2;
+      if (outOf(mid) < target) a = mid; else b = mid;
+    }
+    return (a + b) / 2;
+  }
+
+  private speedDragTo(d: Extract<Drag, { kind: 'spoint' | 'sline' | 'sease' }>, x: number, y: number, shift: boolean): void {
+    const p = this.project;
+    const item = p.item(d.item);
+    if (!item) return;
+    if (d.kind === 'sease') {
+      const now = item.speed?.points.find((sp) => sp.id === d.point);
+      if (!now) return;
+      // the handle is drawn HANDLE_GAP away from where its ease ends
+      const demo = this.demoAt(d.item, d.side === 'in' ? x + HANDLE_GAP : x - HANDLE_GAP);
+      if (demo === null) return;
+      const seconds = Math.max(0, d.side === 'in' ? now.time - demo : demo - now.time);
+      p.speedEditStep(d.edit, (line) => (setPointEase(line, d.point, d.side, seconds) ? [d.point] : null));
+      const set = p.item(d.item)?.speed?.points.find((sp) => sp.id === d.point);
+      this.dragLabel = set ? `${(d.side === 'in' ? set.easeIn : set.easeOut).toFixed(2)} s` : '';
+      return;
+    }
+    if (d.kind === 'sline') {
+      // the same share faster or slower for the points at both ends
+      const base = d.speed0;
+      const wanted = this.snapSpeed(roundSpeed(base * (this.speedOfY(y) / this.speedOfY(d.y0))));
+      p.speedEditStep(d.edit, (line) => {
+        if (!line.points.length) {
+          const made = addPoint(line, item.start, wanted);
+          made.id = d.fresh;
+          return [made.id];
+        }
+        return scalePoints(line, d.ids, wanted / base) ? d.ids : null;
+      });
+      this.dragLabel = fmtSpeed(wanted);
+      this.dragSpot = { x, y: this.speedY(wanted) };
+      this.drawn = '';
+      return;
+    }
+    // a point: up and down is its speed, sideways its time
+    const dx = x - d.x0, dy = y - d.y0;
+    if (Math.abs(dx) >= AXIS_PX || (!d.freeY && Math.abs(dx) >= Math.abs(dy))) d.freeX = true;
+    if (Math.abs(dy) >= AXIS_PX || (!d.freeX && Math.abs(dy) > Math.abs(dx))) d.freeY = true;
+    const sideways = shift ? Math.abs(dx) >= Math.abs(dy) : d.freeX;
+    const upDown = shift ? !sideways : d.freeY;
+    const speed = upDown ? this.snapSpeed(roundSpeed(this.speedOfY(this.speedY(d.speed0) + dy))) : d.speed0;
+    const time = sideways ? this.pointTimeUnder(d, item, speed, this.tOf(x - d.grab)) : d.time0;
+    const changed = p.speedEditStep(d.edit, (line) => {
+      const moved = movePoint(line, d.point, time, item.start, item.end);
+      return setPointSpeed(line, d.point, speed) || moved ? [d.point] : null;
+    });
+    this.dragLabel = fmtSpeed(speed);
+    const now = p.item(d.item)?.speed?.points.find((sp) => sp.id === d.point);
+    if (changed && sideways && now) p.seekItem(d.item, now.time);
+  }
+
+  /** The speed lines of every clip: the line, its points, and the handles of the picked point. */
+  private drawSpeed(g: CanvasRenderingContext2D, L: Layout, right: number): void {
+    const top = this.laneY('speed');
+    const normal = Math.round(this.speedY(1)) + 0.5;
+    // normal speed: a dim line across the lane
+    g.strokeStyle = C.speedGuide;
+    g.beginPath();
+    g.moveTo(LABEL_W, normal);
+    g.lineTo(right, normal);
+    g.stroke();
+    const sel = this.project.sel;
+    const picked = sel?.kind === 'speed' ? sel.point : null;
+    for (const cell of L.cells) {
+      const x0 = this.xOf(cell.a), x1 = this.xOf(cell.b);
+      if (x1 < LABEL_W || x0 > right) continue;
+      const segs = cell.piece.segments;
+      const edited = !!cell.item.speed?.points.length;
+      if (edited) {
+        // the line, with the room between it and normal speed filled in
+        g.beginPath();
+        g.moveTo(x0, normal);
+        for (const s of segs) {
+          g.lineTo(this.xOf(cell.a + s.outStart), this.speedY(s.speed));
+          g.lineTo(this.xOf(cell.a + s.outEnd), this.speedY(s.speedEnd));
+        }
+        g.lineTo(x1, normal);
+        g.closePath();
+        g.fillStyle = C.speedFill;
+        g.fill();
+      }
+      g.beginPath();
+      segs.forEach((s, i) => {
+        const sx = this.xOf(cell.a + s.outStart), sy = this.speedY(s.speed);
+        if (i === 0) g.moveTo(sx, sy); else g.lineTo(sx, sy);
+        g.lineTo(this.xOf(cell.a + s.outEnd), this.speedY(s.speedEnd));
+      });
+      g.strokeStyle = edited ? C.speed : C.tick;
+      g.lineWidth = edited ? 1.5 : 1;
+      g.stroke();
+      g.lineWidth = 1;
+      if (!edited) continue;
+      // the speed of every flat stretch that has room for it
+      g.fillStyle = C.text;
+      for (const s of segs) {
+        if (s.speed !== s.speedEnd) continue;
+        const a = Math.max(LABEL_W, this.xOf(cell.a + s.outStart)), b = Math.min(right, this.xOf(cell.a + s.outEnd));
+        const text = fmtSpeed(roundSpeed(s.speed));
+        const tw = g.measureText(text).width;
+        if (b - a < tw + 10) continue;
+        const ly = this.speedY(s.speed);
+        g.fillText(text, (a + b) / 2 - tw / 2, ly - top > 14 ? ly - 7 : ly + 8);
+      }
+      g.strokeStyle = C.track;
+      for (const dot of cell.points) {
+        const px = Math.round(this.xOf(dot.t)), py = Math.round(this.speedY(dot.speed));
+        if (px < LABEL_W - 6 || px > right + 6) continue;
+        const on = dot.id === picked;
+        const r = on ? 4 : 3;
+        g.fillStyle = on ? C.hs : C.line;
+        g.fillRect(px - r, py - r, 2 * r, 2 * r);
+        g.strokeRect(px - r + 0.5, py - r + 0.5, 2 * r - 1, 2 * r - 1);
+      }
+    }
+    // the handles of the picked point: a round grip on each side that has a neighbour
+    const h = this.speedHandles();
+    if (h) {
+      const px = this.xOf(this.project.outOf(h.item.id, this.project.selectedSpeedPoint()!.point.time));
+      for (const hx of [h.in, h.out]) {
+        if (hx === null) continue;
+        g.strokeStyle = C.hs;
+        g.beginPath();
+        g.moveTo(px, h.y + 0.5);
+        g.lineTo(hx, h.y + 0.5);
+        g.stroke();
+        g.beginPath();
+        g.arc(hx, h.y + 0.5, 3, 0, Math.PI * 2);
+        g.fillStyle = C.hs;
+        g.fill();
+        g.strokeStyle = C.track;
+        g.stroke();
+      }
+    }
+  }
+
+  /** What a speed drag is setting, next to the mouse's point. */
+  private drawDragLabel(g: CanvasRenderingContext2D, right: number): void {
+    const d = this.drag;
+    if (!this.dragLabel || !d || (d.kind !== 'spoint' && d.kind !== 'sline' && d.kind !== 'sease') || !d.moved) return;
+    const top = this.laneY('speed');
+    const at = d.kind === 'sline' ? null : this.project.item(d.item)?.speed?.points.find((sp) => sp.id === d.point);
+    const x = at ? this.xOf(this.project.outOf(d.item, at.time)) : this.dragSpot?.x ?? d.x0;
+    const y = at ? this.speedY(at.speed) : this.dragSpot?.y ?? d.y0;
+    const tw = g.measureText(this.dragLabel).width;
+    const bx = clamp(Math.round(x + 9), LABEL_W + 1, right - tw - 7);
+    const by = clamp(Math.round(y - 16), top, top + SPEED_H - 13);
+    g.fillStyle = C.track;
+    g.fillRect(bx, by, Math.ceil(tw) + 6, 13);
+    g.fillStyle = C.line;
+    g.fillText(this.dragLabel, bx + 3, by + 7);
   }
 
   // ------------------------------------------------------------ keys
@@ -747,11 +1148,12 @@ export class MovieTimeline {
     // the fly camera is on: W A S D Q E move it (the camera control listens for them)
     if (p.fly && k.length === 1 && 'wasdqe'.includes(k)) return false;
     // a held key repeats: only the frame steps and the jumps go on, the rest act once
-    if (ev.repeat && k.length === 1 && k !== ',' && k !== '.') return 'jkliowqmsfcv'.includes(k);
+    if (ev.repeat && k.length === 1 && k !== ',' && k !== '.') return 'jkliowqmsfcvr'.includes(k);
     switch (k) {
       case 'f': p.setFly(!p.fly); return true;
       case 'c': p.addCameraKey(); return true;
       case 'v': if (!p.fly) p.addFovKey(); return true;
+      case 'r': p.addSpeedPoint(); return true;
       case 'j': app.shuttle(-1); return true;
       case 'k': app.shuttle(0); return true;
       case 'l': app.shuttle(1); return true;
@@ -799,7 +1201,7 @@ export class MovieTimeline {
     }
     this.lastPlayhead = playhead;
     const moving = d?.kind === 'item' && d.moved ? d : null;
-    const key = [w, dpr, this.version, this.view.a, this.view.b, playhead.toFixed(3), moving ? `${moving.id}:${moving.to}` : ''].join('|');
+    const key = [w, dpr, this.version, this.view.a, this.view.b, playhead.toFixed(3), moving ? `${moving.id}:${moving.to}` : '', this.dragLabel].join('|');
     if (key === this.drawn) return;
     this.drawn = key;
     const pw = Math.round(w * dpr), ph = Math.round(HEIGHT * dpr);
@@ -821,12 +1223,12 @@ export class MovieTimeline {
     g.fillRect(LABEL_W, TRACK_Y, right - LABEL_W, TRACK_H);
     g.fillStyle = C.label;
     g.fillText('Clips', 4, TRACK_Y + TRACK_H / 2);
-    for (const type of EFFECT_ORDER) {
-      const y = this.laneY(type);
+    for (const lane of LANES) {
+      const y = this.laneY(lane);
       g.fillStyle = C.lane;
-      g.fillRect(LABEL_W, y, right - LABEL_W, LANE_H);
+      g.fillRect(LABEL_W, y, right - LABEL_W, laneHeight(lane));
       g.fillStyle = C.label;
-      g.fillText(LANE_LABEL[type], 4, y + LANE_H / 2);
+      g.fillText(LANE_LABEL[lane], 4, y + laneHeight(lane) / 2);
     }
 
     // everything in movie time is cut off at the edges of the plot
@@ -837,7 +1239,9 @@ export class MovieTimeline {
     this.drawClips(g, L, right, moving?.id ?? null);
     this.drawMarks(g, L, right);
     this.drawBars(g, L, right);
+    this.drawSpeed(g, L, right);
     this.drawRange(g, right);
+    this.drawDragLabel(g, right);
     if (moving && moving.to !== null) this.drawDropLine(g, this.xOf(this.dropTime(L, moving.id, moving.to)));
     g.restore();
 

@@ -29,3 +29,7 @@
 .et-keys .et-key-fov { flex: 1 1 auto; }
 .et-panel .et-fov-field > label { width: 74px; }
 .et-panel .et-fov { flex: none; width: 54px; height: 20px; font-variant-numeric: tabular-nums; }
+
+/* the picked clip's speed line */
+.et-panel .et-speed { margin-top: 6px; }
+.et-panel .et-speed-warn { color: var(--BrightControlText); }

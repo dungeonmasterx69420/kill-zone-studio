@@ -11,6 +11,7 @@ import { messageBox } from '../ui/widgets.ts';
 import type { StudioApp } from './app.ts';
 import { downloadDemo, fetchDemoSidecar } from './api.ts';
 import { loadModule } from './modules.ts';
+import { readInterp } from './netcvars.ts';
 
 /** sidecar: a "<name>.studio.json" dropped together with the demo file. */
 export type DemoSource = { kind: 'server'; entry: DemoEntry } | { kind: 'file'; file: File; sidecar?: File };
@@ -111,12 +112,18 @@ export async function openDemo(app: StudioApp, src: DemoSource): Promise<boolean
       `${tl.players.length} players, ${tl.rounds.length} rounds, ${tl.kills.length} kills, ${(tl.info.endTime - tl.info.startTime).toFixed(0)} s` +
       `${tl.info.cutOff ? ', cut off' : ''}${tl.info.skippedBytes ? `, ${tl.info.skippedBytes} damaged bytes skipped` : ''}`);
 
+    // other players are drawn as far behind as the viewer's own game draws them
+    tl.setInterp?.(await readInterp(app.fs));
+
     // 3. map
     let mapProblem: string | null = null;
     dlg.set(`Loading the map ${tl.info.mapName}...`, 0, 3, STEPS);
     try {
       const mapMod = await loadModule('map');
-      map = await mapMod.loadMap(app.fs, tl.info.mapName, (f) => { if (!cancelled) dlg.set(`Loading the map ${tl.info.mapName}...`, f, 3, STEPS); });
+      // lights the server has switched off stay dark: the patterns the demo starts with
+      const lightStyles = new Map<number, string>();
+      for (const s of tl.lightStyles ?? []) if (!lightStyles.has(s.style)) lightStyles.set(s.style, s.pattern);
+      map = await mapMod.loadMap(app.fs, tl.info.mapName, (f) => { if (!cancelled) dlg.set(`Loading the map ${tl.info.mapName}...`, f, 3, STEPS); }, { lightStyles });
     } catch (err) {
       mapProblem = `Map ${tl.info.mapName} not shown: ${errorText(err)}`;
       dlg.warn(mapProblem);

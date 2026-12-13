@@ -70,7 +70,14 @@ export type GameMsg =
   | { t: number; k: 'sendaudio'; sender: number; code: string }
   | { t: number; k: 'bombdrop'; origin: [number, number, number]; planted: number }
   | { t: number; k: 'bombpickup' }
-  | { t: number; k: 'bartime'; seconds: number }
+  /** start: BarTime2's share already done, in percent */
+  | { t: number; k: 'bartime'; seconds: number; start?: number }
+  /** the recorder took damage: armor and health lost, where it came from */
+  | { t: number; k: 'damage'; armor: number; taken: number; from: [number, number, number] }
+  /** HudTextArgs: a hint line of the game by the name of its string, with arguments */
+  | { t: number; k: 'hint'; token: string; args: string[] }
+  /** ServerName: the scoreboard's title (some servers send a new one every round) */
+  | { t: number; k: 'servername'; name: string }
   | { t: number; k: 'spechealth2'; health: number; slot: number }
   | { t: number; k: 'spechealth'; health: number }
   /** health NaN / money NaN: the server hides the value from the recorder (sent as -1).
@@ -183,8 +190,14 @@ export interface RawDemo {
   effects: RawEffect[];
   chat: RawChat[];
   screenFades: { time: number; duration: number; hold: number; flags: number; color: [number, number, number, number] }[];
+  /** svc_lightstyle: the brightness pattern of a light style ("m" = normal, "a" = off). */
+  lightStyles: { time: number; style: number; pattern: string }[];
   weaponAnims: { time: number; sequence: number; body: number }[];
-  corpses: { time: number; model: string; origin: [number, number, number]; angles: [number, number, number]; sequence: number; team: number; slot: number }[];
+  corpses: { time: number; model: string; origin: [number, number, number]; angles: [number, number, number]; sequence: number; body?: number; team: number; slot: number }[];
+  /** Latency per player as the server reported it (svc_pings), changes only: [time, slot, milliseconds]. */
+  pings: [number, number, number][];
+  /** The recorder's scoreboard key going down and up ("+showscores" / "-showscores" command frames). */
+  scoreKeys: { time: number; down: boolean }[];
   errors: number;
   issues: ParseIssue[];
   userMsgErrors: number;
@@ -386,8 +399,12 @@ export class DemoParser {
   protected effects: RawEffect[] = [];
   protected chat: RawDemo['chat'] = [];
   protected screenFades: RawDemo['screenFades'] = [];
+  protected lightStyles: RawDemo['lightStyles'] = [];
   protected weaponAnims: RawDemo['weaponAnims'] = [];
   protected corpses: RawDemo['corpses'] = [];
+  protected pings: RawDemo['pings'] = [];
+  protected lastPing: number[] = [];
+  protected scoreKeys: RawDemo['scoreKeys'] = [];
   protected errors = 0;
   protected issues: ParseIssue[] = [];
   protected userMsgErrors = 0;
@@ -671,7 +688,7 @@ export class DemoParser {
           case 0: case 1:
             this.netFrame(q, time);
             break;
-          case 3: break;   // console command
+          case 3: this.ownCommand(q, time); break;   // console command
           case 4: {
             const fov = this.dv.getFloat32(q + 28, true);
             if (fov > 0 && fov < 180) this.lastOwnFov = fov;
@@ -820,7 +837,7 @@ export class DemoParser {
           case 9: m.str(); break;
           case 10: m.skip(6); break;
           case 11: this.svcServerInfo(); break;
-          case 12: m.u8(); m.str(); break;
+          case 12: { const style = m.u8(); this.lightStyles.push({ time, style, pattern: m.str() }); break; }
           case 13: this.svcUserInfo(time); break;
           case 14: this.svcDeltaDescription(); break;
           case 15: this.svcClientData(fi); break;
@@ -939,11 +956,34 @@ export class DemoParser {
     this.skyName = m.str();
   }
 
+  /** svc_pings: per player a 5 bit index (slot - 1), 12 bits of latency in milliseconds, 7 bits of loss. */
   protected svcPings(): void {
     const m = this.m;
     m.startBits();
-    while (m.bit1()) m.bits(5 + 12 + 7);
+    while (m.bit1()) {
+      const slot = m.bits(5) + 1;
+      const ping = m.bits(12);
+      m.bits(7);
+      if (this.lastPing[slot] !== ping) {
+        this.lastPing[slot] = ping;
+        this.pings.push([this.inPlayback ? this.frameTimeNow : -Infinity, slot, ping]);
+      }
+    }
     m.endBits();
+  }
+
+  /** A command frame of the demo (what the recorder's keys ran): only the scoreboard key is kept. */
+  protected ownCommand(q: number, time: number): void {
+    if (!this.inPlayback) return;
+    const b = this.b;
+    // "+showscores" / "-showscores", possibly with the key number the game adds after a space
+    const sign = b[q];
+    if (sign !== 0x2b && sign !== 0x2d) return;
+    const word = 'showscores';
+    for (let i = 0; i < word.length; i++) if (b[q + 1 + i] !== word.charCodeAt(i)) return;
+    const end = b[q + 1 + word.length];
+    if (end !== 0 && end !== 0x20) return;
+    this.scoreKeys.push({ time, down: sign === 0x2b });
   }
 
   protected svcSpawnStatic(): void {
@@ -1070,6 +1110,7 @@ export class DemoParser {
         // the last one of the signon, else the first one after it
         const name = m.str().trim();
         if (name && (!this.inPlayback || !this.serverNameMsg)) this.serverNameMsg = name;
+        if (name) msgs.push({ t, k: 'servername', name });
         break;
       }
       case 'Health': this.hud.health.push([t, m.u8()]); break;
@@ -1107,6 +1148,28 @@ export class DemoParser {
       }
       case 'BombPickup': msgs.push({ t, k: 'bombpickup' }); break;
       case 'BarTime': msgs.push({ t, k: 'bartime', seconds: m.i16() }); break;
+      case 'BarTime2': {
+        const seconds = m.i16();
+        msgs.push({ t, k: 'bartime', seconds, start: m.i16() });
+        break;
+      }
+      // armor lost, health lost, damage type bits, where it came from
+      case 'Damage': {
+        const armor = m.u8(), taken = m.u8();
+        m.i32();
+        msgs.push({ t, k: 'damage', armor, taken, from: [m.coord(), m.coord(), m.coord()] });
+        break;
+      }
+      // name of the string, a flag, the number of arguments, the arguments
+      case 'HudTextArgs': {
+        const token = m.str();
+        m.u8();
+        const n = m.left() > 0 ? Math.min(4, m.u8()) : 0;
+        const args: string[] = [];
+        for (let i = 0; i < n && m.left() > 0; i++) args.push(m.str());
+        msgs.push({ t, k: 'hint', token, args });
+        break;
+      }
       case 'StatusIcon': {
         const status = m.u8();
         const nm = m.str();
@@ -1156,10 +1219,10 @@ export class DemoParser {
         const a: [number, number, number] = [m.coord(), m.coord(), m.coord()];
         m.i32(); // delay
         const sequence = m.u8();
-        m.u8(); // class id
+        const body = m.u8();   // the dead player's body value: 1 = bomb pack or defuse kit on his back
         const team = m.u8();
         const slot = m.u8();
-        this.corpses.push({ time: t, model, origin: o, angles: a, sequence, team, slot });
+        this.corpses.push({ time: t, model, origin: o, angles: a, sequence, body, team, slot });
         break;
       }
       case 'Brass': {
@@ -1814,8 +1877,11 @@ export class DemoParser {
       effects: this.effects,
       chat: this.chat,
       screenFades: this.screenFades,
+      lightStyles: this.lightStyles,
       weaponAnims: this.weaponAnims,
       corpses: this.corpses,
+      pings: this.pings,
+      scoreKeys: this.scoreKeys,
       errors: this.errors,
       issues: this.issues,
       userMsgErrors: this.userMsgErrors,

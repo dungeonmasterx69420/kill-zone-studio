@@ -78,7 +78,7 @@ export interface FovKey {
 
 /**
  * An effect of a movie item over the demo span [start, end]. Where two effects of the same type
- * overlap, the one later in the list wins, except speed where the slowest wins.
+ * overlap, the one later in the list wins. Speed is not an effect: an item has one speed line.
  *
  * An effect with keys (a camera path, a field of view effect) with two or more keys spans from its
  * first key to its last, and start / end follow the keys. With one key it holds that key's value
@@ -91,9 +91,6 @@ export type HighlightEffect = { id: string; start: number; end: number } & (
    *  and 90 outside the span. It multiplies with a scope's own zoom. A path camera has its field
    *  of view in its own keys, so this does nothing while one is on. */
   | { type: 'fov'; keys: FovKey[] }
-  /** Play the span at `speed` (0.1 .. 4; < 1 = slow motion). ramp = demo seconds at each edge over
-   *  which the speed eases from 1 to `speed` and back (0 = hard change). */
-  | { type: 'speed'; speed: number; ramp: number }
   /** Show (true) or hide (false) parts of the HUD during the span. hud = health, armour, money,
    *  ammo, timer; killFeed = kill messages top right; crosshair = crosshair and scope overlay. */
   | { type: 'hud'; hud: boolean; killFeed: boolean; crosshair: boolean }
@@ -107,6 +104,35 @@ export type HighlightEffect = { id: string; start: number; end: number } & (
 export type KeyedEffect = EffectOf<'fov'> | (EffectOf<'camera'> & { mode: 'path'; keys: CameraKey[] });
 
 export type EffectOf<T extends EffectType> = Extract<HighlightEffect, { type: T }>;
+
+// ---------------------------------------------------------------- the speed line
+
+/** One point of an item's speed line: the speed the item plays at, at a demo time. */
+export interface SpeedPoint {
+  /** "sp-<random>", unique inside its line. */
+  id: string;
+  time: number;
+  /** Demo seconds per second of video: 0.1 .. 4, 1 = normal, less = slow motion. */
+  speed: number;
+  /** The handles: demo seconds over which the speed eases into the point (before it) and out of
+   *  it (after it) on the way from and to its neighbours. 0 at both ends of a stretch makes the
+   *  stretch a straight ramp. */
+  easeIn: number;
+  easeOut: number;
+}
+
+/**
+ * The speed of a movie item over demo time: the line through its points (src/clips/speed.ts).
+ * Before the first point the item plays at the first point's speed, after the last at the last
+ * point's; no points is normal speed. Two points at the same time are a hard change.
+ */
+export interface SpeedLine {
+  /** In time order. */
+  points: SpeedPoint[];
+  /** An edit of the line leaves the item as long on screen as it was: the speeds of the points
+   *  that are not being edited make up for it (keepLength in ./speedline.ts). */
+  keepLength: boolean;
+}
 
 // ---------------------------------------------------------------- the movie
 
@@ -146,6 +172,8 @@ export interface MovieItem {
   end: number;
   /** Effects, in demo time. The parts inside [start, end] show. */
   effects: HighlightEffect[];
+  /** The speed line, in demo time (missing: normal speed). The part inside [start, end] plays. */
+  speed?: SpeedLine;
   /** How the item comes in after the one before it (ignored for the first item). */
   transitionIn: StitchTransition;
 }
@@ -165,7 +193,7 @@ export interface Movie {
 
 /** The edit a clip takes with it while it is not on the timeline (edits made in 1.x, or the edits
  *  of an exported demo): the items it becomes when it is added to the movie. */
-export type DraftItem = Pick<MovieItem, 'start' | 'end' | 'effects'>;
+export type DraftItem = Pick<MovieItem, 'start' | 'end' | 'effects' | 'speed'>;
 
 // ---------------------------------------------------------------- render job (input of src/clips/)
 
@@ -182,6 +210,8 @@ export interface RenderClip {
   killTimes: number[];
   /** The item's effects; the engine uses the parts inside [demoStart, demoEnd]. */
   effects: HighlightEffect[];
+  /** The item's speed line (missing: normal speed). */
+  speed?: SpeedLine;
   /** How this clip comes in after the one before it (ignored for the first clip). */
   transitionIn: { type: StitchTransition; duration: number };
 }

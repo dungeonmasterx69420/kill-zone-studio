@@ -1,7 +1,7 @@
 // HUD module entry: loadHud(fs) -> CsHud (see src/contract/modules.ts).
 import type { GameFS } from '../core/gamefs.ts';
 import type { CsHud } from '../contract/modules.ts';
-import { CsHudImpl, type HudConfig, type ScopeArcs } from './hud.ts';
+import { CsHudImpl, type HudConfig, type HudImages, type ScopeArcs } from './hud.ts';
 import { HudSprites, type RGB } from './sprites.ts';
 import { readCvars, readLocalization } from './formats.ts';
 import { decodeTga } from '../formats/tga.ts';
@@ -29,10 +29,8 @@ export async function loadHudConfig(fs: GameFS): Promise<HudConfig> {
     crosshairSize: size === 'small' || size === 'medium' || size === 'large' ? size : 'auto',
     crosshairTranslucent: num('cl_crosshair_translucent', 1) !== 0,
     dynamicCrosshair: num('cl_dynamiccrosshair', 1) !== 0,
-    // The game default is 6 s; a real CS 1.6 frame (1280x960) shows 6 s (a kill 12 s old is gone).
-    // The user's own config has hud_deathnotice_time 15: pass { deathNoticeTime: userDeathNoticeTime }
-    // to loadHud to use it.
-    deathNoticeTime: 6,
+    // How long a kill feed line stays is the player's own setting (the game's default is 6 s).
+    deathNoticeTime: Math.max(1, num('hud_deathnotice_time', 6)),
     userDeathNoticeTime: Math.max(1, num('hud_deathnotice_time', 6)),
     conColor: parseRgb(cv.get('con_color'), [255, 180, 30]),
     sayTextTime: Math.max(1, num('hud_saytext_time', 5)),
@@ -66,15 +64,41 @@ async function loadScopeArcs(fs: GameFS): Promise<ScopeArcs | null> {
   return out as ScopeArcs;
 }
 
+function tgaCanvas(bytes: Uint8Array): HTMLCanvasElement | null {
+  const img = decodeTga(bytes);
+  const c = document.createElement('canvas');
+  c.width = img.width;
+  c.height = img.height;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  const data = g.createImageData(img.width, img.height);
+  data.data.set(img.rgba);
+  g.putImageData(data, 0, 0);
+  return c;
+}
+
+/** The stopwatch of the spectator panel (gfx/vgui/timer.tga); the panel is drawn without it when the file is missing. */
+async function loadHudImages(fs: GameFS): Promise<HudImages> {
+  let timer: HTMLCanvasElement | null = null;
+  try {
+    const bytes = await fs.read('gfx/vgui/timer.tga');
+    if (bytes) timer = tgaCanvas(bytes);
+  } catch (e) {
+    console.warn(`[hud] gfx/vgui/timer.tga unreadable: ${(e as Error).message}`);
+  }
+  return { timer };
+}
+
 /** Load the HUD sprites, strings and the user's crosshair settings from the game files. */
 export async function loadHud(fs: GameFS, config?: Partial<HudConfig>): Promise<CsHud & CsHudImpl> {
-  const [sprites, loc, cfg, scope] = await Promise.all([
+  const [sprites, loc, cfg, scope, images] = await Promise.all([
     HudSprites.load(fs),
     fs.read('resource/cstrike_english.txt'),
     loadHudConfig(fs),
     loadScopeArcs(fs),
+    loadHudImages(fs),
   ]);
   const strings = loc ? readLocalization(loc) : new Map<string, string>();
   if (!loc) console.warn('[hud] resource/cstrike_english.txt missing; round messages use their key names');
-  return new CsHudImpl(sprites, strings, { ...cfg, ...config }, scope);
+  return new CsHudImpl(sprites, strings, { ...cfg, ...config }, scope, images);
 }

@@ -7,6 +7,7 @@ import type { GameMsg, RawDemo } from './parser.ts';
 import { ENT_BLOCK } from './data.ts';
 import type { EntData, HudData, RoundClockData, Series, TLData, TrackData } from './data.ts';
 import { bsearchLE, seriesAt } from './util.ts';
+import { buildHudExtra, chatSenderColours } from './hudextra.ts';
 
 // ------------------------------------------------------------------ small helpers
 
@@ -751,15 +752,16 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
   }
   for (const c of raw.corpses) {
     const mdl = c.model.includes('/') ? c.model : `models/player/${c.model}/${c.model}.mdl`;
-    effects.push({ time: c.time, type: 'corpse', origin: c.origin, slot: c.slot, data: { model: mdl, sequence: c.sequence, yaw: c.angles[1], slot: c.slot, team: c.team } });
+    effects.push({ time: c.time, type: 'corpse', origin: c.origin, slot: c.slot, data: { model: mdl, sequence: c.sequence, yaw: c.angles[1], slot: c.slot, team: c.team, body: c.body ?? 0 } });
   }
   effects.sort((a, b) => a.time - b.time);
 
   // -------------------------------------------------------------- chat, fades
   const chat: ChatEvent[] = [];
+  const senderColour = chatSenderColours(msgs, maxc);
   for (const c of raw.chat) {
     if (c.fmt === '#Cstrike_Name_Change' || !c.text.trim()) continue;
-    const ev: ChatEvent = { time: c.time, slot: c.slot, text: c.text, teamOnly: /_(CT|T|Spec)(_Dead)?$/.test(c.fmt), dead: /Dead/.test(c.fmt) };
+    const ev: ChatEvent = { time: c.time, slot: senderColour(c.slot, c.time), text: c.text, teamOnly: /_(CT|T|Spec)(_Dead)?$/.test(c.fmt), dead: /Dead/.test(c.fmt) };
     if (c.raw) ev.raw = true;
     if (c.spans) ev.spans = c.spans;
     else if (c.fmt === '#Cstrike_Chat_AllSpec') {
@@ -939,6 +941,7 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
     effects,
     chat,
     screenFades,
+    lightStyles: raw.lightStyles,
     bombEvents,
     resources: raw.resources,
     frameTime: ft,
@@ -960,6 +963,7 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
     hltvFov,
     teamScore: scoreT.length || scoreCT.length ? { T: makeSeries(scoreT), CT: makeSeries(scoreCT) } : null,
     hud,
+    hudExtra: buildHudExtra(raw, msgs, t0, tEnd),
     stats: {
       parseMs, errors: raw.errors, userMsgErrors: raw.userMsgErrors, missingDeltaBase: raw.missingDeltaBase,
       shotsReassigned, shotsDropped, soundsReassigned, fakeEntityNumbers: fakeIds.size,

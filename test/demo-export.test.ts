@@ -52,24 +52,27 @@ test('sidecar: times move to the new demo and come back as a clip with its items
       { start: 97, end: 99, effects: [] },
       { start: 102, end: 106, effects: [
         { id: 'e1', type: 'xray', start: 102.5, end: 103.5, strength: 1, look: 'flash' },
-        { id: 'e2', type: 'speed', start: 103, end: 104, speed: 0.5, ramp: 0.2 },
         { id: 'e3', type: 'camera', mode: 'path', slot: 3, start: 104, end: 105.5, keys: [
           { id: 'k1', time: 104, origin: [1, 2, 3], angles: [0, 90, 0], fov: 90 }, { id: 'k2', time: 105.5, origin: [4, 5, 6], angles: [10, 0, 0], fov: 60 },
         ] },
         { id: 'e4', type: 'fov', start: 102, end: 103, keys: [{ id: 'k1', time: 102, fov: 90 }, { id: 'k2', time: 103, fov: 45 }] },
-      ] as HighlightEffect[] },
+      ] as HighlightEffect[],
+      speed: { keepLength: true, points: [
+        { id: 'p1', time: 103, speed: 1, easeIn: 0.1, easeOut: 0.05 }, { id: 'p2', time: 103.2, speed: 0.5, easeIn: 0.15, easeOut: 0.1 },
+      ] } },
     ],
   };
   const range = demoRangeOf(part.items);
   const s = makeSidecar(part, 'match.dem', range, 96.5);
-  assert.equal(s.version, 3);
+  assert.equal(s.version, 4);
   assert.equal(s.sourceDemo, 'match.dem');
   assert.deepEqual(s.sourceRange, [97, 106]);
   assert.equal(s.hasCuts, true);
   assert.equal(s.clip.start, 0.5);
   assert.deepEqual(s.items.map((p) => [p.start, p.end]), [[0.5, 2.5], [5.5, 9.5]]);
-  assert.deepEqual(s.effectsList, ['xray', 'speed', 'camera', 'fov']);
-  assert.equal(part.items[1].effects[2].start, 104, 'the clip itself is not changed');
+  assert.deepEqual(s.effectsList, ['xray', 'camera', 'fov', 'speed']);
+  assert.equal(part.items[1].effects[1].start, 104, 'the clip itself is not changed');
+  assert.equal(part.items[1].speed!.points[0].time, 103);
   const back = readSidecar(JSON.parse(JSON.stringify(s)));
   assert.ok(back, 'reads back from JSON');
   const got = partFromSidecar(back, 0, 20);
@@ -79,10 +82,15 @@ test('sidecar: times move to the new demo and come back as a clip with its items
   assert.deepEqual(got.clip.kills.map((k) => k.time), [3.5, 7.5]);
   assert.deepEqual(got.items.map((p) => [p.start, p.end, p.effects.map((e) => [e.type, e.start, e.end])]), [
     [0.5, 2.5, []],
-    [5.5, 9.5, [['xray', 6, 7], ['speed', 6.5, 7.5], ['camera', 7.5, 9], ['fov', 5.5, 6.5]]],
+    [5.5, 9.5, [['xray', 6, 7], ['camera', 7.5, 9], ['fov', 5.5, 6.5]]],
   ]);
+  // the speed line moves with the item: the same speeds and handles at the new demo's times
+  assert.equal(got.items[0].speed, undefined);
+  assert.deepEqual(got.items[1].speed, { keepLength: true, points: [
+    { id: 'p1', time: 6.5, speed: 1, easeIn: 0.1, easeOut: 0.05 }, { id: 'p2', time: 6.7, speed: 0.5, easeIn: 0.15, easeOut: 0.1 },
+  ] });
   // the keys of a path and of a field of view effect move with them; places stay
-  const [, , path, fov] = got.items[1].effects;
+  const [, path, fov] = got.items[1].effects;
   assert.ok(path.type === 'camera' && path.mode === 'path' && fov.type === 'fov');
   assert.deepEqual(path.keys!.map((k) => [k.time, k.origin, k.fov]), [[7.5, [1, 2, 3], 90], [9, [4, 5, 6], 60]]);
   assert.deepEqual(fov.keys.map((k) => [k.time, k.fov]), [[5.5, 90], [6.5, 45]]);
@@ -103,6 +111,21 @@ test('sidecar: one written by 1.2 gets its zoom as field of view keys and its fr
   assert.ok(z.type === 'fov' && f.type === 'camera' && f.mode === 'path');
   assert.deepEqual(z.keys.map((k) => k.time), [8, 8.5, 11.5, 12]);
   assert.deepEqual([f.start, f.end, f.keys!.length, f.keys![0].origin], [13, 15, 1, [1, 2, 3]]);
+});
+
+test('sidecar: one written by 1.3 gets its speed effect as a speed line', () => {
+  const part = rawPart(hl());
+  const s = makeSidecar(part, 'a.dem', demoRangeOf(part.items), 90);
+  const old = {
+    ...s, version: 3, effectsList: ['xray', 'speed'],
+    items: [{ start: 7, end: 16, effects: [
+      { id: 'x', type: 'xray', start: 8, end: 9, strength: 1, look: 'steady' },
+      { id: 's', type: 'speed', start: 10, end: 12, speed: 0.25, ramp: 0 },
+    ] }],
+  };
+  const got = partFromSidecar(readSidecar(JSON.parse(JSON.stringify(old)))!, 0, 20);
+  assert.deepEqual(got.items[0].effects.map((e) => e.type), ['xray']);
+  assert.deepEqual(got.items[0].speed!.points.map((p) => [p.time, p.speed]), [[10, 1], [10, 0.25], [12, 0.25], [12, 1]]);
 });
 
 test('sidecar: one written by 1.x comes back with its pieces as items', () => {
@@ -129,7 +152,7 @@ test('sidecar: other JSON is not taken for one', () => {
   const part = rawPart(hl());
   const s = makeSidecar(part, 'a.dem', demoRangeOf(part.items), 90);
   assert.equal(readSidecar({ ...s, clip: { ...s.clip, end: -1 } }), null);
-  assert.equal(readSidecar({ ...s, version: 4 }), null);
+  assert.equal(readSidecar({ ...s, version: 5 }), null);
   assert.deepEqual(partFromSidecar(readSidecar({ ...s, items: [] })!, 0, 20).items.length, 1, 'no items: the clip raw');
 });
 

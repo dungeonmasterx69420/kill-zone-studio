@@ -76,7 +76,7 @@ test('split makes two items; both keep an effect that crosses the split', () => 
   const m = emptyMovie();
   const h = hl();
   const [it] = addClip(m, h);
-  it.effects.push(makeEffect('fov', h, 99, 104, null), makeEffect('xray', h, 97.5, 98.5, null), makeEffect('speed', h, 104.5, 105.5, null));
+  it.effects.push(makeEffect('fov', h, 99, 104, null), makeEffect('xray', h, 97.5, 98.5, null), makeEffect('hud', h, 104.5, 105.5, null));
   const mk = addMarker(m, it.id, 103)!;
   assert.equal(splitItem(m, it.id, 97.05), null, 'too close to the start');
   assert.equal(splitItem(m, it.id, 105.95), null, 'too close to the end');
@@ -84,7 +84,7 @@ test('split makes two items; both keep an effect that crosses the split', () => 
   const second = splitItem(m, it.id, 101)!;
   assert.deepEqual(m.items.map((x) => [x.start, x.end]), [[97, 101], [101, 106]]);
   assert.deepEqual(it.effects.map((e) => e.type), ['fov', 'xray']);
-  assert.deepEqual(second.effects.map((e) => e.type), ['fov', 'speed']);
+  assert.deepEqual(second.effects.map((e) => e.type), ['fov', 'hud']);
   assert.notEqual(second.effects[0].id, it.effects[0].id, 'the copy has its own id');
   assert.deepEqual([second.effects[0].start, second.effects[0].end], [99, 104], 'the effect keeps its span');
   assert.equal(second.transitionIn, 'cut');
@@ -146,8 +146,6 @@ test('new effects start with their settings; the camera picks the victim in rang
   assert.ok(z.type === 'fov');
   assert.deepEqual(z.keys.map((k) => [k.time, k.fov]), [[99, 90], [99.3, 60], [100.7, 60], [101, 90]], 'in, hold, out');
   assert.ok(validEffect(z));
-  const s = makeEffect('speed', h, 99, 101, null);
-  assert.ok(s.type === 'speed' && s.speed < 1);
   const u = makeEffect('hud', h, 99, 101, null);
   assert.ok(u.type === 'hud' && !u.hud && !u.killFeed && !u.crosshair);
   const c = makeEffect('camera', h, 103, 105, null);
@@ -202,10 +200,14 @@ test('a clip by itself is its rough cut raw, or the items of its edit', () => {
   const raw = jobForClip(h, null, DEFAULT_OUTPUT, 'x.dem');
   assert.equal(raw.name, 'rook round 4 2K');
   assert.deepEqual(raw.clips.map((c) => [c.demoStart, c.demoEnd, c.effects.length]), [[98, 105, 0]]);
-  const fx = makeEffect('speed', h, 99, 100, null);
-  const cut = jobForClip(h, [{ start: 98, end: 100, effects: [fx] }, { start: 103, end: 105, effects: [] }], DEFAULT_OUTPUT, 'x.dem');
+  const fx = makeEffect('xray', h, 99, 100, null);
+  const line = { points: [{ id: 'p', time: 98, speed: 0.5, easeIn: 0, easeOut: 0 }], keepLength: false };
+  const cut = jobForClip(h, [{ start: 98, end: 100, effects: [fx], speed: line }, { start: 103, end: 105, effects: [] }], DEFAULT_OUTPUT, 'x.dem');
   assert.deepEqual(cut.clips.map((c) => [c.demoStart, c.demoEnd, c.effects.length, c.transitionIn.type]), [[98, 100, 1, 'cut'], [103, 105, 0, 'cut']]);
   assert.equal(new Set(cut.clips.map((c) => c.id)).size, 2);
+  assert.deepEqual(cut.clips.map((c) => c.speed), [line, undefined], 'a piece takes its speed line along');
+  assert.notEqual(cut.clips[0].speed, line, 'as a copy');
+  near(planJob(cut).duration, 4 + 2);
 });
 
 // ------------------------------------------------------------------ keys

@@ -10,8 +10,11 @@ import { TEAM_RGB } from '../core/goldsrc.ts';
 import type { StudioCache } from './studio/cache.ts';
 import { StudioInstance } from './studio/gpu.ts';
 import type { StudioGpuModel } from './studio/gpu.ts';
-import { corpseBones, isDeathSequence, playerBones, weaponBones } from './studio/animate.ts';
-import { attachmentPosition } from './studio/bones.ts';
+import type { StudioModel } from '../formats/mdl.ts';
+import { corpseBones, isDeathSequence, playerBones, weaponBones, SEQUENCE_BLEND_TIME } from './studio/animate.ts';
+import type { PlayerPoseExt } from './studio/animate.ts';
+import { attachmentPosition, estimateFrame } from './studio/bones.ts';
+import { playerGait } from './gait.ts';
 import type { ModelLighting, StudioLight } from './light.ts';
 import { newStudioLight } from './light.ts';
 
@@ -99,6 +102,34 @@ export function playerModelPath(ps: PlayerState, tl: DemoTimeline | null, time: 
   if (!m) m = ps.team === 'CT' ? 'urban' : ps.team === 'T' ? 'terror' : user || fromIndex;
   if (!m) return ps.model && ps.model.toLowerCase().endsWith('.mdl') ? ps.model : null;
   return `models/player/${m}/${m}.mdl`;
+}
+
+const gaitOut = { bodyYaw: 0, blendYaw: 127, frame: 0 };
+const oldOut = { sequence: 0, frame: 0, weight: 0 };
+const change = new Float64Array(5);
+const poseExt: PlayerPoseExt = {};
+
+/**
+ * What the game's client works out itself when it draws a player: the state of his legs and the
+ * blend from the sequence he just left. Null when the timeline cannot tell (the caller then gets
+ * the plain pose).
+ */
+export function playerPoseExt(tl: DemoTimeline | null, ps: PlayerState, time: number, model: StudioModel): PlayerPoseExt | undefined {
+  if (!tl) return undefined;
+  poseExt.gait = playerGait(tl, ps.slot, model, time, gaitOut) ? gaitOut : undefined;
+  poseExt.old = undefined;
+  if (tl.sequenceChange?.(ps.slot, time, SEQUENCE_BLEND_TIME, change)) {
+    const seq = model.sequences[change[0]];
+    const weight = 1 - (time - (change[4] + 0.01)) / SEQUENCE_BLEND_TIME;
+    if (seq && weight > 0) {
+      oldOut.sequence = change[0];
+      // the pose the old sequence had when the new one arrived
+      oldOut.frame = estimateFrame(seq, change[1], change[2], change[3], change[4]);
+      oldOut.weight = Math.min(1, weight);
+      poseExt.old = oldOut;
+    }
+  }
+  return poseExt;
 }
 
 function teamRgb(team: Team): [number, number, number] {
@@ -200,7 +231,7 @@ export class PlayerRenderer {
       s.bodyPath = path;
       const body = s.body;
       body.configure(ps.body, ps.skin, ps.renderMode);
-      const info = playerBones(gpu.model, ps, time, body.bones);
+      const info = playerBones(gpu.model, ps, time, body.bones, playerPoseExt(tl, ps, time, gpu.model));
       fr.lighting.light(ps.origin, this.light);
       body.setLight(this.light.ambient, this.light.shade, this.light.dir, this.light.color);
       const xc = teamRgb(ps.team);

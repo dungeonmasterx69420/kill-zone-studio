@@ -142,13 +142,19 @@ export interface HudOptions {
   chat?: boolean;           // chat lines; missing = drawn with the kill feed (highlight videos pass false)
   crosshair: boolean;
   scoreboard: boolean;      // CS 1.6 scoreboard (Tab)
+  /** Draw the scoreboard at the times the recording player had it open (client demos); missing = off. */
+  recordedScoreboard?: boolean;
   spectatorBars: boolean;   // the black top/bottom bars of CS 1.6 spectator mode with the watched player's name
   radar?: boolean;          // CS 1.6 radar top-left with every living player in team colours; missing = off
   scale: number;            // 1 = 640-res sprites drawn as in game at the output height
 }
 
 export interface CsHud {
-  /** Draw the in-game HUD for `watched` at `time` onto a 2D canvas of the given size (cleared by the caller). */
+  /**
+   * Draw the in-game HUD for `watched` at `time` onto a 2D canvas of the given size. The canvas
+   * should hold the frame the HUD belongs to: the game adds its HUD sprites to the picture, so they
+   * come out as in the game only on top of it (on an empty canvas they are drawn alone).
+   */
   draw(ctx: CanvasRenderingContext2D, width: number, height: number, tl: DemoTimeline, time: number, watched: number, opts: HudOptions): void;
   /** Weapon kill icon from hud.txt ("d_ak47"), coloured; for UI lists. null if unknown. */
   killIcon(weapon: string, headshot?: boolean): HTMLCanvasElement | null;

@@ -22,7 +22,8 @@ from them, with optional editing tools. It looks like CS 1.6's own menus (VGUI2 
   person chase, free camera.
 - X-ray toggle: players through walls in team colours (CS2 style glow).
 - CS 1.6 HUD drawn from the game's own sprites: health, armor, clock, money, ammo, kill feed with
-  weapon icons, crosshair, round-end text, scoreboard.
+  weapon icons, crosshair, chat and radio lines, the game's centre messages, plant and defuse bar,
+  damage marks, spectator panel, scoreboard.
 - Playback bar like the CS2 demo viewer: play/pause, speed 0.25x-8x, previous/next round,
   previous/next kill, a round strip (one cell per round, winner colour, the watched player's kills
   as marks with 3K/4K/ACE badges); click a round to jump to its start (end of freeze time).
@@ -41,24 +42,27 @@ from them, with optional editing tools. It looks like CS 1.6's own menus (VGUI2 
   - Edit (`src/edit/`): the movie timeline (`timeline.ts`) shows the kept clips one after another
     in movie time. It is magnetic: positions come from the render plan, so after a split, trim,
     delete or reorder everything closes up, and an item's effects and markers move with it. Under
-    the clips, one lane per effect type (camera, field of view, speed, x-ray, HUD); between clips,
-    the transition into each (hard cut by default, crossfade, fade to black, whip pan, zoom punch,
-    glitch). Kills, deaths and bomb moments of each clip's player are marked. The right column
-    (`tools.ts`) has the order of the clips, the camera tools (the fly camera, a camera key or a
-    field of view key at the playhead), the effects of the picked clip and their settings. Camera
-    paths are drawn in the 3D view (`pathview.ts`); see "Camera paths and field of view" below.
+    the clips, one lane per effect type (camera, field of view, x-ray, HUD) and the speed lane with
+    each clip's speed line; between clips, the transition into each (hard cut by default,
+    crossfade, fade to black, whip pan, zoom punch, glitch). Kills, deaths and bomb moments of each
+    clip's player are marked. The right column (`tools.ts`) has the order of the clips, the camera
+    tools (the fly camera, a camera key or a field of view key at the playhead), the effects of the
+    picked clip and their settings, and its speed line. Camera paths are drawn in the 3D view
+    (`pathview.ts`); see "Camera paths and field of view" and "The speed line" below.
   - Export (`src/export/`): what is exported (the movie, or one clip by itself), format, size,
     frame rate and the export.
   - Data (`types.ts`): a `Highlight` is a clip with its rough cut; a `MovieItem` is a continuous
-    demo range of one clip on the timeline with its effects and the transition into it; splitting
-    an item makes two. Edits are data, changed by the pure functions of `edit.ts`, saved per demo
+    demo range of one clip on the timeline with its effects, its speed line and the transition
+    into it; splitting an item makes two. Edits are data, changed by the pure functions of `edit.ts`, saved per demo
     in IndexedDB (`store.ts`, database "kzds-projects") and only rendered at export. Every change
     can be undone (`Project.undo`). Edits saved by 1.x (database "kzds-highlights", the edit on
     the highlight) are converted when the demo is opened (`convert.ts`) and the old database is
-    never written, so it stays as a backup. Projects saved by 1.2 (record version 2) had zoom
-    effects and still free cameras; they are brought up to date when read (record version 3, saved
-    at once so it happens once), and the record as 1.2 wrote it is copied to the database
-    "kzds-projects-1.2" first, which the program never reads.
+    never written, so it stays as a backup. Records are version 4 since 1.4. Projects saved by
+    1.2 (record version 2) had zoom effects and still free cameras, and those of 1.2 and 1.3
+    (record version 3) had speed effects in place of the speed line; they are brought up to date
+    when read (saved at once as version 4, so it happens once), and the record as the old version
+    wrote it is copied first to the database "kzds-projects-1.2" (a version 2 record) or
+    "kzds-projects-1.3" (a version 3 record), which the program never reads.
 - Export to MP4 (H.264 + AAC) in the page: `src/clips/plan.ts` turns a render job (the movie's items)
   into output frames, `src/clips/compositor.ts` draws them (also the
   preview in the main view), WebCodecs encodes, `src/clips/mp4/` writes the MP4 and streams it to
@@ -126,6 +130,7 @@ src/edit/       the Edit screen: movie timeline and tools
 src/export/     the Export screen
 src/clips/      render and export engine
   src/clips/campath.ts    camera paths and field of view keys: the camera at a demo time
+  src/clips/speed.ts      the speed line: the speed at a demo time, demo time <-> video time
   src/clips/mp4/          MP4 writer, WebCodecs encoders, upload to /api/export/file/*
 tools/          node scripts (parse-demo.ts, detect-highlights.ts, map checks, make-icon.py)
 test/           unit tests (*.test.ts, run with npm test) and browser test pages (served by Vite at /test/...)
@@ -148,6 +153,50 @@ test/           unit tests (*.test.ts, run with npm test) and browser test pages
 - Team colours: T `rgb(255,64,64)`, CT `rgb(153,204,255)` (the game's own). HUD colour
   `rgb(255,160,0)`.
 - No placeholder art pretending to be final: if something can't be drawn yet, draw nothing and log it.
+
+## The player's own HUD
+
+`CsHud.draw` draws onto the frame itself. The game adds its HUD sprites to the picture (colour
+times alpha / 255, added), and that only comes out right on the picture: the compositor draws the
+HUD straight onto the layer, and the live view copies the 3D frame onto the overlay canvas first.
+On an empty see-through canvas the same sprites would darken what is under them.
+
+Sizes: the HUD keeps the share of the screen it has in the game at 800x600 (`HudOptions.scale`),
+so a 1280x960 export shows sprites 1.6 times the size of a 1280x960 game. Text uses the font size
+the game's scheme files give for 600 lines (EngineFont 15, Default 13, CreditsFont 20), which makes
+it 1.5 times the game's at 960 lines (16 and 14 there). Places follow the same rule.
+
+What the recorder's game showed besides the numbers comes from the demo (`src/demo/hudextra.ts`,
+handed out by the timeline) and is timed by plain functions in `src/hud/hudlogic.ts`. The numbers
+were read out of the game's client library; the function they come from is named in the code.
+
+- Chat lines (CHudSayText): chat (SayText), radio lines and chat prints (TextMsg). Five lines, the
+  first always at the same height. The top line goes `hud_saytext_time` seconds (5) after the first
+  line went onto an empty screen and then every 5 seconds while lines are left, so what is on
+  screen depends on the whole demo before it: `chatScroll` replays it from the start. A sender
+  number above the player slots is coloured by the team the server gave that number, grey when it
+  gave none.
+- Middle of the screen (TextMsg for the centre): colour 255 180 30, 0.35 down the screen, 2
+  seconds, no fade, the newest wins. A line that is a server's own text (not one of the game's
+  strings) takes the place but is not drawn.
+- Kill feed: a line stays `hud_deathnotice_time` of the player's config, four lines at most.
+- Progress bar (BarTime, BarTime2): half the screen wide, 10 high, 64 below the middle, the frame
+  added at 80 of 255 and the filling at 160.
+- Damage marks (Damage message, `sprites/640_pain.spr`): a side counts from a share of 0.3, shows
+  while its strength is above 0.4 and loses 2 a second; damage from 50 units or nearer lights all
+  four.
+- Hint line (HudTextArgs): 40 255 40, 0.7 down the screen, a letter every 0.01 s, held 6 s for the
+  spectator menu hint and 5 s otherwise, 0.7 s fade.
+- Spectator panel while the recorder is dead: bars 64 of 480 high at 196 of 255 black; scores,
+  money and clock at the top right; the name line is rewritten only when a health report for the
+  watched player arrives (SpecHealth2, SpecHealth), as in the game.
+- Scoreboard (`HudOptions.recordedScoreboard`, the Scoreboard box): drawn where the demo's command
+  frames have `+showscores` .. `-showscores`. Row height by the number of players (21, 15 or 11
+  units of 1/480 of the height). The game puts each team's mean latency in the other team's line;
+  so does the Studio.
+
+The game shows the ammo count of a demo when the server's CurWeapon message arrives, not at the
+shot: it does not predict the clip while it plays a demo. The Studio does the same.
 
 ## Camera paths and field of view
 
@@ -203,6 +252,139 @@ so neither an export nor the path camera's own picture can show the paths. "Add 
 stores the fly camera at the playhead, replacing a key that is there (`MIN_KEY_GAP`); the first
 key of an item makes its path, later ones join the picked path, else the one the playhead is in,
 else the nearest. Picking a key puts the playhead on it and the fly camera in it.
+
+## The speed line
+
+A movie item has one speed line (`MovieItem.speed`, a `SpeedLine`): a list of points, each
+`{ id, time, speed, easeIn, easeOut }`, and the flag `keepLength`. A point is a demo time of its
+item and a speed in demo seconds per second of video (0.1 to 4, 1 = normal, less = slow motion).
+The item plays at the first point's speed before it and at the last point's after it, so one point
+sets the speed of the whole item and no points is normal speed. Two points at the same time are a
+hard change. Slow motion and speed ramps are the same thing: a slow stretch is four points
+(normal, slow, slow, normal).
+
+`src/clips/speed.ts` works the speed out, as a pure function of the line (no clock, no state, no
+DOM):
+
+- between two neighbours the speed goes from one to the other and never leaves the range between
+  them. `easeOut` of the first and `easeIn` of the second are the handles: the demo seconds over
+  which the change picks up after the first point and settles before the second (the rate of
+  change rises from nothing, holds, falls back to nothing). Handles of 0 give a straight ramp, two
+  handles that fill the stretch one smooth S, and handles too long for the stretch are shortened
+  together;
+- for the two clocks the line is cut into straight pieces (an ease into pieces of about 4 ms of
+  demo). On a straight piece the video seconds are a logarithm of the speeds and the way back is
+  an exponential, so demo time <-> video time is exact both ways, continuous and never runs
+  backwards. `speedSegments` gives those pieces for a demo range and `outputLength` the video
+  seconds the range takes.
+
+The planner (`src/clips/plan.ts`) takes its segments from there (`buildSegments`), so the preview,
+the exporter and the sound all use one clock. Every output frame is drawn at its own demo time:
+slow motion is more frames of the demo, never frames mixed together. Camera paths, field of view
+keys, x-ray and HUD effects, kills and markers are demo times and follow the line through the
+plan. The sound plays at the speed of the picture as before (`src/clips/audioplan.ts` hands the
+mixer the same clock: pitch follows the speed, and above 2x the game sound is silent).
+
+Edits are the pure functions of `src/highlights/speedline.ts`:
+
+- a point moves in time as far as its neighbours and inside its item, its speed is kept to two
+  decimals inside 0.1 to 4, a handle reaches as far as the neighbour on its side;
+- a new point takes the speed the line has at its time, so the line stays as it was until the
+  point is moved; `slowStretch` makes a range a slow stretch at half the speed it had, eased over
+  0.15 s at each end, in place of the points that were inside it;
+- a split divides the line at the cut (`splitSpeedLine`): the first half keeps the points before
+  the cut and the first one at or after it, the second half the last one at or before it and the
+  points after. The point across the cut is what shapes the stretch that is cut, so the two halves
+  together play exactly as the whole did. A trim leaves the points where they are, like effects:
+  the line is cut where the item now ends, and the points outside come back when the item is
+  trimmed out again. Delete and reorder take the line along with its item;
+- keep the clip's length (`keepLength`): with the flag on, after any edit of the line (a point's
+  speed, time or handle, a point added or removed, a slow stretch) the item must still take the
+  video seconds it took before the edit. The points being edited stay as set; the speed of every
+  other point is multiplied by one common factor, each kept inside 0.1 to 4, and the factor is the
+  one that gives the length back. When no factor can (no other point, the others have no say
+  inside the item, or they reach a limit first) they go as far as they can and
+  `Project.speedNote` says so: the Edit screen shows the length the item has and the one it had.
+  A drag is applied step by step to the line it began with (`Project.speedEditStart` /
+  `speedEditStep`), so it can go to a limit and come back without the length drifting. A trim is
+  not an edit of the line and changes the length as always.
+
+On the Edit screen the speed lane (`src/edit/timeline.ts`) draws each item's line on a scale where
+half and double speed are the same distance from normal, with the speed written on every flat
+stretch ("0.25x") and next to the mouse during a drag. A point is dragged up and down for its
+speed and sideways for its time (one direction at a time until the mouse has gone 8 pixels the
+other way, Shift keeps to one; it snaps to normal speed), the line between two points is dragged
+up and down to change both, a double click on the lane or R at the playhead adds a point, Delete
+removes the picked one. The picked point has a round handle on each side that has a neighbour:
+pulled away from the point the ease gets longer. The tools (`src/edit/tools.ts`) have "Add
+point", "Slow the range" (the whole clip without a range), "Reset", the "Keep the clip's length"
+box and, for the picked point, its speed and both handles as numbers.
+
+Speed effects of 1.x, 1.2 and 1.3 (`{ type: 'speed', speed, ramp }` over a span, stepped ramps at
+its edges, the slowest winning where two overlapped) are gone: `speedLineOf` in `convert.ts`
+turns an item's speed effects into its line. Every span at one speed becomes a flat stretch
+between two points at the same demo times, a ramp of 0 a hard change, and a stepped ramp the eased
+stretch between the flat ones on either side of it, with one handle fitted so that it takes the
+same time on screen as the steps did (counted inside the item when the item cuts the ramp). The
+item comes out as long as it was to within a millisecond. Where the old plan cannot be told that
+way (the ramps of two overlapping effects crossing each other) the line repeats the old steps one
+by one, with many points but exactly the old speed at every moment.
+
+## Other players between updates
+
+What the game's client adds when it draws another player, and where the Studio does the same.
+
+- Place (`Timeline.motionAt` in `src/demo/timeline.ts`). A player's state arrives in updates, in
+  these demos one every second frame. The game draws him on the line between two updates, at its
+  own clock minus `ex_interp`; that clock runs one update behind the newest one, and the places
+  are stamped with the player's animation time, which is a little older than the packet. So in a
+  player's own recording another player is drawn one update interval + `ex_interp` - the age of
+  the stamp behind the arrival of an update (about 0.02 s with `ex_interp` 0.01). The viewer's
+  `ex_interp` comes from their config (`src/app/netcvars.ts`, clamped as the game clamps it:
+  at least 1 / `cl_updaterate`, at most 0.1). The player who recorded is not delayed, and in HLTV
+  demos nothing is added, because there the watched player is delayed just like the others.
+  Measured on the comparison rig (own-glock): the shirt of a running player fits the game's
+  recording within a quarter of a frame. Grenades, dropped weapons and doors use the same delay
+  (`entitiesAt`); between two states that follow each other within 0.15 s they are on the line
+  from one to the next.
+- Legs (`src/render/gait.ts`, from the game's StudioEstimateGait and StudioProcessGait). The
+  game keeps a state per player: the yaw of the legs, the frame of the leg cycle and where he was
+  drawn last. Every drawn frame: the step from the last place gives the speed (three axes; below
+  5 units a second it is standing); moving, the legs face the way he moves; standing, they turn
+  towards the view by `dt * 4` of the difference; more than 120 degrees from the view they turn
+  around and the cycle runs backwards; the cycle advances by distance / the sequence's stride
+  when the leg sequence has one and by time otherwise, and wraps at the length of the sequence in
+  use. The state is never reset, not even while the player is out of sight. To keep the picture a
+  function of demo time the state is worked out once per player along the demo's own frames (the
+  frames the recording player's game drew) and looked up from there (`playerGait`). The exact
+  stride at a moment depends on every frame drawn before it, so two playbacks of one demo in the
+  game do not show the same stride either; the rule is the game's, the phase cannot be.
+  `setGaitClock` lets the comparison rig follow the frame times of one particular recording.
+- Change of sequence (`playerPoseExt` in `src/render/players.ts`). For 0.2 s after the upper
+  body's sequence changes, the pose the old sequence had at that moment is blended out.
+- A player without a leg sequence (dying) keeps the plain pose: body at the view yaw.
+- An entity that follows a player (movetype 12, the player's slot as its aim entity; some servers
+  hang a rifle on the back this way) is drawn with the game's StudioMergeBones: its bones named
+  like a bone of the player take that bone's place (`followBones`), only while the player is
+  drawn. Its own origin is not used.
+- Dead bodies (ClCorpse): the game makes a body from every message and keeps it until the round
+  restarts; with the default `cl_corpsestay` nothing fades or sinks before that. The body value
+  in the message is the dead player's own (1 = bomb pack or defuse kit). On the comparison rig
+  bodies made while the game skips ahead in 0.25 s steps are missing from the game's picture:
+  the game lets a new body fall onto the floor with a 36 unit probe, and at steps that long it
+  falls through. That is the rig, not the game as anybody plays or watches it.
+
+## Glows and light styles
+
+- A sprite in glow mode (render mode 3, lamps made with `env_glow`) is drawn the way the game's
+  GlowBlend does it (`glowBlend` in `src/render/effects.ts`): nothing when more than 8 units of
+  the line from the eye to it are blocked, otherwise 19000 / distance squared of its brightness
+  (5 % to 100 %) and distance / 200 of its size, without a depth test. Render effect 14 keeps
+  brightness and size.
+- The demo carries the server's light style patterns (`svc_lightstyle`, `Timeline.lightStyles`).
+  The patterns the demo starts with scale each style of a face's lightmap (`lightStyleScale`:
+  "m" normal, "a" off, no pattern 256 / 264). A pattern that changes over time is taken at its
+  mean, and a light switched during the demo keeps its first state.
 
 ## Bullets and blood
 
@@ -416,9 +598,9 @@ frame back / forward, Escape clears the marks. Edit: J / K / L play backwards / 
 (again doubles the speed), Left/Right one frame, Shift+Left/Right previous/next mark, Up/Down
 previous/next clip edge, Home/End, I / O range for new effects, Q / W trim the start / end of the
 clip under the playhead to the playhead, S split, M marker, Delete removes the picked clip, effect,
-key or marker, Escape clears the picks, F fly camera on / off, C camera key at the playhead (fly
-camera on), V field of view key at the playhead (fly camera off). While the fly camera is on,
-W A S D Q E move it, so Q, W and S do not trim or split.
+key, speed point or marker, Escape clears the picks, F fly camera on / off, C camera key at the
+playhead (fly camera on), V field of view key at the playhead (fly camera off), R speed point at
+the playhead. While the fly camera is on, W A S D Q E move it, so Q, W and S do not trim or split.
 
 ## Testing
 

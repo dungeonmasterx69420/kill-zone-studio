@@ -10,11 +10,15 @@
 // The drawing is a pure function of (timeline, time, watched, options, size): fades, the blinking
 // clock and the crosshair recoil are computed from demo time, never from the wall clock.
 import type { CsHud, HudOptions } from '../contract/modules.ts';
-import type { ChatEvent, DemoTimeline, KillEvent, PlayerState, RecorderHud, RoundInfo, ShotEvent, Team } from '../contract/types.ts';
+import type { ChatEvent, DemoTimeline, KillEvent, PlayerState, RecorderHud, RoundInfo, ShotEvent, Team, TextMessageEvent } from '../contract/types.ts';
 import { HUD_RGB, TEAM_RGB } from '../core/goldsrc.ts';
 import { canonicalWeapon, type HudSprites, type RGB } from './sprites.ts';
 import { zoomFovAt } from '../render/zoom.ts';
 import { TimelineStats } from '../app/stats.ts';
+import {
+  centreMessageAt, chatScroll, damageSides, formatTextMessage, hintAt, killFeedLines, painAt, progressBarAt, recentDamages,
+  scoreboardOpenAt, spectatorLabelAt, type ChatState,
+} from './hudlogic.ts';
 
 export interface HudConfig {
   crosshair: boolean;                 // "crosshair" cvar
@@ -22,15 +26,21 @@ export interface HudConfig {
   crosshairSize: 'auto' | 'small' | 'medium' | 'large';
   crosshairTranslucent: boolean;      // cl_crosshair_translucent (1 = additive)
   dynamicCrosshair: boolean;          // cl_dynamiccrosshair (movement spread; firing spread is always on)
-  deathNoticeTime: number;            // seconds a kill feed line stays (game default 6)
-  userDeathNoticeTime: number;        // hud_deathnotice_time from the user's config (informational)
+  deathNoticeTime: number;            // seconds a kill feed line stays: hud_deathnotice_time of the user's config (game default 6)
+  userDeathNoticeTime: number;        // the same value (kept for callers that read it)
   plantedC4Icon: boolean;             // after the plant: blinking C4 where the clock was (the real game shows nothing)
-  conColor: RGB;                      // con_color, the engine's text colour (chat, centre messages)
+  conColor: RGB;                      // con_color, the colour of chat lines
   sayTextTime: number;                // hud_saytext_time
   radarOpaque?: boolean;              // cl_radartype 1: the solid radar instead of the see-through one
 }
 
 export interface ScopeArcs { nw: HTMLCanvasElement; ne: HTMLCanvasElement; sw: HTMLCanvasElement; se: HTMLCanvasElement }
+
+/** Pictures the HUD draws that are not sprites. */
+export interface HudImages {
+  /** gfx/vgui/timer.tga: the stopwatch next to the round clock in the spectator panel. */
+  timer: HTMLCanvasElement | null;
+}
 
 const MIN_ALPHA = 100;
 // Radar (sprite "radar", radar640.spr, 128 px): drawn additive with this tint like the game (the
@@ -59,8 +69,41 @@ const SCHEME_TEXT = 'rgb(255, 176, 0)';  // ClientScheme BaseText (VGUI2 panels)
 // Windows cell height = ascent + descent = 1.215 em for Verdana.
 const ENGINE_FONT_TALL: [number, number][] = [[480, 13], [600, 15], [768, 16], [1024, 21], [1300, 24]]; // TrackerScheme EngineFont
 const DEFAULT_FONT_TALL: [number, number][] = [[480, 12], [600, 13], [768, 14], [1024, 20], [1200, 24]]; // ClientScheme Default
+const CREDITS_FONT_TALL: [number, number][] = [[480, 16], [600, 20], [1024, 30], [1300, 40]];             // TrackerScheme CreditsFont (Trebuchet MS bold)
 const VERDANA_CELL = 1.215;
 const VERDANA_ASCENT = 1.005;
+const TREBUCHET_CELL = 1.161;
+const TREBUCHET_ASCENT = 0.939;
+
+// ---- numbers read out of the game's client library (cl_dlls/client: the function is named with each)
+
+/** CHudTextMessage::MsgFunc_TextMsg: text in the middle of the screen is 1.0, 0.706, 0.118 of full colour. */
+const CENTER_RGB: RGB = [255, 180, 30];
+/** CHudVGUI2Print: the text stays for scr_centertime seconds (2 unless set), no fade. */
+const CENTER_TIME = 2;
+/** CHudProgressBar::Draw: the frame is drawn at 80 of 255, the filling at 160. */
+const BAR_FRAME_ALPHA = 80, BAR_FILL_ALPHA = 160;
+/** CHudProgressBar::Reset: 10 pixels high, its top 64 pixels below the middle, half the screen wide. */
+const BAR_HEIGHT = 10, BAR_BELOW_MIDDLE = 64;
+/** CHudHealth::DrawPain: a mark shows while its strength is above 0.4, loses 2 a second, and is
+ *  drawn at 255 x max(strength, 0.5). CalcDamageDirection: a side counts from 0.3, and damage from
+ *  50 units or nearer lights all four. */
+const PAIN_SHOWN_ABOVE = 0.4, PAIN_FADE_PER_SECOND = 2, PAIN_MIN_SHADE = 0.5, PAIN_SIDE_FROM = 0.3, PAIN_NEAR = 50;
+/** CHudMessage::MessageAdd, hint lines (HudTextArgs): colour, height on the screen, per letter fade
+ *  in, hold (6 s for the spectator menu hint, 5 s for the others), fade out. */
+const HINT_RGBA: [number, number, number, number] = [40, 255, 40, 200];
+const HINT_Y = 0.7, HINT_LETTER_TIME = 0.01, HINT_HOLD = 5, HINT_HOLD_SPEC_DUCK = 6, HINT_FADE_OUT = 0.7;
+/** CHudSayText::GetTextPrintY: the chat lines start 2.75 number heights above the bottom, less five
+ *  and a half lines. Spectating: 4 pixels above the black bar instead. */
+const CHAT_ABOVE_BOTTOM = 2.75, CHAT_ROOM_LINES = 5.5, CHAT_ABOVE_BAR = 4;
+/** CSpectatorGUI::ApplySchemeSettings: the black bars are 0 0 0 at 196 of 255. Their height, 64 of
+ *  480, is measured on the game's picture. */
+const SPEC_BAR_ALPHA = 196 / 255;
+const SPEC_BAR = 64;
+/** CCSClientScoreBoardDialog::UpdatePlayerInfo: row height by the number of players on the server. */
+function scoreboardRowHeight(players: number): number {
+  return players > 23 ? 11 : players > 17 ? 15 : 21;
+}
 
 function fontTall(table: [number, number][], yres: number): number {
   let t = table[0][1];
@@ -96,8 +139,9 @@ const CHAT_GREEN = 'rgb(153, 255, 153)';   // colour code 4
 type ChatRun = { text: string; color: string };
 
 /**
- * The colour of 'team' text in a chat line: the sender's team colour; AMX Mod X sends coloured lines
- * from 33 / 34 / 35 for grey / red / blue; any other sender without a team is grey.
+ * The colour of 'team' text in a chat line: the sender's team colour. A sender that is no player
+ * comes from the demo as 33 / 34 / 35 for grey / red / blue (the team the server gave that sender
+ * number, see chatSenderColours).
  */
 function chatTeamColor(tl: DemoTimeline, slot: number, time: number): string {
   if (slot >= 1 && slot <= tl.info.maxClients) return rgbCss(TEAM_RGB[tl.teamAt(slot, time)] ?? TEAM_RGB.NONE);
@@ -114,7 +158,9 @@ interface TlIndex {
   shotsBySlot: Map<number, number[]>;  // shot times per shooter, sorted
   kills: KillEvent[];                  // sorted by time
   killTimes: number[];
-  chatTimes: number[];
+  centre: TextMessageEvent[];          // TextMsg lines for the middle of the screen, by time
+  centreTimes: number[];
+  recorderDeaths: number[];            // times the recorder died
 }
 const tlIndexCache = new WeakMap<DemoTimeline, TlIndex>();
 
@@ -130,8 +176,13 @@ function indexTimeline(tl: DemoTimeline): TlIndex {
   }
   for (const a of shotsBySlot.values()) a.sort((x, y) => x - y);
   const kills = [...tl.kills].sort((a, b) => a.time - b.time);
-  const chatTimes = tl.chat.map((c) => c.time);
-  idx = { shotsBySlot, kills, killTimes: kills.map((k) => k.time), chatTimes };
+  const centre = (tl.textMessages ?? []).filter((m) => m.place === 'center').sort((a, b) => a.time - b.time);
+  const rec = tl.info.recorderSlot;
+  idx = {
+    shotsBySlot, kills, killTimes: kills.map((k) => k.time),
+    centre, centreTimes: centre.map((m) => m.time),
+    recorderDeaths: rec ? kills.filter((k) => k.victim === rec).map((k) => k.time) : [],
+  };
   tlIndexCache.set(tl, idx);
   return idx;
 }
@@ -213,14 +264,17 @@ export class CsHudImpl implements CsHud {
   private strings: Map<string, string>;
   private cfg: HudConfig;
   private scope: ScopeArcs | null;
-  /** Wrapped chat lines per timeline, for one font / width / colour (key). */
-  private chatCache = new WeakMap<DemoTimeline, { key: string; lines: Map<number, ChatRun[][]> }>();
+  private images: HudImages;
+  /** The chat lines of a timeline laid out for one font / width / colour (key), with what was on
+   *  screen after every change. */
+  private chatCache = new WeakMap<DemoTimeline, { key: string; lines: ChatRun[][]; states: ChatState[]; times: number[] }>();
 
-  constructor(sprites: HudSprites, strings: Map<string, string>, cfg: HudConfig, scope: ScopeArcs | null) {
+  constructor(sprites: HudSprites, strings: Map<string, string>, cfg: HudConfig, scope: ScopeArcs | null, images: HudImages = { timer: null }) {
     this.sprites = sprites;
     this.strings = strings;
     this.cfg = cfg;
     this.scope = scope;
+    this.images = images;
   }
 
   get config(): Readonly<HudConfig> { return this.cfg; }
@@ -264,22 +318,31 @@ export class CsHudImpl implements CsHud {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     const v = this.viewValues(tl, time, watched);
+    // what only the recording player's own game showed: its text lines, bars, damage marks
+    const own = watched > 0 && watched === tl.info.recorderSlot;
     if (v.scoped && opts.crosshair) this.drawScope(ctx, W, H);
     else if (opts.crosshair && v.alive && this.cfg.crosshair && watched > 0) this.drawCrosshair(ctx, W, H, tl, idx, time, watched, v);
-    if (opts.spectatorBars) this.drawSpectatorBars(ctx, W, H, tl, time, watched, v);
     if (opts.radar && v.alive && watched > 0) this.drawRadar(ctx, H, tl, time, watched, opts.spectatorBars);
     if (opts.status) {
+      // the recorder's own icons stay while dead (the game keeps what the server last sent)
+      if (v.alive || v.exact) this.drawStatusIcons(ctx, H, v);
       // spectator mode replaces the status row with the bars (name, health and clock are in them)
       if (!opts.spectatorBars) {
-        if (v.alive) this.drawStatusIcons(ctx, H, v);
         this.drawStatusRow(ctx, W, H, tl, time, v);
+        if (own && v.alive) {
+          this.drawPain(ctx, W, H, tl, time, watched, v);
+          this.drawProgressBar(ctx, W, H, tl, time);
+        }
       }
-      this.drawCentreMessage(ctx, W, H, tl, time);
+      this.drawCentreMessage(ctx, W, H, tl, idx, time, own);
+      if (own) this.drawHint(ctx, W, H, tl, time);
     }
     if (opts.killFeed) this.drawKillFeed(ctx, W, H, tl, idx, time, opts.spectatorBars);
     // chat missing in the options: drawn with the kill feed
-    if (opts.chat ?? opts.killFeed) this.drawChat(ctx, W, H, tl, idx, time, opts.spectatorBars);
-    if (opts.scoreboard) this.drawScoreboard(ctx, W, H, tl, time, watched);
+    if (opts.chat ?? opts.killFeed) this.drawChat(ctx, W, H, tl, time, opts.spectatorBars);
+    // the game's panels go over the HUD
+    if (opts.spectatorBars) this.drawSpectatorBars(ctx, W, H, tl, idx, time, watched);
+    if (opts.scoreboard || (opts.recordedScoreboard && own && scoreboardOpenAt(tl, time))) this.drawScoreboard(ctx, W, H, tl, time, watched);
     ctx.restore();
   }
 
@@ -711,18 +774,11 @@ export class CsHudImpl implements CsHud {
   // ------------------------------------------------------------------ kill feed
 
   private drawKillFeed(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, idx: TlIndex, time: number, specBars: boolean): void {
-    const T = this.cfg.deathNoticeTime;
-    const last = upperIndex(idx.killTimes, time);
-    const lines: KillEvent[] = [];
-    for (let i = last; i >= 0 && lines.length < 4; i--) {
-      const kill = idx.kills[i];
-      if (kill.time <= time - T) break;
-      lines.unshift(kill);
-    }
+    const lines: KillEvent[] = killFeedLines(idx.killTimes, time, this.cfg.deathNoticeTime).map((i) => idx.kills[i]);
     if (!lines.length) return;
     const font = this.killFeedFont(H);
-    // YRES(32); in spectator mode the list starts below the top bar
-    const top = specBars ? Math.round(H * 66 / 480) + 4 : Math.floor(H * 32 / 480);
+    // YRES(32); in spectator mode the list starts at the lower edge of the top bar (GetDeathNoticeY)
+    const top = specBars ? Math.round(H * SPEC_BAR / 480) : Math.floor(H * 32 / 480);
     const hsDef = this.sprites.def('d_headshot');
     for (let i = 0; i < lines.length; i++) {
       const kill = lines[i];
@@ -753,20 +809,30 @@ export class CsHudImpl implements CsHud {
 
   // ------------------------------------------------------------------ centre message and chat
 
-  private drawCentreMessage(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number): void {
+  /**
+   * The game's line in the middle of the screen (a TextMsg for the centre): the newest one, for
+   * CENTER_TIME seconds, in the game's fixed colour, without a fade.
+   */
+  private drawCentreMessage(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, idx: TlIndex, time: number, own: boolean): void {
     let text = '';
-    let shownAt = -Infinity;
-    const r = this.lastEndedRound(tl, time);
-    if (r && r.reason && time - r.endTime < 5) { text = this.localize(r.reason); shownAt = r.endTime; }
-    for (const b of tl.bombEvents) {
-      if (b.type !== 'planted' || b.time > time || time - b.time >= 3) continue;
-      if (b.time > shownAt) { text = this.localize('#Bomb_Planted'); shownAt = b.time; }
+    if (tl.textMessages) {
+      const m = centreMessageAt(idx.centre, time, CENTER_TIME, own);
+      if (m) text = formatTextMessage(m.args, (t) => this.localize(t));
+    } else {
+      // a timeline without the messages themselves: the round result and the plant
+      let shownAt = -Infinity;
+      const r = this.lastEndedRound(tl, time);
+      if (r && r.reason && time - r.endTime < CENTER_TIME) { text = this.localize(r.reason); shownAt = r.endTime; }
+      for (const b of tl.bombEvents) {
+        if (b.type !== 'planted' || b.time > time || time - b.time >= CENTER_TIME) continue;
+        if (b.time > shownAt) { text = this.localize('#Bomb_Planted'); shownAt = b.time; }
+      }
     }
     if (!text) return;
     const font = this.engineFont(H);
     const lines = text.split('\n');
     let y = Math.floor(H * 0.35);
-    const color = rgbCss(this.cfg.conColor);
+    const color = rgbCss(CENTER_RGB);
     for (const line of lines) {
       const w = this.textWidth(ctx, line, font);
       this.drawConsoleString(ctx, Math.floor((W - w) / 2), y, line, color, font);
@@ -781,58 +847,56 @@ export class CsHudImpl implements CsHud {
   }
 
   /**
-   * CHudSayText: up to 5 lines from the bottom-left, the top line scrolls away every hud_saytext_time.
-   * A line wider than the screen minus 40 is wrapped onto the next line, which scrolls on its own.
+   * CHudSayText: up to 5 lines at the lower left, the first line always at the same height. The
+   * lines are chat (SayText), radio lines and the game's own chat prints (TextMsg). What is on
+   * screen at a time comes from replaying the whole demo (chatScroll). A line wider than the screen
+   * minus 40 is wrapped onto the next line.
    */
-  private drawChat(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, idx: TlIndex, time: number, specBars: boolean): void {
-    const last = upperIndex(idx.chatTimes, time);
-    if (last < 0) return;
-    const hold = this.cfg.sayTextTime;
+  private drawChat(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number, specBars: boolean): void {
     const font = this.engineFont(H);
-    const lines = this.chatLayout(ctx, tl, W - CHAT_WRAP_MARGIN, font);
-    // replay the scroll from the messages that can still be on screen
-    const msgs: number[] = [];
-    const reach = Math.max(60, hold * (CHAT_LINES + 1));
-    for (let i = last; i >= 0 && tl.chat[i].time > time - reach; i--) msgs.unshift(i);
-    let scrollAt = 0;
-    const shown: ChatRun[][] = [];
-    const expire = (until: number) => {
-      while (shown.length && scrollAt <= until) { shown.shift(); scrollAt += hold; }
-    };
-    for (const i of msgs) {
-      const t = tl.chat[i].time;
-      expire(t);
-      for (const ln of lines(i)) {
-        if (!shown.length) scrollAt = t + hold;
-        shown.push(ln);
-        if (shown.length > CHAT_LINES) shown.shift();
-      }
-    }
-    expire(time);
-    if (!shown.length) return;
+    const c = this.chatLayout(ctx, tl, W - CHAT_WRAP_MARGIN, font);
+    const i = upperIndex(c.times, time);
+    if (i < 0) return;
+    const st = c.states[i];
+    if (!st.count) return;
     const lineH = font.tall + 1;
-    let y = H - 60 - lineH * 6 - (specBars ? Math.floor(H * 52 / 480) - 30 : 0);
-    for (const ln of shown) {
+    const room = Math.floor(lineH * (CHAT_ROOM_LINES - 0.5)) + Math.floor(lineH * 0.5);
+    let y = specBars
+      ? H - Math.round(H * SPEC_BAR / 480) - CHAT_ABOVE_BAR - room
+      : H - Math.floor(this.fontHeight() * CHAT_ABOVE_BOTTOM) - room;
+    for (let l = st.first; l < st.first + st.count; l++) {
       let x = CHAT_X;
-      for (const run of ln) x = this.drawConsoleString(ctx, x, y, run.text, run.color, font);
+      for (const run of c.lines[l]) x = this.drawConsoleString(ctx, x, y, run.text, run.color, font);
       y += lineH;
     }
   }
 
-  /** Display lines of chat message i (cached per timeline, font and width). */
-  private chatLayout(ctx: CanvasRenderingContext2D, tl: DemoTimeline, maxW: number, font: { css: string }): (i: number) => ChatRun[][] {
-    const key = `${font.css}|${Math.round(maxW)}|${this.cfg.conColor.join(',')}`;
+  /** Every chat line of the demo wrapped for this font and width, and what was on screen when. */
+  private chatLayout(ctx: CanvasRenderingContext2D, tl: DemoTimeline, maxW: number, font: { css: string }) {
+    const key = `${font.css}|${Math.round(maxW)}|${this.cfg.conColor.join(',')}|${this.cfg.sayTextTime}`;
     let c = this.chatCache.get(tl);
-    if (!c || c.key !== key) this.chatCache.set(tl, (c = { key, lines: new Map() }));
-    const cache = c.lines;
-    return (i: number) => {
-      let out = cache.get(i);
-      if (!out) {
-        out = this.wrapRuns(ctx, this.chatRuns(tl, tl.chat[i]), maxW, font);
-        cache.set(i, out);
-      }
-      return out;
-    };
+    if (c && c.key === key) return c;
+    const def = rgbCss(this.cfg.conColor);
+    // chat and the game's prints in the order they came
+    const msgs: { time: number; runs: ChatRun[] }[] = tl.chat.map((ev) => ({ time: ev.time, runs: this.chatRuns(tl, ev) }));
+    for (const m of tl.textMessages ?? []) {
+      if (m.place === 'center') continue;
+      const text = formatTextMessage(m.args, (t) => this.localize(t));
+      // a print may hold several lines
+      for (const line of text.split('\n')) if (line.trim()) msgs.push({ time: m.time, runs: [{ text: line, color: def }] });
+    }
+    msgs.sort((a, b) => a.time - b.time);
+    const lines: ChatRun[][] = [];
+    const counts: { time: number; lines: number }[] = [];
+    for (const m of msgs) {
+      const wrapped = this.wrapRuns(ctx, m.runs, maxW, font);
+      for (const l of wrapped) lines.push(l);
+      counts.push({ time: m.time, lines: wrapped.length });
+    }
+    const states = chatScroll(counts, this.cfg.sayTextTime, CHAT_LINES);
+    c = { key, lines, states, times: states.map((st) => st.time) };
+    this.chatCache.set(tl, c);
+    return c;
   }
 
   /**
@@ -900,121 +964,299 @@ export class CsHudImpl implements CsHud {
     return lines;
   }
 
+  // ------------------------------------------------------------------ bar, damage marks, hint
+
+  /** CHudProgressBar::Draw: the plant / defuse bar, a thin frame half the screen wide that fills up. */
+  private drawProgressBar(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number): void {
+    const bars = tl.progressBars;
+    if (!bars?.length) return;
+    const done = progressBarAt(bars, time);
+    if (done === null) return;
+    const width = Math.trunc(W * 0.5);
+    const left = Math.trunc(width / 2), right = width + left - 1;
+    const top = Math.trunc(H * 0.5 + BAR_BELOW_MIDDLE), bottom = top + BAR_HEIGHT - 1;
+    this.fillAdditive(ctx, left, top, 1, BAR_HEIGHT, HUD_RGB, BAR_FRAME_ALPHA);
+    this.fillAdditive(ctx, right, top, 1, BAR_HEIGHT, HUD_RGB, BAR_FRAME_ALPHA);
+    this.fillAdditive(ctx, left + 1, top, width - 2, 1, HUD_RGB, BAR_FRAME_ALPHA);
+    this.fillAdditive(ctx, left + 1, bottom, width - 2, 1, HUD_RGB, BAR_FRAME_ALPHA);
+    let w = Math.trunc((width - 4) * done);
+    if (w >= width - 3) w = width - 4;
+    if (w > 0) this.fillAdditive(ctx, left + 2, top + 2, w, BAR_HEIGHT - 4, HUD_RGB, BAR_FILL_ALPHA);
+  }
+
+  /**
+   * CHudHealth::DrawPain: the marks around the crosshair that say where damage came from. Each hit
+   * is placed with the player's position and view at that moment.
+   */
+  private drawPain(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number, slot: number, v: ViewValues): void {
+    const all = tl.damages;
+    if (!all?.length) return;
+    const recent = recentDamages(all, time);
+    if (!recent.length) return;
+    const hits = recent.map((d) => {
+      let sides = this.painSides.get(d);
+      if (sides === undefined) {
+        const p = tl.playerAt(slot, d.time);
+        sides = p ? damageSides(d.from, p.origin, p.viewAngles, PAIN_SIDE_FROM, PAIN_NEAR) : null;
+        this.painSides.set(d, sides);
+      }
+      return { time: d.time, sides };
+    });
+    const [front, rear, left, right] = painAt(hits, time, PAIN_SHOWN_ABOVE, PAIN_FADE_PER_SECOND);
+    // GetPainColor: the HUD colour, red at 25 health or less
+    const rgb: RGB = (v.health ?? 100) > 25 ? HUD_RGB : HEALTH_LOW_RGB;
+    const cx = Math.trunc(W / 2), cy = Math.trunc(H / 2);
+    const mark = (frame: number, strength: number, place: (w: number, h: number) => [number, number]) => {
+      if (strength <= PAIN_SHOWN_ABOVE) return;
+      const size = this.sprites.painSize(frame);
+      if (!size) return;
+      const [x, y] = place(size.w, size.h);
+      this.sprites.drawPain(ctx, frame, x, y, rgb, Math.trunc(255 * Math.max(strength, PAIN_MIN_SHADE)));
+    };
+    mark(0, front, (w, h) => [cx - Math.trunc(w / 2), cy - h * 3]);
+    mark(1, right, (w, h) => [cx + w * 2, cy - Math.trunc(h / 2)]);
+    mark(2, rear, (w, h) => [cx - Math.trunc(w / 2), cy + h * 2]);
+    mark(3, left, (w, h) => [cx - w * 3, cy - Math.trunc(h / 2)]);
+  }
+  private painSides = new WeakMap<object, ReturnType<typeof damageSides>>();
+
+  /** The game's hint line ("Press DUCK for Spectator Menu"): green, letter by letter, at 0.7 of the height. */
+  private drawHint(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number): void {
+    const hints = tl.hints;
+    if (!hints?.length) return;
+    const text = (token: string, args: readonly string[]) => formatTextMessage([token, ...args], (t) => this.localize(t));
+    const st = hintAt(hints, time, (h) => text(h.token, h.args).length, HINT_LETTER_TIME, HINT_HOLD, HINT_HOLD_SPEC_DUCK, HINT_FADE_OUT);
+    if (!st) return;
+    const full = text(st.hint.token, st.hint.args);
+    const tall = fontTall(CREDITS_FONT_TALL, H);
+    const em = tall / TREBUCHET_CELL;
+    ctx.font = `bold ${em.toFixed(2)}px "Trebuchet MS", Verdana, sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    const lines = full.split('\n');
+    let shown = st.letters;
+    let y = Math.trunc(H * HINT_Y);
+    ctx.fillStyle = rgbCss([HINT_RGBA[0], HINT_RGBA[1], HINT_RGBA[2]], (HINT_RGBA[3] / 255) * st.alpha);
+    for (const line of lines) {
+      const x = Math.trunc((W - ctx.measureText(line).width) / 2);
+      if (shown > 0) ctx.fillText(line.slice(0, shown), x, y + em * TREBUCHET_ASCENT);
+      shown -= line.length + 1;
+      y += tall;
+    }
+  }
+
   // ------------------------------------------------------------------ scoreboard
 
+  /**
+   * The game's scoreboard (CCSClientScoreBoardDialog): the server's name, the columns HP, Money,
+   * Score, Deaths and Latency, the two teams and the spectators. Sizes are in the panel's own
+   * units of 1/480 of the height, measured on the game's picture; the row height follows the
+   * number of players as in the game.
+   */
   private drawScoreboard(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number, watched: number): void {
-    const s = H / 480;                       // VGUI2 proportional units
-    const pw = Math.round(520 * s), ph = Math.round(340 * s);
-    const px = Math.round(W / 2 - 260 * s), py = Math.round(48 * s);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';  // ListBG 0 0 0 128
-    ctx.fillRect(px, py, pw, ph);
-    ctx.strokeStyle = 'rgba(188, 112, 0, 0.5)'; // BorderBright
-    ctx.lineWidth = 1;
-    ctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+    const U = H / 480;
+    const pw = 520 * U, ph = 340 * U;
+    const px = Math.round(W / 2 - 260 * U), py = Math.round(70 * U);
+    const one = Math.max(1, Math.round(U));
+    ctx.save();
+    // ListBG 0 0 0 128, a rounded frame in the scheme's dim orange
+    this.roundRect(ctx, px, py, pw, ph, 4 * U);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+    ctx.fill();
+    this.roundRect(ctx, px + one / 2, py + one / 2, pw - one, ph - one, 4 * U);
+    ctx.strokeStyle = 'rgba(188, 112, 0, 0.3)';
+    ctx.lineWidth = one;
+    ctx.stroke();
+    this.roundRect(ctx, px, py, pw, ph, 4 * U);
+    ctx.clip();
 
     const font = this.schemeFont(H, true);
-    const small = this.schemeFont(H, false);
-    const lineH = Math.round(13 * s);           // ScoreBoard.res linespacing 13
-    const colName = px + Math.round(10 * s);
-    const colStatus = px + Math.round(250 * s);
-    const colScore = px + Math.round(390 * s);   // right edges
-    const colDeaths = px + Math.round(470 * s);
+    const tall = font.tall;
     ctx.textBaseline = 'alphabetic';
-    const text = (t: string, x: number, y: number, color: string, align: CanvasTextAlign, f = font) => {
-      ctx.font = f.css;
+    /** text with its cell's top at `top` */
+    const text = (t: string, x: number, top: number, color: string, align: CanvasTextAlign) => {
+      ctx.font = font.css;
       ctx.textAlign = align;
       ctx.fillStyle = color;
-      ctx.fillText(t, x, y + f.em * VERDANA_ASCENT);
+      ctx.fillText(t, x, top + font.em * VERDANA_ASCENT);
     };
+    const colName = px + 30 * U, colStatus = px + 213.5 * U;
+    const colHp = px + 310 * U, colMoney = px + 367 * U, colScore = px + 412 * U, colDeaths = px + 458 * U, colPing = px + 508 * U;
+    const lineL = px + 2.5 * U, lineW = 513 * U;
+    const str = (key: string, fallback: string) => this.strings.get(key) ?? fallback;
 
-    // server name (top-left label) and column titles
-    let y = py + Math.round(2 * s);
-    text(tl.info.serverName || tl.info.mapName, px + Math.round(3 * s), y, SCHEME_TEXT, 'left');
-    y += Math.round(24 * s);
-    text(this.localize('#Cstrike_TitlesTXT_SCORE').replace(/^#.*/, 'SCORE'), colScore, y, SCHEME_TEXT, 'right', small);
-    text(this.localize('#Cstrike_TitlesTXT_DEATHS').replace(/^#.*/, 'DEATHS'), colDeaths, y, SCHEME_TEXT, 'right', small);
-    y += lineH;
+    // the server's name (the game keeps 31 letters of it) and the column titles
+    const title = (tl.serverNameAt ? tl.serverNameAt(time) : tl.info.serverName) || tl.info.mapName;
+    text(title.slice(0, 31), px + 5 * U, py + 2.5 * U, SCHEME_TEXT, 'left');
+    const headTop = py + 4.5 * U;
+    text(str('cstrike_health', 'HP'), colHp, headTop, SCHEME_TEXT, 'right');
+    text(str('cstrike_account', 'Money'), colMoney, headTop, SCHEME_TEXT, 'right');
+    text('Score', colScore, headTop, SCHEME_TEXT, 'right');
+    text('Deaths', colDeaths, headTop, SCHEME_TEXT, 'right');
+    text('Latency', colPing, headTop, SCHEME_TEXT, 'right');
+    const headLine = headTop + tall + 0.5 * U;
+    ctx.fillStyle = 'rgba(188, 112, 0, 0.3)';
+    ctx.fillRect(lineL, headLine, lineW, one);
 
     const { frags, deaths } = scoreboardNumbers(tl, time);
     const score = teamScoresAt(tl, time);
     const snap = tl.sample(time);
+    const rec = tl.info.recorderSlot;
+    const recHud = rec ? tl.recorderHudAt(time) : null;
     const byTeam: Record<'T' | 'CT', PlayerState[]> = { T: [], CT: [] };
     for (const p of snap.players) {
       const team = tl.teamAt(p.slot, time);
       if (team === 'T' || team === 'CT') byTeam[team].push(p);
     }
-    const sections: ('CT' | 'T')[] = ['CT', 'T'];
+    // everybody else on the server: spectators, the HLTV proxy
+    const watchers = tl.spectatorNamesAt ? tl.spectatorNamesAt(time) : [];
+    const ping = (slot: number) => (tl.pingAt ? tl.pingAt(slot, time) : null);
+    const meanPing = (list: PlayerState[]): number | null => {
+      let sum = 0, n = 0;
+      for (const p of list) { const v = ping(p.slot); if (v !== null) { sum += v; n++; } }
+      return n ? Math.trunc(sum / n) : null;
+    };
+    const rowH = scoreboardRowHeight(byTeam.T.length + byTeam.CT.length + watchers.length) * U;
+    // A section: its title 5.5 units below the rows above, a line under the title, then the rows.
+    let top = headLine + 1.5 * U;
+    const section = (titleText: string, color: string, lineColor: string, teamScore: string, latency: string): number => {
+      const textTop = top + 5.5 * U;
+      text(titleText, colName, textTop, color, 'left');
+      if (teamScore) text(teamScore, colScore, textTop, color, 'right');
+      if (latency) text(latency, colPing, textTop, color, 'right');
+      const line = textTop + tall + 0.25 * U;
+      ctx.fillStyle = lineColor;
+      ctx.fillRect(lineL, line, lineW, one);
+      return line + 1.25 * U;
+    };
+    const sections: ('T' | 'CT')[] = ['T', 'CT'];
     for (const team of sections) {
-      const list = byTeam[team].sort((a, b) => (frags.get(b.slot) ?? 0) - (frags.get(a.slot) ?? 0) || (deaths.get(a.slot) ?? 0) - (deaths.get(b.slot) ?? 0));
-      const color = rgbCss(TEAM_RGB[team]);
-      y += Math.round(6 * s);
+      const list = byTeam[team].sort((x, y) => (frags.get(y.slot) ?? 0) - (frags.get(x.slot) ?? 0) || (deaths.get(x.slot) ?? 0) - (deaths.get(y.slot) ?? 0));
+      const rgb = TEAM_RGB[team];
+      const color = rgbCss(rgb);
       const teamName = this.localize(team === 'CT' ? '#Cstrike_ScoreBoard_CT' : '#Cstrike_ScoreBoard_Ter');
-      const fmt = this.strings.get(list.length === 1 ? 'cstrike_scoreboard_player' : 'cstrike_scoreboard_players') ?? '%s1    -   %s2 players';
-      text(fmt.replace('%s1', teamName).replace('%s2', String(list.length)), colName, y, color, 'left');
-      text(String(score[team]), colScore, y, color, 'right');
-      y += lineH;
-      ctx.fillStyle = color;
-      ctx.fillRect(colName, y - Math.round(3 * s), colDeaths - colName, Math.max(1, Math.round(s * 0.75)));
+      const fmt = str(list.length === 1 ? 'cstrike_scoreboard_player' : 'cstrike_scoreboard_players', '%s1    -   %s2 players');
+      // the game puts each team's mean latency in the other team's title line
+      const other = meanPing(byTeam[team === 'T' ? 'CT' : 'T']);
+      let y = section(fmt.replace('%s1', teamName).replace('%s2', String(list.length)), color, rgbCss(rgb, 0.6), String(score[team]), other === null ? '' : String(other));
       for (const p of list) {
+        const rowTop = y + (rowH - tall) / 2;
         if (p.slot === watched) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.1)'; // SelectionBG2 255 255 255 25 (list without focus)
-          ctx.fillRect(colName - Math.round(4 * s), y - 1, colDeaths - colName + Math.round(8 * s), lineH);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';   // SelectionBG2 255 255 255 25
+          ctx.fillRect(px + 1.5 * U, y + U, 515.5 * U, rowH - U);
         }
-        const name = tl.nameAt(p.slot, time);
-        text(name, colName, y, color, 'left');
-        const tags: string[] = [];
-        if (!p.alive) tags.push(this.localize('#Cstrike_TitlesTXT_DEAD'));
-        if (team === 'T' && carries(p).bomb) tags.push(this.localize('#Cstrike_TitlesTXT_BOMB'));
-        if (tags.length) text(tags.join(' '), colStatus, y, color, 'left', small);
-        text(String(frags.get(p.slot) ?? 0), colScore, y, color, 'right');
-        text(String(deaths.get(p.slot) ?? 0), colDeaths, y, color, 'right');
-        y += lineH;
+        text(tl.nameAt(p.slot, time), colName, rowTop, color, 'left');
+        // the server tells who is dead and, to team mates, who carries the bomb or a defuse kit
+        let status = '';
+        if (!p.alive) status = str('cstrike_dead', 'Dead');
+        else if (p.hasBomb) status = str('cstrike_bomb', 'Bomb');
+        else if (p.hasDefuser) status = str('cstrike_defuse_kit', 'D. Kit');
+        if (status) text(status, colStatus, rowTop, color, 'left');
+        const info = tl.scoreboardInfoAt ? tl.scoreboardInfoAt(p.slot, time) : { health: null, money: null };
+        let health = info.health, money = info.money;
+        if (p.slot === rec && recHud) { health = health ?? recHud.health; money = money ?? recHud.money; }
+        if (p.alive && health !== null && health > 0) text(String(health), colHp, rowTop, color, 'right');
+        if (money !== null) text(`$${money}`, colMoney, rowTop, color, 'right');
+        text(String(frags.get(p.slot) ?? 0), colScore, rowTop, color, 'right');
+        text(String(deaths.get(p.slot) ?? 0), colDeaths, rowTop, color, 'right');
+        const lat = ping(p.slot);
+        if (lat !== null) text(String(lat), colPing, rowTop, color, 'right');
+        y += rowH;
+      }
+      top = y;
+    }
+    if (watchers.length) {
+      let y = section(str('cstrike_titlestxt_spectators', 'Spectators'), SCHEME_TEXT, 'rgba(188, 112, 0, 0.3)', '', '');
+      const color = rgbCss(TEAM_RGB.SPEC);
+      for (const name of watchers) {
+        text(name, colName, y + (rowH - tall) / 2, color, 'left');
+        y += rowH;
       }
     }
+    ctx.restore();
   }
 
-  // ------------------------------------------------------------------ spectator bars
+  private roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
 
-  private drawSpectatorBars(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number, watched: number, v: ViewValues): void {
+  // ------------------------------------------------------------------ spectator panel
+
+  /**
+   * The game's spectator panel while the recorder is dead: black bars top and bottom, at the top
+   * right the team scores, the recorder's money and the round clock, at the bottom the name line.
+   * Label places are those of cstrike/resource/UI/Spectator.res, the score labels as measured on
+   * the game's picture (the game moves them when it lays the panel out).
+   */
+  private drawSpectatorBars(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, idx: TlIndex, time: number, watched: number): void {
     const s = H / 480;
-    const topH = Math.round(66 * s);
-    const botY = Math.round(429 * s);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.768)';   // BLACK_BAR_COLOR 0 0 0 196
-    ctx.fillRect(0, 0, W, topH);
-    ctx.fillRect(0, botY, W, H - botY);
+    const u = (n: number) => Math.round(n * s);
+    const bar = u(SPEC_BAR);
+    ctx.fillStyle = `rgba(0, 0, 0, ${SPEC_BAR_ALPHA.toFixed(3)})`;
+    ctx.fillRect(0, 0, W, bar);
+    ctx.fillRect(0, H - bar, W, bar);
     const font = this.schemeFont(H, true);
-    const text = (t: string, x: number, y: number, color: string, align: CanvasTextAlign) => {
+    /** text with its middle at height `mid` */
+    const text = (t: string, x: number, mid: number, color: string, align: CanvasTextAlign) => {
       ctx.font = font.css;
       ctx.textAlign = align;
       ctx.textBaseline = 'alphabetic';
       ctx.fillStyle = color;
-      ctx.fillText(t, x, y + font.em * VERDANA_ASCENT);
+      ctx.fillText(t, x, mid - font.tall / 2 + font.em * VERDANA_ASCENT);
     };
-    // top left: map; top right: team scores, divider, round clock (SpectatorGUI.res positions)
-    const mapLabel = this.strings.get('cstrike_titlestxt_spec_map') ?? 'Map';
-    text(`${mapLabel}: ${tl.info.mapName}`, Math.round(10 * s), Math.round(12 * s), SCHEME_TEXT, 'left');
+    // top right: team scores, divider, money over the round clock
     const score = teamScoresAt(tl, time);
     const ctLabel = this.strings.get('cstrike_spec_ct_score') ?? 'Counter-Terrorists :';
     const tLabel = this.strings.get('cstrike_spec_ter_score') ?? 'Terrorists :';
-    text(ctLabel, W - Math.round(233 * s) + Math.round(150 * s), Math.round(12 * s), SCHEME_TEXT, 'right');
-    text(String(score.CT), W - Math.round(80 * s), Math.round(12 * s), SCHEME_TEXT, 'left');
-    text(tLabel, W - Math.round(233 * s) + Math.round(150 * s), Math.round(24 * s), SCHEME_TEXT, 'right');
-    text(String(score.T), W - Math.round(80 * s), Math.round(24 * s), SCHEME_TEXT, 'left');
+    const row1 = 19.5 * s, row2 = 31.5 * s;
+    text(ctLabel, W - 84 * s, row1, SCHEME_TEXT, 'right');
+    text(String(score.CT), W - 79 * s, row1, SCHEME_TEXT, 'left');
+    text(tLabel, W - 84 * s, row2, SCHEME_TEXT, 'right');
+    text(String(score.T), W - 79 * s, row2, SCHEME_TEXT, 'left');
     ctx.fillStyle = 'rgba(188, 112, 0, 0.5)';
-    ctx.fillRect(W - Math.round(64 * s), Math.round(12 * s), Math.max(1, Math.round(s)), Math.round(30 * s));
+    ctx.fillRect(W - u(64), u(12), Math.max(1, u(1)), u(30));
+    const own = watched > 0 && watched === tl.info.recorderSlot;
+    const hud = own ? tl.recorderHudAt(time) : null;
+    if (hud) text(`$${hud.money}`, W - 55 * s, row1, SCHEME_TEXT, 'left');
+    const timer = this.images.timer;
+    if (timer) {
+      const prev = ctx.imageSmoothingEnabled;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(timer, W - u(56), u(26), u(12), u(12));
+      ctx.imageSmoothingEnabled = prev;
+    }
     const clock = tl.roundClockAt(time);
-    if (clock.phase !== 'none') {
+    // CCSSpectatorGUI::UpdateTimer: minutes and two digits of seconds, nothing once the bomb is planted
+    if (clock.phase !== 'none' && clock.phase !== 'bomb') {
       const t = Math.max(0, Math.floor(clock.secondsLeft));
-      const label = clock.phase === 'bomb' ? '--:--' : `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
-      text(label, W - Math.round(42 * s), Math.round(24 * s), SCHEME_TEXT, 'left');
+      text(`${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`, W - 41.5 * s, row2, SCHEME_TEXT, 'left');
     }
-    // bottom: the watched player's name in team colour, with health when the demo knows it
-    if (watched > 0) {
+    // bottom: the name line
+    if (watched <= 0) return;
+    const mid = 454 * s;
+    if (!own || !tl.spectatorUpdates) {
+      // another player's view, or a demo without the reports: name and health when known
       const team = tl.teamAt(watched, time);
+      const health = tl.healthAt(watched, time);
+      const p = tl.playerAt(watched, time);
       let label = tl.nameAt(watched, time);
-      if (v.health !== null && v.alive) label += ` (${Math.max(0, v.health)})`;
-      text(label, Math.round(W / 2), Math.round(441 * s), rgbCss(TEAM_RGB[team] ?? TEAM_RGB.NONE), 'center');
+      if (health !== null && health > 0 && p?.alive) label += ` (${health})`;
+      text(label, W / 2, mid, rgbCss(TEAM_RGB[team] ?? TEAM_RGB.NONE), 'center');
+      return;
     }
+    const label = spectatorLabelAt(tl.spectatorUpdates, idx.recorderDeaths, watched, time);
+    if (!label) return;
+    const name = tl.nameAt(label.slot, time);
+    if (!name) return;
+    const fmt = this.strings.get('spec_playeritem_team') ?? '%s1 (%s2)';
+    const line = label.health > 0 ? fmt.replace('%s1', name).replace('%s2', String(label.health)) : name;
+    text(line, W / 2, mid, label.plain ? SCHEME_TEXT : rgbCss(TEAM_RGB[tl.teamAt(label.slot, time)] ?? TEAM_RGB.NONE), 'center');
   }
 }
 
