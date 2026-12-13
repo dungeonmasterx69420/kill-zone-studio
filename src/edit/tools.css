@@ -15,9 +15,17 @@
 /* dragged down, the row lands under the one it is dropped on */
 .et-movie .hl-stitch-row.is-drop-after { box-shadow: inset 0 -2px 0 var(--SelectionBG); }
 
-.et-effects .vg-list-row > .et-fx-type { flex: none; width: 58px; }
+.et-effects .vg-list-row > .et-fx-type { flex: none; width: 76px; }
 .et-effects .vg-list-row > .et-fx-what { flex: 1 1 auto; }
 .et-effects .vg-list-row > .et-fx-span { flex: none; width: 88px; }
 
 .et-panel .et-remove { margin-top: 6px; }
 .et-panel .et-foot { margin-top: 8px; }
+
+/* the keys of a camera path or a field of view effect */
+.et-keys { max-height: 150px; overflow-y: auto; margin-top: 6px; }
+.et-keys .et-key-n { flex: none; width: 34px; }
+.et-keys .et-key-time { flex: none; width: 64px; }
+.et-keys .et-key-fov { flex: 1 1 auto; }
+.et-panel .et-fov-field > label { width: 74px; }
+.et-panel .et-fov { flex: none; width: 54px; height: 20px; font-variant-numeric: tabular-nums; }

@@ -3,6 +3,7 @@
 // main.ts mounts them once the app is up.
 import type { StudioApp } from '../app/app.ts';
 import { isTyping } from '../app/cameracontrol.ts';
+import { PathView } from '../edit/pathview.ts';
 import { MovieTimeline } from '../edit/timeline.ts';
 import { EditTools } from '../edit/tools.ts';
 import { ExportPanel } from '../export/panel.ts';
@@ -22,7 +23,7 @@ export interface ProjectHosts {
   editTimeline: HTMLElement;
   /** Export screen: the right column. */
   exportPanel: HTMLElement;
-  /** The picture of the main view (clicks pick a zoom target). */
+  /** The picture of the main view (the Edit screen draws its camera paths in it). */
   view: HTMLElement;
 }
 
@@ -36,22 +37,8 @@ export function mountHighlights(hosts: ProjectHosts, app: StudioApp): Project {
   hosts.editTimeline.replaceChildren(new MovieTimeline(app, project).el);
   hosts.exportPanel.replaceChildren(new ExportPanel(app, project).el);
 
-  // "Pick on view" for a zoom effect: the next click on the picture sets its target
-  hosts.view.addEventListener('pointerdown', (ev) => {
-    const pick = project.pickingZoom;
-    if (!pick) return;
-    const e = project.item(pick.item)?.effects.find((x) => x.id === pick.id);
-    project.pickingZoom = null;
-    if (!e || e.type !== 'zoom') { project.emit(); return; }
-    ev.preventDefault();
-    ev.stopPropagation();
-    const r = hosts.view.getBoundingClientRect();
-    e.x = Math.round(Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)) * 1000) / 1000;
-    e.y = Math.round(Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height)) * 1000) / 1000;
-    project.changed();
-    project.commit();
-  }, { capture: true });
-  project.on(() => hosts.view.classList.toggle('is-picking', !!project.pickingZoom));
+  // the camera paths in the 3D view while the Edit screen's fly camera is on
+  new PathView(app, project, hosts.view);
 
   // undo and redo work on every screen
   window.addEventListener('keydown', (ev) => {

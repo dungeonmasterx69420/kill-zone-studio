@@ -29,7 +29,7 @@ import { SpriteCache } from './sprites.ts';
 import { CameraController } from './camera.ts';
 import { PlayerRenderer } from './players.ts';
 import { EntityRenderer } from './entities.ts';
-import { EffectsRenderer } from './effects.ts';
+import { EffectsRenderer, oneFrameTime } from './effects.ts';
 import { screenFadeAt } from './screenfade.ts';
 import { ViewModelRenderer } from './viewmodel.ts';
 import { ModelLighting } from './light.ts';
@@ -74,6 +74,8 @@ export class Viewer implements ViewerApi {
   private cssHeight = 1;
   private lastViewProj = new THREE.Matrix4();
   private lastValid = false;
+  /** Demo time of the frame drawn before this one. */
+  private lastTime = -Infinity;
 
   constructor(canvas: HTMLCanvasElement, fs: GameFS) {
     this.canvas = canvas;
@@ -236,18 +238,23 @@ export class Viewer implements ViewerApi {
     }
     this.entities.update(snap.entities, time, this.lighting, this.effects);
     if (this.entities.bomb) this.effects.bombLight(this.entities.bomb, time);
-    const vm = this.viewModel.update(snap, plan, time, opts.showViewModel && spec.mode === 'pov', this.lighting);
+    // what the game shows for one drawn frame (muzzle flashes) stays for the time this frame covers
+    const frameTime = oneFrameTime(time - this.lastTime);
+    this.lastTime = time;
+    const vm = this.viewModel.update(snap, plan, time, opts.showViewModel && spec.mode === 'pov', this.lighting, frameTime);
     const byslot = new Map(snap.players.map((p) => [p.slot, p]));
     this.effects.timelineEffects({
       time, tl: this.tl, map: this.map, firstPerson,
       muzzle: (slot) => this.players.muzzle(slot),
       viewMuzzle: vm.muzzle,
+      viewShellPort: (i) => this.viewModel.shellPort(i),
       ducking: (slot) => byslot.get(slot)?.ducking ?? null,
       entities: snap.entities,
       viewOrigin: plan.origin,
       lighting: this.lighting,
+      frameTime,
     });
-    if (vm.flash && vm.muzzle) this.effects.viewModelFlash(vm.muzzle, vm.flash.type, vm.flash.seed);
+    if (vm.flash) this.effects.viewModelFlash(vm.flash.pos, vm.flash.type, vm.flash.seed);
     setElights(this.effects.elights);
     this.effects.finish(this.camera);
 

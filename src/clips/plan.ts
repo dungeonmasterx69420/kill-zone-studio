@@ -18,11 +18,17 @@
 // piecewise linear, continuous and exact in both directions.
 //
 // The other effects cover the output time of their demo span (the part inside the clip): x-ray
-// (strength and look), zoom (into a point of the frame, easing in and out over output seconds),
-// hud (which HUD parts show) and camera (whose eyes, or a still free camera). Where two effects
-// of the same type overlap, the later one in the effect list wins.
+// (strength and look), hud (which HUD parts show), camera (whose eyes, or a camera path) and field
+// of view. Where two effects of the same type overlap, the later one in the list wins.
+//
+// A camera path and a field of view effect are worked out per frame from the frame's demo time
+// (src/clips/campath.ts), so they follow speed effects and are the same in the preview and the
+// export. A path gives a free camera with its own field of view. A field of view effect changes
+// the first person view only; there it multiplies with the fov the demo has (a scope), so a
+// scoped shot stays scoped and gets closer still. It does nothing while a path camera is on.
 import type { CameraSpec } from '../contract/modules.ts';
 import type { HighlightEffect, RenderClip, RenderJob, StitchTransition, XrayLook, EffectOf } from '../highlights/types.ts';
+import { FOV_NORMAL, makeFovCurve, makePath, type CameraPath, type FovCurve } from './campath.ts';
 
 // ---------------------------------------------------------------- public types
 
@@ -69,20 +75,11 @@ export interface XrayWindow extends EffectWindow {
   strength: number;
 }
 
-/** A zoom effect in local output time. */
-export interface ZoomWindow extends EffectWindow {
-  /** zoom at full strength (1 = none) */
-  amount: number;
-  /** point of the frame zoomed into, 0..1 (0.5 / 0.5 = centre) */
-  x: number;
-  y: number;
-  /** output seconds to ease in at the start and out at the end */
-  ease: number;
-}
-
-/** A hud or camera effect as a demo span (inside the clip). */
+/** A hud, camera or field of view effect as a demo span (inside the clip). */
 export interface HudWindow { demoStart: number; demoEnd: number; hud: HudParts }
-export interface CameraWindow { demoStart: number; demoEnd: number; camera: CameraSpec }
+/** `camera` is whose eyes; a path camera has `path` instead and is worked out per demo time. */
+export interface CameraWindow { demoStart: number; demoEnd: number; camera: CameraSpec | null; path?: CameraPath }
+export interface FovWindow { demoStart: number; demoEnd: number; curve: FovCurve }
 
 export interface PlannedPiece {
   /** Index in plan.pieces. */
@@ -102,17 +99,19 @@ export interface PlannedPiece {
   killDemo: number[];
   /** Local output time of each of those kills. */
   killOut: number[];
-  zooms: ZoomWindow[];
   xray: XrayWindow[];
   huds: HudWindow[];
   cameras: CameraWindow[];
+  fovs: FovWindow[];
   /** Map local output seconds -> demo time. */
   demoAt(local: number): number;
   /** Map demo time -> local output seconds (first output time showing that demo time). */
   outAt(demo: number): number;
   speedAt(local: number): number;
-  /** Camera in use at a demo time of this clip. */
+  /** Camera in use at a demo time of this clip (a path camera: a free camera at its place then). */
   cameraAt(demo: number): CameraSpec;
+  /** Field of view of the first person view at a demo time of this clip (90 without an effect). */
+  fovAt(demo: number): number;
   /** HUD parts at a demo time of this clip (before the first person rule for the crosshair). */
   hudAt(demo: number): HudParts;
 }
@@ -127,11 +126,9 @@ export interface LayerSpec {
   local: number;
   /** demo seconds per output second right now */
   speed: number;
-  /** zoom of the 3D picture (not the HUD); 1 = none */
-  zoom: number;
-  /** centre of the visible part of the picture, 0..1 of the frame, already clamped so the zoomed
-   *  picture covers the frame (0.5 / 0.5 when not zoomed) */
-  focus: [number, number];
+  /** CS fov at 4:3 the 3D picture is drawn with (RenderOptions.fov): the field of view effect's
+   *  value in first person (the viewer multiplies it with a scope's), a path camera's own, else 90 */
+  fov: number;
   /** x-ray for this frame */
   xray: boolean;
   /** 0..1 how strongly the x-ray shows (look envelope times the effect's strength) */
@@ -190,8 +187,6 @@ export const PLAN_DEFAULTS = {
   rampMaxSteps: 16,
   minSpeed: 0.1,
   maxSpeed: 4,
-  minZoom: 1,
-  maxZoom: 4,
   /** Steady x-ray: fade in / out (output seconds, at most a third of the window). */
   xrayRamp: 0.12,
   /** X-ray flash: rise to full (output seconds, at most 15% of the window), full until this share
@@ -351,31 +346,6 @@ export function xrayLevel(w: { start: number; end: number; look: XrayLook; fullS
   return { strength: r > 0 ? smoothstep(k / r) * smoothstep((to - local) / r) : 1, glow: 0 };
 }
 
-/**
- * Zoom and focus of one zoom window at local output time `local`: eases in over `ease` output
- * seconds at the start of the whole effect and out at its end (ease at most a third of it). The
- * focus moves from the centre towards the zoom point as the zoom grows, clamped so the zoomed
- * picture covers the frame. null outside [start, end).
- */
-export function zoomLevel(w: ZoomWindow, local: number): { zoom: number; focus: [number, number] } | null {
-  if (!(w.end - w.start > 0) || !(local >= w.start && local < w.end)) return null;
-  const from = finite(w.fullStart) ? Math.min(w.start, w.fullStart) : w.start;
-  const to = finite(w.fullEnd) ? Math.max(w.end, w.fullEnd) : w.end;
-  const ease = Math.min(Math.max(0, w.ease), (to - from) / 3);
-  const env = ease > 0 ? easeInOutCubic((local - from) / ease) * easeInOutCubic((to - local) / ease) : 1;
-  const zoom = 1 + (w.amount - 1) * env;
-  return { zoom, focus: zoomFocus(zoom, w.amount, w.x, w.y) };
-}
-
-/** Centre of the visible part at `zoom` when zooming to `amount` into point (x, y). */
-export function zoomFocus(zoom: number, amount: number, x: number, y: number): [number, number] {
-  if (!(zoom > 1 + 1e-9)) return [0.5, 0.5];
-  const k = amount > 1 ? clamp01((zoom - 1) / (amount - 1)) : 1;
-  const half = 0.5 / zoom;
-  const fx = 0.5 + (x - 0.5) * k, fy = 0.5 + (y - 0.5) * k;
-  return [Math.min(1 - half, Math.max(half, fx)), Math.min(1 - half, Math.max(half, fy))];
-}
-
 // ---------------------------------------------------------------- pieces
 
 /** Speed of the first (or, with `last`, the last) segment: how the clip plays at that edge. */
@@ -384,15 +354,19 @@ function edgeSpeed(segs: SpeedSegment[], last: boolean): number {
   return s > 0 && finite(s) ? s : 1;
 }
 
-/** CameraSpec of a camera effect; null when it cannot be used (a free camera without a place). */
+/** CameraSpec of a first person camera effect; null when it cannot be used. */
 function cameraOf(e: EffectOf<'camera'>): CameraSpec | null {
-  if (e.mode === 'free') {
-    const ok = (v: unknown): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every(finite);
-    if (!ok(e.origin) || !ok(e.angles)) return null;
-    return { mode: 'free', origin: [...e.origin], angles: [...e.angles] };
-  }
+  if (e.mode !== 'pov' && e.mode !== 'victim') return null;
   if (!finite(e.slot) || e.slot <= 0) return null;
   return { mode: 'pov', slot: e.slot };
+}
+
+/**
+ * The demo span of an effect with keys: first key to last with two or more keys, the effect's own
+ * span with one (which then holds for all of it).
+ */
+function keyedSpan(e: HighlightEffect, curve: { start: number; end: number }, keys: number): { start: number; end: number } {
+  return keys >= 2 ? { start: curve.start, end: curve.end } : { start: e.start, end: e.end };
 }
 
 function makePiece(clip: RenderClip, clipIndex: number): Omit<PlannedPiece, 'index' | 'outStart' | 'outEnd' | 'transitionIn'> {
@@ -400,13 +374,13 @@ function makePiece(clip: RenderClip, clipIndex: number): Omit<PlannedPiece, 'ind
   const duration = segments.length ? segments[segments.length - 1].outEnd : 0;
   const killDemo = (clip.killTimes ?? []).filter((k) => k >= clip.demoStart && k <= clip.demoEnd).sort((a, b) => a - b);
   const killOut = killDemo.map((k) => outAtSegs(segments, k));
-  const zooms: ZoomWindow[] = [];
   const xray: XrayWindow[] = [];
   const huds: HudWindow[] = [];
   const cameras: CameraWindow[] = [];
+  const fovs: FovWindow[] = [];
 
   /** Demo span clipped to the clip; null if empty. */
-  const demoSpan = (e: HighlightEffect): { a: number; b: number } | null => {
+  const demoSpan = (e: { start: number; end: number }): { a: number; b: number } | null => {
     if (!finite(e.start) || !finite(e.end)) return null;
     const a = Math.max(clip.demoStart, e.start), b = Math.min(clip.demoEnd, e.end);
     return b - a > 1e-9 ? { a, b } : null;
@@ -429,21 +403,17 @@ function makePiece(clip: RenderClip, clipIndex: number): Omit<PlannedPiece, 'ind
       const w = outWindow(e);
       const strength = finite(e.strength) ? clamp01(e.strength) : 1;
       if (w && strength > 0) xray.push({ ...w, look: e.look === 'flash' ? 'flash' : 'steady', strength });
-    } else if (e.type === 'zoom') {
-      const w = outWindow(e);
-      const D = PLAN_DEFAULTS;
-      const amount = finite(e.amount) ? Math.min(D.maxZoom, Math.max(D.minZoom, e.amount)) : 1;
-      if (w && amount > 1 + 1e-6) {
-        zooms.push({
-          ...w, amount,
-          x: finite(e.x) ? clamp01(e.x) : 0.5,
-          y: finite(e.y) ? clamp01(e.y) : 0.5,
-          ease: finite(e.ease) ? Math.max(0, e.ease) : 0,
-        });
-      }
+    } else if (e.type === 'fov') {
+      const curve = makeFovCurve(e.keys);
+      const s = curve ? demoSpan(keyedSpan(e, curve, e.keys.length)) : null;
+      if (s && curve) fovs.push({ demoStart: s.a, demoEnd: s.b, curve });
     } else if (e.type === 'hud') {
       const s = demoSpan(e);
       if (s) huds.push({ demoStart: s.a, demoEnd: s.b, hud: { status: !!e.hud, killFeed: !!e.killFeed, crosshair: !!e.crosshair } });
+    } else if (e.type === 'camera' && e.mode === 'path') {
+      const path = makePath(e.keys);
+      const s = path ? demoSpan(keyedSpan(e, path, path.keys.length)) : null;
+      if (s && path) cameras.push({ demoStart: s.a, demoEnd: s.b, camera: null, path });
     } else if (e.type === 'camera') {
       const s = demoSpan(e);
       const camera = s ? cameraOf(e) : null;
@@ -452,19 +422,30 @@ function makePiece(clip: RenderClip, clipIndex: number): Omit<PlannedPiece, 'ind
   }
 
   const baseCamera: CameraSpec = { mode: 'pov', slot: clip.slot };
-  /** The last window (later in the list wins) covering demo time d. */
-  const lastCovering = <W extends { demoStart: number; demoEnd: number }>(list: W[], d: number): W | null => {
-    for (let i = list.length - 1; i >= 0; i--) if (d >= list[i].demoStart && d < list[i].demoEnd) return list[i];
-    return null;
+  const cameraAt = (d: number): CameraSpec => {
+    const w = lastCovering(cameras, d);
+    if (!w) return baseCamera;
+    if (w.path) {
+      const pose = w.path.at(d);
+      return { mode: 'free', origin: pose.origin, angles: pose.angles, fov: pose.fov };
+    }
+    return w.camera ?? baseCamera;
   };
   return {
-    clipIndex, clip, duration, segments, killDemo, killOut, zooms, xray, huds, cameras,
+    clipIndex, clip, duration, segments, killDemo, killOut, xray, huds, cameras, fovs,
     demoAt: (local) => demoAtSegs(segments, local, clip.demoStart),
     outAt: (demo) => outAtSegs(segments, demo),
     speedAt: (local) => (segments.length ? segmentAtOut(segments, Math.max(0, local)).speed : 1),
-    cameraAt: (d) => lastCovering(cameras, d)?.camera ?? baseCamera,
+    cameraAt,
+    fovAt: (d) => lastCovering(fovs, d)?.curve.at(d) ?? FOV_NORMAL,
     hudAt: (d) => lastCovering(huds, d)?.hud ?? { ...BASE_HUD },
   };
+}
+
+/** The last window (later in the list wins) covering demo time d. */
+function lastCovering<W extends { demoStart: number; demoEnd: number }>(list: W[], d: number): W | null {
+  for (let i = list.length - 1; i >= 0; i--) if (d >= list[i].demoStart && d < list[i].demoEnd) return list[i];
+  return null;
 }
 
 // ---------------------------------------------------------------- planner
@@ -508,17 +489,9 @@ export function planJob(job: RenderJob): JobPlan {
       xrayGlow = lv.glow;
       break;
     }
-    let zoom = 1;
-    let focus: [number, number] = [0.5, 0.5];
-    for (let i = p.zooms.length - 1; i >= 0; i--) {
-      const z = zoomLevel(p.zooms[i], local);
-      if (!z) continue;
-      zoom = z.zoom;
-      focus = z.focus;
-      break;
-    }
     const camera = p.cameraAt(demoTime);
     const firstPerson = camera.mode === 'pov';
+    const fov = firstPerson ? p.fovAt(demoTime) : camera.mode === 'free' && finite(camera.fov) ? camera.fov : FOV_NORMAL;
     const hud = p.hudAt(demoTime);
     return {
       piece: p.index,
@@ -527,8 +500,7 @@ export function planJob(job: RenderJob): JobPlan {
       demoTime,
       local,
       speed: p.speedAt(local),
-      zoom,
-      focus,
+      fov,
       xray: xrayStrength > 0.001,
       xrayStrength,
       xrayGlow: xrayStrength > 0.001 ? xrayGlow : 0,

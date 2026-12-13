@@ -297,6 +297,16 @@ export class BillboardBatch {
 
   get count(): number { return this.items.length; }
 
+  /** Squared distance from a point to the nearest quad of this frame (Infinity when empty). */
+  nearest(x: number, y: number, z: number): number {
+    let best = Infinity;
+    for (const it of this.items) {
+      const d = (it.center[0] - x) ** 2 + (it.center[1] - y) ** 2 + (it.center[2] - z) ** 2;
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
   /** Write the quads for this camera (sorted far to near) and hide the mesh when empty. */
   build(camera: THREE.Camera): void {
     const items = this.items;

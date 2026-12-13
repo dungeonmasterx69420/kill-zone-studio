@@ -15,7 +15,7 @@ from them, with optional editing tools. It looks like CS 1.6's own menus (VGUI2 
 - Parses the whole demo once (Web Worker, progress bar), then plays it with random access.
 - 3D view: the map (BSP + WAD textures + lightmaps + sky), players (studio models with CS
   animations, held weapons), first-person weapon, grenades/bomb/doors, smoke clouds, explosions,
-  corpses, and what shots and hits leave: tracers, bullet holes, wall puffs, sparks, shell casings,
+  corpses, and what shots and hits leave: bullet holes, wall puffs, sparks, shell casings,
   blood sprays, headshot blood jets, blood and scorch marks, spray logos, the pieces of broken
   crates, glass and grates, the light of explosions and muzzle flashes, the round shadow under
   players, and the flashbang whiteout (see "Bullets and blood" below). First person of any player (exact camera for the player who recorded), third
@@ -41,10 +41,12 @@ from them, with optional editing tools. It looks like CS 1.6's own menus (VGUI2 
   - Edit (`src/edit/`): the movie timeline (`timeline.ts`) shows the kept clips one after another
     in movie time. It is magnetic: positions come from the render plan, so after a split, trim,
     delete or reorder everything closes up, and an item's effects and markers move with it. Under
-    the clips, one lane per effect type (camera, speed, x-ray, HUD, zoom); between clips, the
-    transition into each (hard cut by default, crossfade, fade to black, whip pan, zoom punch,
+    the clips, one lane per effect type (camera, field of view, speed, x-ray, HUD); between clips,
+    the transition into each (hard cut by default, crossfade, fade to black, whip pan, zoom punch,
     glitch). Kills, deaths and bomb moments of each clip's player are marked. The right column
-    (`tools.ts`) has the order of the clips, the effects of the picked clip and their settings.
+    (`tools.ts`) has the order of the clips, the camera tools (the fly camera, a camera key or a
+    field of view key at the playhead), the effects of the picked clip and their settings. Camera
+    paths are drawn in the 3D view (`pathview.ts`); see "Camera paths and field of view" below.
   - Export (`src/export/`): what is exported (the movie, or one clip by itself), format, size,
     frame rate and the export.
   - Data (`types.ts`): a `Highlight` is a clip with its rough cut; a `MovieItem` is a continuous
@@ -53,7 +55,10 @@ from them, with optional editing tools. It looks like CS 1.6's own menus (VGUI2 
     in IndexedDB (`store.ts`, database "kzds-projects") and only rendered at export. Every change
     can be undone (`Project.undo`). Edits saved by 1.x (database "kzds-highlights", the edit on
     the highlight) are converted when the demo is opened (`convert.ts`) and the old database is
-    never written, so it stays as a backup.
+    never written, so it stays as a backup. Projects saved by 1.2 (record version 2) had zoom
+    effects and still free cameras; they are brought up to date when read (record version 3, saved
+    at once so it happens once), and the record as 1.2 wrote it is copied to the database
+    "kzds-projects-1.2" first, which the program never reads.
 - Export to MP4 (H.264 + AAC) in the page: `src/clips/plan.ts` turns a render job (the movie's items)
   into output frames, `src/clips/compositor.ts` draws them (also the
   preview in the main view), WebCodecs encodes, `src/clips/mp4/` writes the MP4 and streams it to
@@ -120,6 +125,7 @@ src/highlights/ highlight detection, the project (clips, movie, undo, saving), t
 src/edit/       the Edit screen: movie timeline and tools
 src/export/     the Export screen
 src/clips/      render and export engine
+  src/clips/campath.ts    camera paths and field of view keys: the camera at a demo time
   src/clips/mp4/          MP4 writer, WebCodecs encoders, upload to /api/export/file/*
 tools/          node scripts (parse-demo.ts, detect-highlights.ts, map checks, make-icon.py)
 test/           unit tests (*.test.ts, run with npm test) and browser test pages (served by Vite at /test/...)
@@ -143,6 +149,61 @@ test/           unit tests (*.test.ts, run with npm test) and browser test pages
   `rgb(255,160,0)`.
 - No placeholder art pretending to be final: if something can't be drawn yet, draw nothing and log it.
 
+## Camera paths and field of view
+
+A camera effect of a movie item is first person of a player (`pov`, `victim`) or a camera path
+(`path`). A path is a list of keys, each `{ id, time, origin, angles, fov }`: a demo time, a place,
+GoldSrc angles and the CS fov at 4:3 (90 = normal). A field of view effect (`fov`) is a list of
+`{ id, time, fov }` for the first person view. Both kinds of effect span from their first key to
+their last (`start` / `end` follow the keys, `fitKeys` in `src/highlights/edit.ts`); with a single
+key they hold that key over the span they were given, so one camera key is a still camera. Keys
+are demo times of their item: they stay put when the item is trimmed or moved, and a split gives
+both halves a copy of an effect that crosses it, with every key, so the motion goes on over the cut.
+
+`src/clips/campath.ts` works the camera out, as a pure function of demo time (no clock, no state,
+no DOM), so the preview and the export get the same picture:
+
+- place: a centripetal Catmull-Rom curve through the keys' places. How far along it the camera is
+  comes from a monotone cubic of time through the keys' times with both ends at rest: the camera
+  is on key i at key i's time, the speed has no jumps at the keys, it eases in at the first key
+  and out at the last, and it never runs backwards;
+- direction: a cubic quaternion curve (Kim, Kim and Shin's Hermite form) between neighbouring
+  keys, the shortest way round, with the turning speed at each key taken from its neighbours and
+  zero at both ends. Like HLAE's camera paths this can roll the picture a little between two keys
+  that differ in both yaw and pitch;
+- field of view: a monotone cubic through the keys' values, at rest at both ends, never past a
+  key's value.
+
+The planner (`src/clips/plan.ts`) evaluates a path per frame at the frame's demo time and hands
+the viewer a free camera with that fov (`CameraSpec` mode `free` with `fov`); a field of view
+effect becomes `LayerSpec.fov`, which goes to the viewer as `RenderOptions.fov`. The field of view
+changes the 3D picture only: the HUD is drawn over it unchanged.
+
+Scopes: in first person the demo already has a fov of its own while a player is scoped. The key's
+field of view multiplies with it (`combineFov`: the two enlargements multiply), so a key of 90
+leaves a scoped shot as it is and a key of 45 makes the picture about 2.4 times larger scoped or
+not. The first person weapon is hidden by the demo's own fov only (`CameraPlan.demoFov`), never by
+a key. A path camera has its fov in its own keys; field of view effects do nothing while one is on.
+
+Zoom effects of 1.x and 1.2 (the 2D picture enlarged into a point) are gone: `convert.ts` turns
+each into field of view keys with the same enlargement in the middle of the picture
+(fov = 2 atan(tan(45 deg) / amount)), placed so the ease in and out take the same time on screen
+(the old ease was counted in output seconds, so the item's speed effects decide where the keys go
+in the demo). The point a zoom aimed at cannot be kept, since a field of view always zooms into the
+middle. A still free camera becomes a path with one key.
+
+On the Edit screen the fly camera (F, `Project.setFly`) looks at the movie's moment from a camera
+the user flies with W A S D and the mouse, as on the Clips screen. It is `StudioState.camera` in
+free mode while `StudioApp.flyPreview` is set; the preview asks `JobSourceOptions.lookFrom` every
+frame and draws the clip under the playhead from that camera, without HUD or transition, and
+`pathview.ts` draws the paths over it: a line, a square per key with a tick the way the key looks,
+and a dot where the path camera is. A square can be dragged: the key moves in the view plane. The
+exporter never passes `lookFrom`, and while the movie plays the preview is always the movie itself,
+so neither an export nor the path camera's own picture can show the paths. "Add camera key" (C)
+stores the fly camera at the playhead, replacing a key that is there (`MIN_KEY_GAP`); the first
+key of an item makes its path, later ones join the picked path, else the one the playhead is in,
+else the nearest. Picking a key puts the playhead on it and the fly camera in it.
+
 ## Bullets and blood
 
 The game draws most bullet effects on the client from the weapon event alone, so the viewer does
@@ -150,11 +211,10 @@ the same. `ShotEvent` carries the event's spread (`fparam1/2`) and punch angle (
 `src/render/bullets.ts` walks each bullet through the map as `EV_HLDM_FireBullets` does (view
 angles + punch + spread, penetration per weapon and bullet kind, texture type from
 `sound/materials.txt`, players and solid brush entities in the way), and `src/render/effects.ts`
-draws what the game's effect code spawns with the engine's numbers: a tracer for every second
-bullet, a bullet hole (`{shot1-5`, `{bproof1`, `{break1-3`) plus an exit hole behind thin walls,
+draws what the game's effect code spawns with the engine's numbers: a bullet hole (`{shot1-5`, `{bproof1`, `{break1-3`) plus an exit hole behind thin walls,
 dust and sparks, and the wall puff sprite tinted by the material. Shells are `src/render/shells.ts`
 (the weapon event, or the game's `Brass` message for AWP / Scout / pump shotgun). The per-shot
-work (bullet paths, tracers, shell flights) lives in `src/render/shotsim.ts` so the picture and the
+work (bullet paths, shell flights) lives in `src/render/shotsim.ts` so the picture and the
 sound use the same results.
 
 From the server's own messages: blood spray and drops (`TE_BLOODSPRITE`), the headshot jet
@@ -355,8 +415,10 @@ start / end of the picked clip at the playhead (mark in / out without one), comm
 frame back / forward, Escape clears the marks. Edit: J / K / L play backwards / stop / forwards
 (again doubles the speed), Left/Right one frame, Shift+Left/Right previous/next mark, Up/Down
 previous/next clip edge, Home/End, I / O range for new effects, Q / W trim the start / end of the
-clip under the playhead to the playhead, S split, M marker, Delete removes the picked clip, effect
-or marker, Escape clears the picks.
+clip under the playhead to the playhead, S split, M marker, Delete removes the picked clip, effect,
+key or marker, Escape clears the picks, F fly camera on / off, C camera key at the playhead (fly
+camera on), V field of view key at the playhead (fly camera off). While the fly camera is on,
+W A S D Q E move it, so Q, W and S do not trim or split.
 
 ## Testing
 

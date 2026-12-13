@@ -50,6 +50,8 @@ export interface FlightOptions {
   fade?: boolean;
   /** Does not turn in the air. */
   noSpin?: boolean;
+  /** Times the usual turning speed (the game gives every weapon's shell its own). */
+  spin?: number;
 }
 
 /** Fly one shell: gravity, half the speed kept at every bounce, at rest once it meets the floor slowly. */
@@ -80,7 +82,8 @@ export function flyShell(map: MapModel | null, model: string, origin: Vec3, velo
     }
     keys.push(t, p[0], p[1], p[2]);
   }
-  const spin: Vec3 = opts.noSpin ? [0, 0, 0] : [(hashRand(seed, 71) - 0.5) * 510, (hashRand(seed, 72) - 0.5) * 510, (hashRand(seed, 73) - 0.5) * 510];
+  const turn = 510 * (opts.spin ?? 1);
+  const spin: Vec3 = opts.noSpin ? [0, 0, 0] : [(hashRand(seed, 71) - 0.5) * turn, (hashRand(seed, 72) - 0.5) * turn, (hashRand(seed, 73) - 0.5) * turn];
   return {
     model, life, keys: Float32Array.from(keys), rest, spin, yaw, bounces,
     body: opts.body ?? 0, alpha: opts.alpha ?? 1, fade: opts.fade ?? false,

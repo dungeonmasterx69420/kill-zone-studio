@@ -3,22 +3,25 @@
 // saving, and the preview that plays in the main view. The panels and timelines of the three
 // screens draw from it and change it through its methods; every change ends in emit().
 import type { Screen, StudioApp } from '../app/app.ts';
+import type { CameraSpec } from '../contract/modules.ts';
 import type { DemoTimeline, Vec3 } from '../contract/types.ts';
-import { createJobSource, type JobSource } from '../clips/compositor.ts';
-import { planJob, type JobPlan, type PlannedPiece } from '../clips/plan.ts';
+import { clampFov, FOV_NORMAL } from '../clips/campath.ts';
+import { createJobSource, type JobSource, type LookFrom } from '../clips/compositor.ts';
+import { planJob, type JobPlan, type LayerSpec, type PlannedPiece } from '../clips/plan.ts';
 import { convertOldRecord } from './convert.ts';
 import { detectHighlights } from './detect.ts';
 import { demoParts, partFromSidecar, rawPart, readSidecar, type DemoPart, type DemoSidecar } from './demoexport.ts';
 import {
-  addClip, addMarker, followRoughCut, highlightName, inMovie, isEditedItem, itemsOfClip, jobForClip, jobForItems, makeEffect,
-  manualHighlight, MIN_PIECE, moveItem, removeClip, removeEffect, removeItem, removeMarker, resetClip, round3, splitItem, trimClip,
-  trimItem, validEffect,
+  addClip, addMarker, cameraBehind, cameraKey, cloneEffect, fitKeys, followRoughCut, fovKey, highlightName, inMovie, isEditedItem, isKeyed,
+  isPath, itemsOfClip, jobForClip, jobForItems, keyAt, keysOf, makeEffect, manualHighlight, MIN_PIECE, moveItem, moveKey, newFov, newPath,
+  putCameraKey, putFovKey, removeClip, removeEffect, removeItem, removeKey, removeMarker, resetClip, round3, splitItem, trimClip, trimItem,
+  validEffect, type CameraPose,
 } from './edit.ts';
 import { flushProjectSaves, loadOldRecord, loadProject, onFlushProjectSaves, saveProject, type SavedProject } from './store.ts';
 import {
   DEFAULT_OUTPUT, TRANSITION_ORDER,
-  type DraftItem, type EffectType, type Highlight, type HighlightEffect, type Movie, type MovieItem, type MovieMarker, type RenderJob,
-  type StitchTransition,
+  type CameraKey, type DraftItem, type EffectOf, type EffectType, type FovKey, type Highlight, type HighlightEffect, type KeyedEffect,
+  type Movie, type MovieItem, type MovieMarker, type RenderJob, type StitchTransition,
 } from './types.ts';
 
 /** Clips where the player was in the demo less than this share of the time are hidden until the
@@ -39,6 +42,8 @@ export type ExportTarget = { kind: 'movie' } | { kind: 'clip'; id: string };
 export type EditSelection =
   | { kind: 'item'; id: string }
   | { kind: 'effect'; item: string; id: string }
+  /** One key of a camera path or a field of view effect (`effect` is the effect's id). */
+  | { kind: 'key'; item: string; effect: string; key: string }
   | { kind: 'marker'; id: string }
   | null;
 
@@ -93,8 +98,13 @@ export class Project {
   sel: EditSelection = null;
   /** Range picked on the movie timeline (movie seconds) for new effects. */
   range: { a: number | null; b: number | null } = { a: null, b: null };
-  /** Waiting for a click on the view to set this zoom effect's target. */
-  pickingZoom: { item: string; id: string } | null = null;
+  /** The view shows the movie's moment from the fly camera (app.state.camera, free) with the
+   *  camera paths drawn in it, in place of the movie as it will be exported. */
+  fly = false;
+  /** Draws over the fly camera's picture (the camera paths; set by the Edit screen's path view). */
+  flyOverlay: LookFrom['over'] | null = null;
+  /** The camera the Clips screen had before the fly camera took its place. */
+  private clipsCamera: CameraSpec | null = null;
 
   // ---- Export screen
   target: ExportTarget = { kind: 'movie' };
@@ -168,7 +178,10 @@ export class Project {
     this.sel = null;
     this.range = { a: null, b: null };
     this.marks = { a: null, b: null };
-    this.pickingZoom = null;
+    // a new demo starts in first person (the app set its camera already)
+    this.fly = false;
+    this.clipsCamera = null;
+    this.app.flyPreview = false;
     this.target = { kind: 'movie' };
     this.message = '';
     this.convertedNow = false;
@@ -198,24 +211,30 @@ export class Project {
       d.all = d.detected.map(cloneClip);
       const same = (r: { fileName: string; endTime: number } | null): boolean => !!r && r.fileName === d.fileName && Math.abs(r.endTime - d.endTime) <= 0.5;
       void (async () => {
-        const saved = await loadProject(key);
+        const loaded = await loadProject(key);
+        const saved = loaded?.project ?? null;
         const old = same(saved) ? null : await loadOldRecord(key);
         if (this.demo !== d || this.app.timeline !== tl) return;
         let imported: Highlight | null = null;
         let convertedNow = false;
+        // a project of 1.2 whose zooms and free cameras were brought up to date: saved right away
+        let upgradedNow = false;
         // edits saved for this demo win; the sidecar only fills a demo opened for the first time
-        if (saved && same(saved)) this.applyRecord(tl, d, saved);
-        else if (old && same(old)) {
+        if (saved && same(saved)) {
+          this.applyRecord(tl, d, saved);
+          upgradedNow = !!loaded?.upgraded;
+          if (upgradedNow) console.info(`[project] zooms and free cameras of an earlier version were converted for ${d.fileName}`);
+        } else if (old && same(old)) {
           this.applyRecord(tl, d, convertOldRecord(old, d.detected, tl.info.startTime, tl.info.endTime));
           convertedNow = true;
           console.info(`[project] edits made in an earlier version were converted for ${d.fileName}`);
         } else if (sidecar) imported = this.importSidecar(tl, d, sidecar);
         d.ready = true;
         this.planCache = null;
-        this.lastSaved = convertedNow ? '' : this.fingerprint();
+        this.lastSaved = convertedNow || upgradedNow ? '' : this.fingerprint();
         this.committed = this.fingerprint();
         this.convertedNow = convertedNow;
-        if (convertedNow) this.saveNow();
+        if (convertedNow || upgradedNow) this.saveNow();
         if (imported) {
           this.queueSave();
           if (this.screen === 'clips') this.select(imported.id, false);
@@ -252,7 +271,11 @@ export class Project {
     d.discarded = saved.discarded.filter((id) => ids.has(id));
 
     const okRange = (p: { start: number; end: number }): boolean => fin(p?.start) && fin(p?.end) && Math.min(max, p.end) - Math.max(min, p.start) >= MIN_PIECE / 2;
-    const effectsOf = (p: { effects?: HighlightEffect[] }): HighlightEffect[] => (Array.isArray(p.effects) ? p.effects : []).filter(validEffect).map((e) => ({ ...e }));
+    const effectsOf = (p: { effects?: HighlightEffect[] }): HighlightEffect[] => (Array.isArray(p.effects) ? p.effects : []).filter(validEffect).map((e) => {
+      const copy = cloneEffect(e);
+      if (isKeyed(copy)) fitKeys(copy);
+      return copy;
+    });
     const seen = new Set<string>();
     d.movie = { items: [], markers: [] };
     for (const it of saved.movie.items) {
@@ -301,17 +324,17 @@ export class Project {
       else if (h.start !== h.autoStart || h.end !== h.autoEnd) trims[h.id] = { start: h.start, end: h.end };
     }
     return {
-      version: 2,
+      version: 3,
       fileName: d.fileName,
       endTime: d.endTime,
       trims,
       manual,
       discarded: [...d.discarded],
       movie: {
-        items: d.movie.items.map((it) => ({ ...it, effects: it.effects.map((e) => ({ ...e })) })),
+        items: d.movie.items.map((it) => ({ ...it, effects: it.effects.map(cloneEffect) })),
         markers: d.movie.markers.map((m) => ({ ...m })),
       },
-      drafts: Object.fromEntries(Object.entries(d.drafts).map(([id, list]) => [id, list.map((p) => ({ ...p, effects: p.effects.map((e) => ({ ...e })) }))])),
+      drafts: Object.fromEntries(Object.entries(d.drafts).map(([id, list]) => [id, list.map((p) => ({ ...p, effects: p.effects.map(cloneEffect) }))])),
       ...(d.convertedFrom ? { convertedFrom: d.convertedFrom } : {}),
     };
   }
@@ -385,10 +408,10 @@ export class Project {
     if (this.selectedId && !this.byId(this.selectedId)) this.selectedId = null;
     if (this.sel?.kind === 'item' && !this.item(this.sel.id)) this.sel = null;
     if (this.sel?.kind === 'effect' && !this.item(this.sel.item)?.effects.some((e) => e.id === (this.sel as { id: string }).id)) this.sel = null;
+    if (this.sel?.kind === 'key' && !this.selectedKey()) this.sel = null;
     if (this.sel?.kind === 'marker' && !d.movie.markers.some((m) => m.id === (this.sel as { id: string }).id)) this.sel = null;
     if (this.target.kind === 'clip' && !this.byId(this.target.id)) this.target = { kind: 'movie' };
     this.range = { a: null, b: null };
-    this.pickingZoom = null;
     this.queueSave();
     this.syncPreview();
     this.emit();
@@ -548,7 +571,7 @@ export class Project {
 
   /** Take a clip's items off the timeline; an edit on them waits with the clip. */
   private takeOff(d: DemoState, h: Highlight): void {
-    const items = itemsOfClip(d.movie, h.id).map((it) => ({ start: it.start, end: it.end, effects: it.effects.map((e) => ({ ...e })) }));
+    const items = itemsOfClip(d.movie, h.id).map((it) => ({ start: it.start, end: it.end, effects: it.effects.map(cloneEffect) }));
     if (!items.length) return;
     if (!isRawDraft(items, h)) d.drafts[h.id] = items;
     removeClip(d.movie, h.id);
@@ -598,19 +621,30 @@ export class Project {
 
   clipOf(it: MovieItem | null): Highlight | null { return it ? this.byId(it.clipId) : null; }
 
-  /** The item picked on the timeline (also the item of a picked effect). */
+  /** The item picked on the timeline (also the item of a picked effect or key). */
   selectedItem(): MovieItem | null {
     const s = this.sel;
-    return s?.kind === 'item' ? this.item(s.id) : s?.kind === 'effect' ? this.item(s.item) : null;
+    return s?.kind === 'item' ? this.item(s.id) : s?.kind === 'effect' || s?.kind === 'key' ? this.item(s.item) : null;
   }
 
-  /** The effect picked on the timeline. */
+  /** The effect picked on the timeline (also the effect of a picked key). */
   selectedEffect(): { item: MovieItem; effect: HighlightEffect } | null {
     const s = this.sel;
-    if (s?.kind !== 'effect') return null;
+    if (s?.kind !== 'effect' && s?.kind !== 'key') return null;
+    const id = s.kind === 'key' ? s.effect : s.id;
     const item = this.item(s.item);
-    const effect = item?.effects.find((e) => e.id === s.id);
+    const effect = item?.effects.find((e) => e.id === id);
     return item && effect ? { item, effect } : null;
+  }
+
+  /** The key picked on the timeline, in the 3D view or in the tools. */
+  selectedKey(): { item: MovieItem; effect: KeyedEffect; key: CameraKey | FovKey } | null {
+    const s = this.sel;
+    if (s?.kind !== 'key') return null;
+    const item = this.item(s.item);
+    const effect = item?.effects.find((e) => e.id === s.effect);
+    const key = keysOf(effect).find((k) => k.id === s.key);
+    return item && isKeyed(effect) && key ? { item, effect, key } : null;
   }
 
   private demoPath(): string { return this.app.state.demoPath ?? this.app.timeline?.info.fileName ?? ''; }
@@ -703,12 +737,13 @@ export class Project {
     return true;
   }
 
-  /** Delete what is picked on the timeline: an item, an effect or a marker. */
+  /** Delete what is picked on the timeline: an item, an effect, a key or a marker. */
   deleteSelection(): boolean {
     const d = this.demo, s = this.sel;
     if (!d || !s) return false;
     if (s.kind === 'item') return this.removeItem(s.id);
     if (s.kind === 'effect') return this.removeEffect(s.item, s.id);
+    if (s.kind === 'key') return this.removeKey(s.item, s.effect, s.key);
     return this.removeMarker(s.id);
   }
 
@@ -761,8 +796,7 @@ export class Project {
   addEffect(type: EffectType): HighlightEffect | null {
     const tl = this.app.timeline, plan = this.moviePlan();
     if (!tl || !plan) return null;
-    const cam = this.app.state.camera;
-    const freeCam = cam.mode === 'free' ? { origin: [...cam.origin] as Vec3, angles: [...cam.angles] as Vec3 } : null;
+    const freeCam = this.flyPose();
     const spans: { item: MovieItem; start: number; end: number }[] = [];
     const { a, b } = this.range;
     if (a !== null && b !== null && Math.abs(b - a) > 0.05) {
@@ -796,8 +830,210 @@ export class Project {
   removeEffect(itemId: string, id: string): boolean {
     const it = this.item(itemId);
     if (!it || !removeEffect(it, id)) return false;
-    if (this.sel?.kind === 'effect' && this.sel.id === id) this.sel = { kind: 'item', id: itemId };
-    if (this.pickingZoom?.id === id) this.pickingZoom = null;
+    if ((this.sel?.kind === 'effect' && this.sel.id === id) || (this.sel?.kind === 'key' && this.sel.effect === id)) this.sel = { kind: 'item', id: itemId };
+    this.touch();
+    this.commit();
+    return true;
+  }
+
+  // ------------------------------------------------------------ the fly camera and keys
+
+  /**
+   * Look at the movie's moment from a camera the user flies (W A S D and the mouse, as on the
+   * Clips screen), with the camera paths drawn in the view. It starts where the movie's camera is.
+   * Off, and whenever the movie plays: the view shows the movie as it will be exported.
+   */
+  setFly(on: boolean): void {
+    const app = this.app;
+    if (on === this.fly) return;
+    if (!on) {
+      this.fly = false;
+      app.flyPreview = false;
+      const back = this.clipsCamera ?? { mode: 'pov' as const, slot: app.state.watched };
+      this.clipsCamera = null;
+      app.set({ camera: back });
+      this.emit();
+      return;
+    }
+    const src = this.previewing();
+    if (this.screen !== 'edit' || !src || this.exporting) return;
+    this.clipsCamera = app.state.camera;
+    this.fly = true;
+    app.flyPreview = true;
+    app.set({ camera: { mode: 'free', ...this.movieCamera() } });
+    this.emit();
+  }
+
+  /** Where the movie's own camera is at the playhead: the path camera, or the first person
+   *  view's place and direction (without its roll). */
+  private movieCamera(): { origin: Vec3; angles: Vec3; fov: number } {
+    const src = this.previewing(), tl = this.app.timeline;
+    const spec = src?.plan.at(this.app.frameTime);
+    const layer: LayerSpec | null = spec?.transition ? (spec.transition.progress < 0.5 ? spec.transition.from : spec.transition.to) : spec?.layers[0] ?? null;
+    const cam = layer?.camera;
+    if (cam?.mode === 'free') return { origin: [...cam.origin], angles: [...cam.angles], fov: clampFov(cam.fov ?? FOV_NORMAL) };
+    const seen = src?.lastCamera;
+    if (seen) return { origin: [...seen.origin], angles: [seen.angles[0], seen.angles[1], 0], fov: FOV_NORMAL };
+    const behind = tl && layer ? cameraBehind(tl, layer.hudSlot, layer.demoTime) : { origin: [0, 0, 64] as Vec3, angles: [15, 0, 0] as Vec3 };
+    return { ...behind, fov: FOV_NORMAL };
+  }
+
+  /** The fly camera's place, direction and field of view (null while it is off). */
+  flyPose(): Required<CameraPose> | null {
+    const cam = this.app.state.camera;
+    if (!this.fly || cam.mode !== 'free') return null;
+    return { origin: [...cam.origin] as Vec3, angles: [...cam.angles] as Vec3, fov: clampFov(cam.fov ?? FOV_NORMAL) };
+  }
+
+  /** Put the fly camera somewhere (a picked key's place, a field of view from the tools). */
+  setFlyPose(pose: Partial<CameraPose>): void {
+    const cam = this.app.state.camera;
+    if (!this.fly || cam.mode !== 'free') return;
+    this.app.set({
+      camera: {
+        mode: 'free',
+        origin: pose.origin ? [...pose.origin] as Vec3 : cam.origin,
+        angles: pose.angles ? [...pose.angles] as Vec3 : cam.angles,
+        fov: clampFov(pose.fov ?? cam.fov ?? FOV_NORMAL),
+      },
+    });
+  }
+
+  /** What the preview is looked at from on the Edit screen (null: the movie as exported). While
+   *  the movie plays it is always the movie itself, so Play shows what the keys made; paused, the
+   *  fly camera has the view again. */
+  private lookFrom(): LookFrom | null {
+    const cam = this.app.state.camera;
+    if (!this.fly || cam.mode !== 'free' || this.app.state.playing) return null;
+    return { camera: cam, over: this.flyOverlay ?? undefined };
+  }
+
+  /**
+   * The effect of an item a new key at demo time t goes into: the picked one, else the one whose
+   * span holds t (the later in the list wins, as on screen), else the nearest in time; null when
+   * the item has none.
+   */
+  private keyTarget<E extends KeyedEffect>(item: MovieItem, t: number, is: (e: HighlightEffect) => e is E): E | null {
+    const picked = this.selectedEffect();
+    if (picked && picked.item === item && is(picked.effect)) return picked.effect;
+    const all = item.effects.filter(is);
+    const holding = [...all].reverse().find((e) => t >= e.start && t <= e.end);
+    if (holding) return holding;
+    let best: E | null = null, bd = Infinity;
+    for (const e of all) {
+      const d = t < e.start ? e.start - t : t - e.end;
+      if (d < bd) { bd = d; best = e; }
+    }
+    return best;
+  }
+
+  /**
+   * A camera key at the playhead with the fly camera's place, direction and field of view. On a
+   * key of the path it replaces that key. The first key of an item makes its path: a still camera
+   * from the key to the end of the item, until a second key gives it somewhere to go.
+   */
+  addCameraKey(): CameraKey | null {
+    // while the movie plays the view is the movie, not the fly camera: nothing to take a key from
+    const pose = this.app.state.playing ? null : this.flyPose();
+    const at = this.itemAt(this.outTime());
+    const h = at ? this.byId(at.item.clipId) : null;
+    if (!this.demo || !pose || !at || !h || this.exporting) return null;
+    const t = round3(at.demo);
+    let e = this.keyTarget(at.item, t, isPath);
+    let key: CameraKey;
+    if (e) key = putCameraKey(e, t, pose);
+    else {
+      key = cameraKey(t, pose);
+      e = newPath(h.slot, Math.min(t, at.item.end - MIN_PIECE), at.item.end, key);
+      at.item.effects.push(e);
+    }
+    this.sel = { kind: 'key', item: at.item.id, effect: e.id, key: key.id };
+    this.touch();
+    this.commit();
+    return key;
+  }
+
+  /**
+   * A field of view key at the playhead for the first person view, with the field of view the
+   * picture has there (so the key itself changes nothing until its value is set). On a key of the
+   * effect it picks that key. The first key of an item makes its effect.
+   */
+  addFovKey(): FovKey | null {
+    const at = this.itemAt(this.outTime());
+    if (!this.demo || !at || this.exporting) return null;
+    const t = round3(at.demo);
+    const now = this.pieceOf(at.item.id)?.fovAt(t) ?? FOV_NORMAL;
+    let e = this.keyTarget(at.item, t, (x): x is EffectOf<'fov'> => x.type === 'fov');
+    // a key that is already there keeps its value and is only picked
+    const there = e ? keyAt(e, t) as FovKey | null : null;
+    let key: FovKey;
+    if (there) key = there;
+    else if (e) key = putFovKey(e, t, now);
+    else {
+      key = fovKey(t, now);
+      e = newFov(Math.min(t, at.item.end - MIN_PIECE), at.item.end, key);
+      at.item.effects.push(e);
+    }
+    this.sel = { kind: 'key', item: at.item.id, effect: e!.id, key: key.id };
+    if (there) { this.emit(); return key; }
+    this.touch();
+    this.commit();
+    return key;
+  }
+
+  /** The effect and key of these ids, when they are there. */
+  private findKey(itemId: string, effectId: string, keyId: string): { item: MovieItem; effect: KeyedEffect; key: CameraKey | FovKey } | null {
+    const item = this.item(itemId);
+    const effect = item?.effects.find((e) => e.id === effectId);
+    const key = keysOf(effect).find((k) => k.id === keyId);
+    return item && isKeyed(effect) && key ? { item, effect, key } : null;
+  }
+
+  /** Pick a key: the playhead goes to it, and the fly camera (when it is on) goes to a camera
+   *  key's place, so it can be aimed again and stored with "Add camera key". */
+  selectKey(itemId: string, effectId: string, keyId: string, seek = true, moveFly = true): void {
+    const hit = this.findKey(itemId, effectId, keyId);
+    if (!hit) return;
+    this.sel = { kind: 'key', item: itemId, effect: effectId, key: keyId };
+    if (seek) { this.app.pause(); this.seekItem(itemId, hit.key.time); }
+    if (moveFly && 'origin' in hit.key) this.setFlyPose(hit.key);
+    this.emit();
+  }
+
+  /** Move a key in time (a drag: the caller commits when it ends). It stops at its neighbours. */
+  moveKeyTime(itemId: string, effectId: string, keyId: string, t: number): boolean {
+    const hit = this.findKey(itemId, effectId, keyId);
+    const { min, max } = this.limits();
+    if (!hit || !moveKey(hit.effect, keyId, t, min, max)) return false;
+    this.touch();
+    return true;
+  }
+
+  /** Set a key's field of view (a slider: the caller commits when it is let go). */
+  setKeyFov(itemId: string, effectId: string, keyId: string, fov: number): boolean {
+    const hit = this.findKey(itemId, effectId, keyId);
+    const value = round3(clampFov(fov));
+    if (!hit || hit.key.fov === value) return false;
+    hit.key.fov = value;
+    this.touch();
+    return true;
+  }
+
+  /** Move a camera key to another place (a drag in the 3D view: the caller commits). */
+  setKeyOrigin(itemId: string, effectId: string, keyId: string, origin: Vec3): boolean {
+    const hit = this.findKey(itemId, effectId, keyId);
+    if (!hit || !('origin' in hit.key) || !origin.every((v) => Number.isFinite(v))) return false;
+    hit.key.origin = origin.map(round3) as Vec3;
+    this.touch();
+    return true;
+  }
+
+  /** Take a key out. The effect goes with its last key. */
+  removeKey(itemId: string, effectId: string, keyId: string): boolean {
+    const hit = this.findKey(itemId, effectId, keyId);
+    if (!hit || !removeKey(hit.effect, keyId)) return false;
+    if (!hit.effect.keys.length) return this.removeEffect(itemId, effectId);
+    if (this.sel?.kind === 'key' && this.sel.key === keyId) this.sel = { kind: 'effect', item: itemId, id: effectId };
     this.touch();
     this.commit();
     return true;
@@ -874,9 +1110,8 @@ export class Project {
   private fixPicks(): void {
     const s = this.sel;
     if (s?.kind === 'item' && !this.item(s.id)) this.sel = null;
-    else if (s?.kind === 'effect' && !this.item(s.item)) this.sel = null;
+    else if ((s?.kind === 'effect' || s?.kind === 'key') && !this.item(s.item)) this.sel = null;
     else if (s?.kind === 'marker' && !this.movie().markers.some((m) => m.id === s.id)) this.sel = null;
-    if (this.pickingZoom && !this.item(this.pickingZoom.item)) this.pickingZoom = null;
   }
 
   // ------------------------------------------------------------ export (the Export screen)
@@ -955,7 +1190,8 @@ export class Project {
 
   private screenChanged(): void {
     this.app.pause();
-    this.pickingZoom = null;
+    // the fly camera belongs to the Edit screen: the other screens show their own picture
+    this.setFly(false);
     this.commit();
     this.syncPreview(0);
     this.emit();
@@ -989,7 +1225,8 @@ export class Project {
       const clip = hit ? old.job.clips[hit.clip] : null;
       if (hit && clip) at = { id: clip.id, demo: hit.demo };
     }
-    const src = createJobSource(job, this.app);
+    // only the Edit screen can look at its movie from the fly camera
+    const src = createJobSource(job, this.app, this.screen === 'edit' ? { lookFrom: () => this.lookFrom() } : {});
     let start = from ?? 0;
     if (at) {
       const i = job.clips.findIndex((c) => c.id === at!.id);

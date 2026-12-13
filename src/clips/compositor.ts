@@ -1,16 +1,23 @@
 // Job compositor: draws output time t of a RenderJob.
 //
 // For each clip on screen: the viewer renders the demo at the planned demo time from the layer's
-// camera (the clip player's first person, or a camera effect's player or free camera) with the
-// layer's x-ray, the frame is copied into a per-layer canvas with the zoom effect applied (into
-// its point of the frame, never showing an edge), and the CS 1.6 HUD of the clip's player is drawn
-// on top (not zoomed, so the kill feed and ammo stay readable). During a transition the two layers
-// are mixed by it. Nothing else goes on top: clips are raw.
+// camera (the clip player's first person, a camera effect's player, or a path camera) with the
+// layer's x-ray and field of view, the frame is copied into a per-layer canvas, and the CS 1.6 HUD
+// of the clip's player is drawn on top (the field of view changes the 3D picture only, so the kill
+// feed and ammo stay as they are). During a transition the two layers are mixed by it. Nothing
+// else goes on top: clips are raw.
 //
 // Everything is a pure function of t: no clock, no randomness (glitch noise comes from a hash of
 // the transition progress), so the exporter gets the same picture as the preview.
-import type { AppContext, FrameSource, HudOptions } from '../contract/modules.ts';
+//
+// The Edit screen can look at the movie's moment from a camera of its own (options.lookFrom, the
+// fly camera): then the clip under the playhead is drawn from that camera without HUD or
+// transition, and options.lookFrom's `over` draws on top (the camera paths). The exporter never
+// passes it, so none of that can end up in a video.
+import type { AppContext, CameraResult, CameraSpec, FrameSource, HudOptions } from '../contract/modules.ts';
 import type { RenderJob, StitchTransition } from '../highlights/types.ts';
+import { deadRecorder } from '../core/goldsrc.ts';
+import { FOV_NORMAL } from './campath.ts';
 import { clamp01, easeOutCubic, planJob, smoothstep, type FrameSpec, type JobPlan, type LayerSpec } from './plan.ts';
 
 export interface JobSource extends FrameSource {
@@ -18,8 +25,23 @@ export interface JobSource extends FrameSource {
   readonly job: RenderJob;
   /** Frame spec of the last drawn frame (for read-outs in the UI). */
   readonly lastSpec: FrameSpec | null;
+  /** The camera the viewer used for the last drawn frame (the incoming clip's in a transition). */
+  readonly lastCamera: CameraResult | null;
   /** Free the work canvases. */
   dispose(): void;
+}
+
+/** Another camera to look at the movie's moment from, and what to draw over that picture. */
+export interface LookFrom {
+  camera: CameraSpec;
+  /** Draws on top of the picture (canvas pixels w x h). `layer` is the clip that is on screen. */
+  over?(ctx: CanvasRenderingContext2D, w: number, h: number, layer: LayerSpec): void;
+}
+
+export interface JobSourceOptions {
+  pixelRatio?: number;
+  /** Asked every frame; null = the movie as it will be exported. */
+  lookFrom?(): LookFrom | null;
 }
 
 const TEXT_LIGHT = 'rgb(216, 222, 211)';
@@ -89,7 +111,7 @@ function layersShown(type: StitchTransition, p: number): [boolean, boolean] {
 
 // ---------------------------------------------------------------- the source
 
-export function createJobSource(job: RenderJob, app: AppContext, options: { pixelRatio?: number } = {}): JobSource {
+export function createJobSource(job: RenderJob, app: AppContext, options: JobSourceOptions = {}): JobSource {
   const plan = planJob(job);
 
   const layerCanvas = [makeCanvas(), makeCanvas()];
@@ -99,6 +121,7 @@ export function createJobSource(job: RenderJob, app: AppContext, options: { pixe
   const tmp2 = makeCanvas(), tmp2Ctx = ctx2d(tmp2);
   const hud = makeCanvas(), hudCtx = ctx2d(hud);
   let lastSpec: FrameSpec | null = null;
+  let lastCamera: CameraResult | null = null;
   let warned = false;
   // Size the viewer was last set to by this source (and the canvas size that produced), so it is
   // only resized when the output size changes or someone else resized it in between.
@@ -111,8 +134,9 @@ export function createJobSource(job: RenderJob, app: AppContext, options: { pixe
     fit(tmp2, w, h);
   }
 
-  /** Render the 3D view of a layer at its demo time into the viewer canvas; false if impossible. */
-  function renderView(layer: LayerSpec, w: number, h: number): boolean {
+  /** Render the 3D view of a layer at its demo time into the viewer canvas; false if impossible.
+   *  `from` looks at the layer's moment from another camera. */
+  function renderView(layer: LayerSpec, w: number, h: number, from?: CameraSpec): boolean {
     const tl = app.timeline;
     if (!tl) return false;
     const v = app.viewer;
@@ -122,13 +146,13 @@ export function createJobSource(job: RenderJob, app: AppContext, options: { pixe
       sizedFor = { w, h, cw: v.canvas.width, ch: v.canvas.height };
     }
     const snap = tl.sample(layer.demoTime);
-    v.render(snap, layer.camera, {
+    lastCamera = v.render(snap, from ?? layer.camera, {
       time: layer.demoTime,
       xray: layer.xray,
       xrayStrength: layer.xrayStrength,
       xrayGlow: layer.xrayGlow,
-      showViewModel: layer.firstPerson,
-      fov: 90,
+      showViewModel: !from && layer.firstPerson,
+      fov: from ? FOV_NORMAL : layer.fov,
     });
     return true;
   }
@@ -146,8 +170,9 @@ export function createJobSource(job: RenderJob, app: AppContext, options: { pixe
       chat: false,
       crosshair: parts.crosshair,
       scoreboard: false,
-      spectatorBars: false,
-      radar: false,
+      spectatorBars: parts.status && deadRecorder(tl, layer.demoTime, layer.hudSlot),
+      // the game draws the radar with the rest of the HUD; the Radar box of the window switches it
+      radar: parts.status && layer.firstPerson && (app.state as { showRadar?: boolean }).showRadar !== false,
       scale: 1,
     };
     try {
@@ -159,22 +184,34 @@ export function createJobSource(job: RenderJob, app: AppContext, options: { pixe
     g.drawImage(hud, 0, 0);
   }
 
-  /** Draw src scaled by zoom so that point `focus` (0..1 of the frame) is at the centre. */
-  function drawZoomed(g: CanvasRenderingContext2D, src: CanvasImageSource, w: number, h: number, zoom: number, focus: [number, number]) {
-    const z = Math.max(1, zoom);
-    g.setTransform(z, 0, 0, z, w / 2 - z * focus[0] * w, h / 2 - z * focus[1] * h);
-    g.drawImage(src, 0, 0, w, h);
-    g.setTransform(1, 0, 0, 1, 0, 0);
-  }
-
   function renderLayer(i: number, layer: LayerSpec, w: number, h: number) {
     const g = layerCtx[i];
     reset(g);
     g.fillStyle = '#000';
     g.fillRect(0, 0, w, h);
     if (!renderView(layer, w, h)) { noDemo(g, w, h); return; }
-    drawZoomed(g, app.viewer.canvas, w, h, layer.zoom, layer.focus);
+    g.drawImage(app.viewer.canvas, 0, 0, w, h);
     drawHud(g, layer, w, h);
+  }
+
+  /** The clip under the playhead seen from another camera: no HUD, no transition, and whatever
+   *  the caller draws over it. */
+  function drawLookFrom(ctx: CanvasRenderingContext2D, spec: FrameSpec, look: LookFrom, w: number, h: number) {
+    const tr = spec.transition;
+    const layer = tr ? (tr.progress < 0.5 ? tr.from : tr.to) : spec.layers[0];
+    reset(ctx);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, w, h);
+    if (!renderView(layer, w, h, look.camera)) { noDemo(ctx, w, h); return; }
+    ctx.drawImage(app.viewer.canvas, 0, 0, w, h);
+    if (look.over) {
+      ctx.save();
+      try { look.over(ctx, w, h, layer); } catch (err) {
+        if (!warned) { console.warn('[clips] drawing over the view failed', err); warned = true; }
+      }
+      ctx.restore();
+      reset(ctx);
+    }
   }
 
   function noDemo(g: CanvasRenderingContext2D, w: number, h: number) {
@@ -325,6 +362,8 @@ export function createJobSource(job: RenderJob, app: AppContext, options: { pixe
       return;
     }
     sizeAll(w, h);
+    const look = options.lookFrom?.() ?? null;
+    if (look) { drawLookFrom(ctx, spec, look, w, h); return; }
     const tr = spec.transition;
     if (!tr) {
       renderLayer(0, spec.layers[0], w, h);
@@ -346,6 +385,7 @@ export function createJobSource(job: RenderJob, app: AppContext, options: { pixe
     plan,
     job,
     get lastSpec() { return lastSpec; },
+    get lastCamera() { return lastCamera; },
     draw,
     dispose() {
       for (const c of [...layerCanvas, scene, tmp, tmp2, hud]) { c.width = 1; c.height = 1; }

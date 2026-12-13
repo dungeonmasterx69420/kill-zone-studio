@@ -94,3 +94,14 @@ export function formatClock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
+
+/**
+ * The recorder of an own recording is dead at this time (and `slot` is him): the game then shows
+ * its dead view, black bars top and bottom, first over his own body and then over the team mate he
+ * watches.
+ */
+export function deadRecorder(tl: import('../contract/types.ts').DemoTimeline, time: number, slot: number): boolean {
+  if (tl.info.hltv || !slot || slot !== tl.info.recorderSlot) return false;
+  const p = tl.playerAt(slot, time);
+  return !!p && !p.alive && (p.team === 'T' || p.team === 'CT');
+}

@@ -194,6 +194,7 @@ export class StudioInstance {
         flags: t?.flags ?? 0,
         renderMode,
         uniforms: this.uniforms,
+        mirrored: this.opts.mirrored,
       });
       if (this.opts.mirrored) m.side = THREE.FrontSide;
       this.materials.set(key, m);

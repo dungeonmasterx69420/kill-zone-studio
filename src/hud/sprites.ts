@@ -4,6 +4,7 @@ import type { GameFS } from '../core/gamefs.ts';
 import type { Sprite } from '../contract/modules.ts';
 import { parseSprite } from '../formats/spr.ts';
 import { parseHudTxt, type HudSpriteDef } from '../formats/hudtxt.ts';
+import { colorSettings, texGammaTable } from '../render/lighting.ts';
 
 export type RGB = [number, number, number];
 
@@ -26,6 +27,12 @@ export function canonicalWeapon(w: string | null | undefined): string | null {
 }
 
 interface Sheet { sprite: Sprite; tinted: Map<string, HTMLCanvasElement> }
+
+/** The colour settings a tinted sheet was made with (they follow the player's gamma, read with the map). */
+function gammaKey(): string {
+  const s = colorSettings();
+  return `${s.gamma}/${s.texGamma}`;
+}
 
 export class HudSprites {
   private defs = new Map<string, HudSpriteDef>();
@@ -101,6 +108,36 @@ export class HudSprites {
     ctx.globalAlpha = prevA;
   }
 
+  /**
+   * The sprite's own picture drawn over what is there (the solid radar), its colours times rgb / 255.
+   * Like every texture of the game it goes through the texture gamma first.
+   */
+  drawSolid(ctx: CanvasRenderingContext2D, d: HudSpriteDef | null, x: number, y: number, rgb: RGB): void {
+    if (!d) return;
+    const sheet = this.sheets.get(d.file.toLowerCase());
+    const fr = sheet?.sprite.frames[0];
+    if (!sheet || !fr) return;
+    const key = `solid:${rgb.join(',')}:${gammaKey()}`;
+    let c = sheet.tinted.get(key);
+    if (!c) {
+      c = document.createElement('canvas');
+      c.width = fr.width;
+      c.height = fr.height;
+      const g = c.getContext('2d');
+      if (!g) return;
+      const img = g.createImageData(fr.width, fr.height);
+      const src = fr.rgba, dst = img.data;
+      const table = texGammaTable();
+      for (let i = 0; i < src.length; i += 4) {
+        dst[i] = table[src[i]] * rgb[0] / 255; dst[i + 1] = table[src[i + 1]] * rgb[1] / 255; dst[i + 2] = table[src[i + 2]] * rgb[2] / 255;
+        dst[i + 3] = src[i + 3];
+      }
+      g.putImageData(img, 0, 0);
+      sheet.tinted.set(key, c);
+    }
+    ctx.drawImage(c, d.x, d.y, d.w, d.h, x, y, d.w, d.h);
+  }
+
   draw(ctx: CanvasRenderingContext2D, name: string, x: number, y: number, rgb: RGB, alpha: number): void {
     this.drawAdditive(ctx, this.def(name), x, y, rgb, alpha);
   }
@@ -122,7 +159,7 @@ export class HudSprites {
   private sheetCanvas(file: string, rgb: RGB): HTMLCanvasElement | null {
     const sheet = this.sheets.get(file.toLowerCase());
     if (!sheet) return null;
-    const key = rgb.join(',');
+    const key = `${rgb.join(',')}:${gammaKey()}`;
     let c = sheet.tinted.get(key);
     if (c) return c;
     const fr = sheet.sprite.frames[0];
@@ -135,12 +172,15 @@ export class HudSprites {
     const img = g.createImageData(fr.width, fr.height);
     const src = fr.rgba, dst = img.data;
     const additive = sheet.sprite.texFormat === 1;
+    // The game loads HUD sprites like every other texture, through its texture gamma table: with
+    // gamma 3 the green of the solid radar (171 in the file) shows as 153 after its tint of 200.
+    const table = texGammaTable();
     for (let i = 0; i < src.length; i += 4) {
       // additive sprites: black adds nothing, whatever alpha the reader set
       const a0 = additive ? 1 : src[i + 3] / 255;
-      const r = (src[i] * rgb[0] / 255) * a0;
-      const gg = (src[i + 1] * rgb[1] / 255) * a0;
-      const b = (src[i + 2] * rgb[2] / 255) * a0;
+      const r = (table[src[i]] * rgb[0] / 255) * a0;
+      const gg = (table[src[i + 1]] * rgb[1] / 255) * a0;
+      const b = (table[src[i + 2]] * rgb[2] / 255) * a0;
       const m = Math.max(r, gg, b);
       if (m < 0.5) { dst[i + 3] = 0; continue; }
       dst[i] = (r / m) * 255; dst[i + 1] = (gg / m) * 255; dst[i + 2] = (b / m) * 255; dst[i + 3] = m;

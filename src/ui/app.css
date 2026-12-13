@@ -220,7 +220,6 @@
 .hl-x { flex: none; min-width: 0; padding: 0 5px; }
 .hl-trans { display: flex; justify-content: center; padding: 2px 0; }
 .hl-trans .vg-select { font-size: 11px; }
-.view-stage.is-picking { cursor: crosshair; }
 
 /* ------------------------------------------------------------------ editor timeline (under the view) */
 .tl { display: flex; flex-direction: column; gap: 3px; border: 1px solid; border-color: var(--sunken); padding: 3px; background: var(--ControlBG); }

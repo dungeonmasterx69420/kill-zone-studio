@@ -103,7 +103,16 @@ void main() {
   vLight = studioLight(illum / 255.0) * lightColor;
   if (uElightCount > 0) {
     // entity lights (a muzzle flash) on top; the engine scales the sum back when a channel passes 1
-    vLight += elightAdd(wp, wn);
+  #if defined(MIRRORED_LIGHT)
+    // The right-handed weapon in hand. The game lights it from entity lights with the surface
+    // directions it has before the mirroring, the other way round: the muzzle light, which sits in
+    // front of every surface the player sees, lights the sleeve and the sides turned to the camera
+    // and leaves the front dark. Checked against the game's own picture on the frames after a shot.
+    vec3 en = 2.0 * dot(wn, viewRight) * viewRight - wn;
+  #else
+    vec3 en = wn;
+  #endif
+    vLight += elightAdd(wp, en);
     float top = max(vLight.r, max(vLight.g, vLight.b));
     if (top > 1.0) vLight /= top;
   }
@@ -175,6 +184,8 @@ export interface StudioMaterialOptions {
   /** Entity render mode: 0 normal, 2 texture (alpha), 5 additive. */
   renderMode: number;
   uniforms: InstanceUniforms;
+  /** The mirrored (right-handed) weapon in hand: entity lights fall on it the game's way. */
+  mirrored?: boolean;
 }
 
 const DEFINE_FLAGS: [number, string][] = [[0x1, 'FLATSHADE'], [0x2, 'CHROME'], [0x4, 'FULLBRIGHT'], [0x40, 'MASKED'], [0x20, 'ADDITIVE']];
@@ -190,6 +201,7 @@ export function createStudioMaterial(o: StudioMaterialOptions): THREE.ShaderMate
   } else {
     for (const [bit, name] of DEFINE_FLAGS) if (o.flags & bit) defines[name] = '1';
     if (o.renderMode === 5) defines.ADDITIVE = '1';
+    if (o.mirrored) defines.MIRRORED_LIGHT = '1';
   }
   const u = o.uniforms;
   const mat = new THREE.ShaderMaterial({

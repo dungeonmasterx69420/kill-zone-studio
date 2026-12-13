@@ -146,6 +146,8 @@ export interface RawShot {
   time: number; slot: number; event: string; origin: [number, number, number]; angles: [number, number, number]; own: boolean; packetEntity: number; silenced?: boolean;
   /** Event args of a weapon event: fparam1 / fparam2 (the bullet's spread) and iparam1 / iparam2 (the shooter's punch angle * 100). */
   fparam?: [number, number]; iparam?: [number, number];
+  /** bparam1 / bparam2 of a weapon event (pistols: bparam1 = that was the last round in the clip). */
+  bparam?: [number, number];
 }
 
 /** Event script -> the args flag that tells the silencer state (the game's weapon code:
@@ -1076,7 +1078,9 @@ export class DemoParser {
       case 'Money': this.hud.money.push([t, m.i32()]); break;
       case 'CurWeapon': {
         const state = m.u8(), wid = m.i8(), clip = m.i8();
-        if (state) this.hud.curWeapon.push([t, wid, clip]);
+        // Weapon number 0 names no weapon: the game leaves what it shows as it is (MsgFunc_CurWeapon
+        // returns at once). One pug server sends such a message after every real one.
+        if (state && wid !== 0) this.hud.curWeapon.push([t, wid, clip]);
         break;
       }
       case 'AmmoX': this.hud.ammo.push([t, m.u8(), m.u8()]); break;
@@ -1553,6 +1557,7 @@ export class DemoParser {
     if (args && ev) {
       shot.fparam = [args[ev.fparam1], args[ev.fparam2]];
       shot.iparam = [args[ev.iparam1], args[ev.iparam2]];
+      shot.bparam = [args[ev.bparam1], args[ev.bparam2]];
     }
     const sp = SILENCER_PARAM[name];
     if (sp && args && ev) shot.silenced = args[ev[sp]] !== 0;
@@ -1623,6 +1628,7 @@ export class DemoParser {
     shot.fparam = [dv.getFloat32(a + 48, true), dv.getFloat32(a + 52, true)];
     shot.iparam = [dv.getInt32(a + 56, true), dv.getInt32(a + 60, true)];
     // event_args_t: bparam1 at +64, bparam2 at +68
+    shot.bparam = [dv.getInt32(a + 64, true), dv.getInt32(a + 68, true)];
     const sp = SILENCER_PARAM[name];
     if (sp) shot.silenced = dv.getInt32(a + (sp === 'bparam1' ? 64 : 68), true) !== 0;
     this.shots.push(shot);

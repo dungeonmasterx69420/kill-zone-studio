@@ -122,6 +122,9 @@ export interface PovState {
   viewModel: string | null; // "models/v_ak47.mdl"
   weaponAnim: { sequence: number; body: number; startTime: number } | null;
   spectating: boolean;      // recorder is dead / observing
+  /** The view bob the recorder's game had added to the eye height (V_CalcBob), in units. The weapon
+   *  in hand moves and tilts with it. */
+  bob?: number;
 }
 
 export interface Snapshot {
@@ -170,6 +173,10 @@ export interface ShotEvent {
   angles: Vec3;             // shooter view angles as sent
   /** M4A1 / USP silencer state from the event args (m4a1.sc bparam1, usp.sc bparam2); absent when unknown. */
   silenced?: boolean;
+  /** Dual Elites: the shot of the left pistol (the event script elite_left). */
+  leftHand?: boolean;
+  /** Pistols: this shot emptied the clip (the event's bparam1), so the slide stays back. */
+  lastRound?: boolean;
   /** The bullet's spread as the server rolled it (event fparam1 / fparam2: offsets along the shooter's
    *  right and up vectors); absent when the event carried no arguments. Shotguns roll their own. */
   spread?: [number, number];

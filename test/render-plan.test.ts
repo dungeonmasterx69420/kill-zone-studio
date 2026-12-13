@@ -2,9 +2,10 @@
 // Run with:  node test/render-plan.test.ts
 import assert from 'node:assert/strict';
 import type { DemoTimeline, Vec3 } from '../src/contract/types.ts';
-import type { HighlightEffect, RenderClip, RenderJob, StitchTransition } from '../src/highlights/types.ts';
+import type { CameraKey, FovKey, HighlightEffect, RenderClip, RenderJob, StitchTransition } from '../src/highlights/types.ts';
 import { TRANSITION_SECONDS } from '../src/highlights/types.ts';
-import { buildSegments, clipOutputDuration, planJob, PLAN_DEFAULTS, xrayLevel, zoomLevel, type FrameSpec } from '../src/clips/plan.ts';
+import { evalPath } from '../src/clips/campath.ts';
+import { buildSegments, clipOutputDuration, planJob, PLAN_DEFAULTS, xrayLevel, type FrameSpec } from '../src/clips/plan.ts';
 import { buildAudioPlan, CROSSFADE_GAIN } from '../src/clips/audioplan.ts';
 
 let passed = 0;
@@ -43,6 +44,13 @@ function job(clips: RenderClip[]): RenderJob {
 
 const tr = (type: StitchTransition, duration = TRANSITION_SECONDS[type]) => ({ type, duration });
 const speed = (start: number, end: number, s: number, ramp = 0, id = 's'): HighlightEffect => ({ id, type: 'speed', start, end, speed: s, ramp });
+const fk = (time: number, fov: number): FovKey => ({ id: `k${time}`, time, fov });
+const ck = (time: number, origin: Vec3, angles: Vec3 = [0, 0, 0], fov = 90): CameraKey => ({ id: `k${time}`, time, origin, angles, fov });
+/** A field of view effect over its keys (one key: over [start, end]). */
+const fovFx = (id: string, keys: FovKey[], start = keys[0].time, end = keys[keys.length - 1].time): HighlightEffect => ({ id, type: 'fov', start, end, keys });
+/** A camera path over its keys (one key: over [start, end]). */
+const pathFx = (id: string, keys: CameraKey[], start = keys[0].time, end = keys[keys.length - 1].time): HighlightEffect => (
+  { id, type: 'camera', mode: 'path', slot: 0, start, end, keys });
 
 // ------------------------------------------------------------------ pieces and output length
 
@@ -257,71 +265,75 @@ test('outAt of a clip with nothing to show is where the next clip starts', () =>
   assert.equal(plan.pieces[1].clipIndex, 2);
 });
 
-// ------------------------------------------------------------------ zoom
+// ------------------------------------------------------------------ field of view
 
-test('zoom: eases in over `ease` output seconds, holds `amount`, eases out', () => {
-  const z: HighlightEffect = { id: 'z', type: 'zoom', start: 102, end: 106, amount: 2, x: 0.5, y: 0.5, ease: 0.5 };
-  const plan = planJob(job([clip({ effects: [z] })]));
+test('field of view: eased from key to key, 90 outside, the first person view only', () => {
+  const f = fovFx('f', [fk(102, 90), fk(102.5, 45), fk(105.5, 45), fk(106, 90)]);
+  const plan = planJob(job([clip({ effects: [f] })]));
   const at = (t: number) => plan.at(t).layers[0];
-  near(at(1.9).zoom, 1);
-  near(at(2).zoom, 1, 1e-9, 'starts at 1');
-  const q = at(2.25).zoom;
-  assert.ok(q > 1 && q < 2, `half way in (${q})`);
-  near(at(2.5).zoom, 2, 1e-9);
-  near(at(4).zoom, 2, 1e-9);
-  near(at(5.5).zoom, 2, 1e-9);
-  assert.ok(at(5.8).zoom < 2 && at(5.8).zoom > 1);
-  near(at(6).zoom, 1);
-  for (let t = 2; t < 6; t += 0.05) assert.deepEqual(at(t).focus, [0.5, 0.5], 'centre stays centre');
-  // ease covers output seconds: under slow motion the ease takes the same output time
-  const slow = planJob(job([clip({ effects: [speed(100, 110, 0.5), z] })]));
-  const s0 = slow.outAt(0, 102);
-  near(slow.at(s0 + 0.5).layers[0].zoom, 2, 1e-9);
-  assert.ok(slow.at(s0 + 0.25).layers[0].zoom < 2);
-  // ease clamped to a third of the window
-  const short = planJob(job([clip({ effects: [{ ...z, start: 102, end: 102.6, ease: 5 }] })]));
-  near(short.at(2.2).layers[0].zoom, 2, 1e-9, 'full at a third');
-  near(short.at(2.3).layers[0].zoom, 2, 1e-9);
+  near(at(1.9).fov, 90);
+  near(at(2).fov, 90, 1e-9, 'starts at 90');
+  const q = at(2.25).fov;
+  near(q, 67.5, 1e-6, 'half way in');
+  assert.ok(at(2.1).fov > at(2.2).fov && at(2.2).fov > at(2.4).fov, 'falls on the way in');
+  near(at(2.5).fov, 45, 1e-9);
+  near(at(4).fov, 45, 1e-9, 'holds between two equal keys');
+  near(at(5.5).fov, 45, 1e-9);
+  assert.ok(at(5.8).fov > 45 && at(5.8).fov < 90);
+  near(at(6).fov, 90, 1e-9, 'back to 90 after the last key');
+  for (let t = 0; t < 10; t += 0.01) assert.ok(at(t).fov >= 45 - 1e-9 && at(t).fov <= 90 + 1e-9, `never past a key's value (${t})`);
+  // keys are demo times: under slow motion the ease takes longer on screen
+  const slow = planJob(job([clip({ effects: [speed(100, 110, 0.5), f] })]));
+  near(slow.at(slow.outAt(0, 102.5)).layers[0].fov, 45, 1e-6);
+  near(slow.outAt(0, 102.5) - slow.outAt(0, 102), 1, 1e-9);
+  // one key: that value over the effect's span, hard at its edges
+  const one = planJob(job([clip({ effects: [fovFx('o', [fk(103, 30)], 103, 105)] })]));
+  near(one.at(2.99).layers[0].fov, 90);
+  near(one.at(3).layers[0].fov, 30);
+  near(one.at(4.99).layers[0].fov, 30);
+  near(one.at(5).layers[0].fov, 90);
+  near(plan.pieces[0].fovAt(104), 45);
+  near(plan.pieces[0].fovAt(101), 90);
 });
 
-test('zoom: moves towards its point and never shows an edge of the picture', () => {
-  const plan = planJob(job([clip({ effects: [{ id: 'z', type: 'zoom', start: 102, end: 106, amount: 2, x: 0.7, y: 0.4, ease: 0.5 }] })]));
-  const full = plan.at(4).layers[0];
-  near(full.focus[0], 0.7, 1e-9);
-  near(full.focus[1], 0.4, 1e-9);
-  const halfway = plan.at(2.25).layers[0];
-  assert.ok(halfway.focus[0] > 0.5 && halfway.focus[0] < 0.7, 'on the way');
-  // a corner: the pan is clamped so the zoomed picture still covers the frame
-  const corner = planJob(job([clip({ effects: [{ id: 'z', type: 'zoom', start: 102, end: 106, amount: 2.5, x: 1, y: 0, ease: 0.5 }] })]));
-  for (let t = 2; t < 6; t += 0.01) {
-    const l = corner.at(t).layers[0];
-    const half = 0.5 / l.zoom;
-    assert.ok(l.focus[0] + half <= 1 + 1e-9 && l.focus[0] - half >= -1e-9, `x edge at ${t}`);
-    assert.ok(l.focus[1] - half >= -1e-9 && l.focus[1] + half <= 1 + 1e-9, `y edge at ${t}`);
-  }
-  near(corner.at(4).layers[0].focus[0], 1 - 0.5 / 2.5, 1e-9);
-  near(corner.at(4).layers[0].focus[1], 0.5 / 2.5, 1e-9);
-});
-
-test('zoom: later effect wins, bad values ignored, a cut zoom keeps its shape', () => {
-  const a: HighlightEffect = { id: 'a', type: 'zoom', start: 101, end: 109, amount: 1.5, x: 0.5, y: 0.5, ease: 0 };
-  const b: HighlightEffect = { id: 'b', type: 'zoom', start: 104, end: 106, amount: 3, x: 0.5, y: 0.5, ease: 0 };
+test('field of view: later effect wins, bad effects ignored, a cut effect keeps its shape', () => {
+  const a = fovFx('a', [fk(101, 60)], 101, 109);
+  const b = fovFx('b', [fk(104, 30)], 104, 106);
   const plan = planJob(job([clip({ effects: [a, b] })]));
-  near(plan.at(3).layers[0].zoom, 1.5);
-  near(plan.at(5).layers[0].zoom, 3);
-  near(planJob(job([clip({ effects: [b, a] })])).at(5).layers[0].zoom, 1.5, 1e-9, 'order decides');
-  const bad = planJob(job([clip({ effects: [{ ...b, amount: NaN }, { ...b, id: 'c', amount: 0.5 }, { ...b, id: 'd', start: 107, end: 106 }] })]));
-  near(bad.at(5).layers[0].zoom, 1);
-  // a zoom running across the cut between two pieces of a highlight: no ease at the cut
-  const z: HighlightEffect = { id: 'z', type: 'zoom', start: 103, end: 108, amount: 2, x: 0.5, y: 0.5, ease: 0.5 };
+  near(plan.at(3).layers[0].fov, 60);
+  near(plan.at(5).layers[0].fov, 30);
+  near(planJob(job([clip({ effects: [b, a] })])).at(5).layers[0].fov, 60, 1e-9, 'order decides');
+  const bad = planJob(job([clip({ effects: [
+    { id: 'n', type: 'fov', start: 104, end: 106, keys: [] },
+    { id: 'm', type: 'fov', start: 104, end: 106, keys: [fk(NaN, 30)] },
+    fovFx('r', [fk(104, 30)], 107, 106),
+  ] })]));
+  near(bad.at(5).layers[0].fov, 90);
+  // values outside the limits are held to them
+  near(planJob(job([clip({ effects: [fovFx('w', [fk(104, 500)], 104, 106)] })])).at(5).layers[0].fov, 150);
+  // an effect across the cut between two pieces of a clip: both pieces have all its keys, so the
+  // picture goes on over the cut as if there were none
+  const z = fovFx('z', [fk(103, 90), fk(104, 40), fk(107, 40), fk(108, 90)]);
+  const whole = planJob(job([clip({ effects: [z] })]));
   const cut = planJob(job([
     clip({ id: 'h#0', highlightId: 'h', demoStart: 100, demoEnd: 105, effects: [z] }),
     clip({ id: 'h#1', highlightId: 'h', demoStart: 105, demoEnd: 110, effects: [z] }),
   ]));
-  near(cut.at(4.99).layers[0].zoom, 2, 1e-9, 'end of the first piece');
-  near(cut.at(5).layers[0].zoom, 2, 1e-9, 'start of the second piece');
-  const w = zoomLevel({ start: 0, end: 1, amount: 2, x: 0.5, y: 0.5, ease: 0.3, fullStart: -2 }, 0);
-  near(w!.zoom, 2, 1e-9, 'zoomLevel counts the cut-off part');
+  for (let t = 0; t < 10; t += 0.07) near(cut.at(t).layers[0].fov, whole.at(t).layers[0].fov, 1e-9, `t ${t}`);
+});
+
+test('field of view: a camera of another player keeps it, a path camera has its own', () => {
+  const effects: HighlightEffect[] = [
+    fovFx('f', [fk(100, 50)], 100, 110),
+    { id: 'v', type: 'camera', start: 102, end: 104, mode: 'victim', slot: 4 },
+    pathFx('p', [ck(105, [0, 0, 0], [0, 0, 0], 70), ck(107, [100, 0, 0], [0, 0, 0], 110)]),
+  ];
+  const plan = planJob(job([clip({ effects })]));
+  near(plan.at(1).layers[0].fov, 50);
+  near(plan.at(3).layers[0].fov, 50, 1e-9, 'first person of the victim');
+  near(plan.at(5).layers[0].fov, 70, 1e-9, 'the path key, not the effect');
+  near(plan.at(6).layers[0].fov, 90, 1e-9, 'half way between the path keys');
+  near(plan.at(8).layers[0].fov, 50);
 });
 
 // ------------------------------------------------------------------ x-ray
@@ -390,13 +402,13 @@ test('hud: status, kill feed and crosshair on by default; a hud effect sets them
   assert.equal(slow.at(slow.outAt(0, 105) + 0.01).layers[0].hud.status, true);
 });
 
-test('camera: pov / victim show another player, free a still camera; HUD stays the clip player\'s', () => {
+test('camera: pov / victim show another player, a one-key path a still camera; HUD stays the clip player\'s', () => {
   const origin: Vec3 = [10, 20, 30], angles: Vec3 = [5, 90, 0];
   const effects: HighlightEffect[] = [
     { id: 'v', type: 'camera', start: 102, end: 104, mode: 'victim', slot: 4 },
-    { id: 'f', type: 'camera', start: 105, end: 107, mode: 'free', slot: 0, origin, angles },
+    pathFx('f', [ck(105, origin, angles)], 105, 107),
     { id: 'p', type: 'camera', start: 108, end: 109, mode: 'pov', slot: 2 },
-    { id: 'bad', type: 'camera', start: 109, end: 110, mode: 'free', slot: 0 },
+    { id: 'bad', type: 'camera', start: 109, end: 110, mode: 'path', slot: 0 },
   ];
   const plan = planJob(job([clip({ slot: 3, effects })]));
   const at = (t: number) => plan.at(t).layers[0];
@@ -405,17 +417,66 @@ test('camera: pov / victim show another player, free a still camera; HUD stays t
   assert.deepEqual(at(3).camera, { mode: 'pov', slot: 4 });
   assert.equal(at(3).hudSlot, 3);
   assert.equal(at(3).hud.crosshair, true, 'first person keeps the crosshair');
-  assert.deepEqual(at(6).camera, { mode: 'free', origin, angles });
+  assert.deepEqual(at(6).camera, { mode: 'free', origin, angles, fov: 90 });
+  assert.deepEqual(at(5).camera, at(6.99).camera, 'still for the whole span');
   assert.equal(at(6).firstPerson, false);
-  assert.equal(at(6).hud.crosshair, false, 'no crosshair from a free camera');
+  assert.equal(at(6).hud.crosshair, false, 'no crosshair from a path camera');
   assert.equal(at(6).hud.status, true);
   assert.equal(at(6).hudSlot, 3);
   assert.deepEqual(at(8.5).camera, { mode: 'pov', slot: 2 });
-  assert.deepEqual(at(9.5).camera, { mode: 'pov', slot: 3 }, 'a free camera without a place is ignored');
+  assert.deepEqual(at(9.5).camera, { mode: 'pov', slot: 3 }, 'a path without keys is ignored');
   // later wins
   const two = planJob(job([clip({ effects: [effects[0], { id: 'x', type: 'camera', start: 103, end: 104, mode: 'pov', slot: 7 }] })]));
   assert.deepEqual(two.at(3.5).layers[0].camera, { mode: 'pov', slot: 7 });
   assert.deepEqual(two.at(2.5).layers[0].camera, { mode: 'pov', slot: 4 });
+});
+
+test('camera path: every frame gets the path camera of its demo time', () => {
+  const keys = [ck(102, [0, 0, 64], [0, 0, 0], 90), ck(104, [200, 0, 64], [10, 90, 0], 60), ck(107, [200, 300, 128], [20, 180, 0], 100)];
+  const p = pathFx('p', keys);
+  const plan = planJob(job([clip({ slot: 3, effects: [p] })]));
+  const at = (t: number) => plan.at(t).layers[0];
+  assert.deepEqual(at(1.99).camera, { mode: 'pov', slot: 3 }, 'first person before the first key');
+  assert.deepEqual(at(7).camera, { mode: 'pov', slot: 3 }, 'and after the last');
+  // on the keys
+  const first = at(2).camera, mid = at(4).camera;
+  assert.ok(first.mode === 'free' && mid.mode === 'free');
+  assert.deepEqual(first.origin, [0, 0, 64]);
+  near(mid.origin[0], 200, 1e-6); near(mid.origin[1], 0, 1e-6); near(mid.angles[1], 90, 1e-6); near(mid.fov!, 60, 1e-9);
+  // between them: exactly what the path gives at that demo time, frame by frame at 30 fps
+  for (let f = 2 * 30; f < 7 * 30; f++) {
+    const t = f / 30;
+    const l = at(t);
+    const pose = evalPath(keys, l.demoTime)!;
+    assert.deepEqual(l.camera, { mode: 'free', origin: pose.origin, angles: pose.angles, fov: pose.fov }, `frame ${f}`);
+    near(l.fov, pose.fov, 1e-12);
+    assert.equal(l.firstPerson, false);
+  }
+  // the camera moves from frame to frame
+  const a = at(2.5).camera, b = at(2.5 + 1 / 30).camera;
+  assert.ok(a.mode === 'free' && b.mode === 'free' && b.origin[0] > a.origin[0]);
+  // under slow motion the same demo time gives the same camera, later on screen
+  const slow = planJob(job([clip({ slot: 3, effects: [speed(100, 110, 0.5), p] })]));
+  assert.deepEqual(slow.at(slow.outAt(0, 103)).layers[0].camera, plan.at(plan.outAt(0, 103)).layers[0].camera);
+  near(slow.outAt(0, 103), 6, 1e-9);
+  // the plan's own camera function, used for the sound's listener too
+  assert.deepEqual(plan.pieces[0].cameraAt(103), plan.at(3).layers[0].camera);
+  // a later camera effect inside the path wins while it lasts
+  const two = planJob(job([clip({ slot: 3, effects: [p, { id: 'v', type: 'camera', start: 103, end: 104, mode: 'victim', slot: 5 }] })]));
+  assert.deepEqual(two.at(3.5).layers[0].camera, { mode: 'pov', slot: 5 });
+  assert.equal(two.at(4.5).layers[0].camera.mode, 'free');
+});
+
+test('camera path: a path cut by a split shows its part in each piece', () => {
+  const keys = [ck(103, [0, 0, 0]), ck(108, [500, 0, 0])];
+  const p = pathFx('p', keys);
+  const whole = planJob(job([clip({ effects: [p] })]));
+  const cut = planJob(job([
+    clip({ id: 'h#0', highlightId: 'h', demoStart: 100, demoEnd: 105, effects: [p] }),
+    clip({ id: 'h#1', highlightId: 'h', demoStart: 105, demoEnd: 110, effects: [p] }),
+  ]));
+  for (let t = 0; t < 10; t += 0.07) assert.deepEqual(cut.at(t).layers[0].camera, whole.at(t).layers[0].camera, `t ${t}`);
+  assert.deepEqual(cut.pieces.map((x) => x.cameras.map((w) => [w.demoStart, w.demoEnd])), [[[103, 105]], [[105, 108]]]);
 });
 
 test('effects outside the clip are left out; spans are clipped to it', () => {
@@ -445,7 +506,8 @@ test('kills inside the clip get output times', () => {
 test('frame spec is a pure function of t', () => {
   const effects: HighlightEffect[] = [
     speed(102, 104, 0.3, 0.3),
-    { id: 'z', type: 'zoom', start: 103, end: 106, amount: 2, x: 0.3, y: 0.6, ease: 0.3 },
+    fovFx('z', [fk(103, 90), fk(103.4, 50), fk(105.6, 50), fk(106, 90)]),
+    pathFx('p', [ck(107, [0, 0, 0], [0, 350, 0]), ck(108, [50, 60, 70], [10, 20, 0], 70), ck(109.5, [90, 0, 0], [0, 100, 5])]),
     { id: 'x', type: 'xray', start: 101, end: 103, strength: 0.8, look: 'flash' },
   ];
   const j = job([clip({ effects }), clip({ demoStart: 200, demoEnd: 206, transitionIn: tr('glitch') })]);
@@ -525,7 +587,7 @@ test('audio plan: the listener is the camera in use', () => {
   const origin: Vec3 = [5, 6, 7], angles: Vec3 = [1, 2, 3];
   const j = job([clip({ slot: 2, effects: [
     { id: 'v', type: 'camera', start: 102, end: 104, mode: 'victim', slot: 3 },
-    { id: 'f', type: 'camera', start: 105, end: 107, mode: 'free', slot: 0, origin, angles },
+    pathFx('f', [ck(105, origin, angles)], 105, 107),
     { id: 'r', type: 'camera', start: 108, end: 109, mode: 'pov', slot: 1 },
   ] })]);
   const plan = planJob(j);

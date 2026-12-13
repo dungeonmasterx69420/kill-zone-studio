@@ -5,24 +5,29 @@
 // player did with it (vmactions.ts): draw at a weapon switch, shots, reloads (shotguns shell by shell),
 // pulling the pin and throwing grenades, knife swings and stabs, pressing the bomb button; idle between.
 import type * as THREE from 'three';
-import type { DemoTimeline, PlayerState, Snapshot, Vec3 } from '../contract/types.ts';
+import type { DemoTimeline, PlayerState, PovState, Snapshot, Vec3 } from '../contract/types.ts';
 import type { StudioCache } from './studio/cache.ts';
 import { StudioInstance } from './studio/gpu.ts';
 import type { StudioGpuModel } from './studio/gpu.ts';
 import { viewModelBones } from './studio/animate.ts';
-import { attachmentPosition } from './studio/bones.ts';
+import { attachmentPosition, MAX_STUDIO_BONES } from './studio/bones.ts';
 import type { StudioModel } from '../formats/mdl.ts';
 import type { ModelLighting, StudioLight } from './light.ts';
 import { newStudioLight } from './light.ts';
 import type { CameraPlan } from './camera.ts';
 import { actionAt, buildVmActions } from './vmactions.ts';
+import { WEAPON_SHOTS } from './bullets.ts';
+import { shellThrow } from './shotsim.ts';
+import { derivedEyeZ } from './camera.ts';
+import { angleVectors } from '../core/goldsrc.ts';
 import type { VmAction } from './vmactions.ts';
 
 export interface ViewModelResult {
   /** Muzzle (attachment 0) of the drawn view model. */
   muzzle: Vec3 | null;
-  /** Muzzle flash to draw this frame: R_MuzzleFlash type from the 5001 event, or null. */
-  flash: { type: number; seed: number } | null;
+  /** Muzzle flash to draw this frame: where (the attachment the event names) and the R_MuzzleFlash
+   *  type from the sequence's 5001 / 5011 / 5021 / 5031 event, or null. */
+  flash: { pos: Vec3; type: number; seed: number } | null;
 }
 
 /** Weapons with a stock first-person model models/v_<name>.mdl in cstrike. */
@@ -100,9 +105,31 @@ function shootVariant(m: StudioModel, n: number, unsil: boolean | null): number 
   return pool[(k * 7 + 3) % pool.length];
 }
 
+/** Shot animation of a pistol's last round (the slide stays back): "shoot_empty", "shootlast", or -1. */
+function lastRoundSequence(m: StudioModel, unsil: boolean | null): number {
+  return m.findSequence((l) => l.startsWith('shoot') && (l.includes('empty') || l.includes('last')) && l.includes('unsil') === (unsil === true));
+}
+
 function seqDuration(m: StudioModel, seq: number): number {
   const sd = m.sequences[seq];
   return sd && sd.numFrames > 1 ? (sd.numFrames - 1) / (sd.fps || 30) : 0;
+}
+
+/** The game draws the weapon in hand this far below the eye (V_CalcRefdef: view->origin[2] -= 1). */
+const VIEW_MODEL_DROP = 1;
+/**
+ * Where the recorder's own weapon sits. The game's V_CalcRefdef, checked against the game's own
+ * picture: the gun turns with the view, punch included (it stays put on the screen while the
+ * recoil settles), sits one unit below the eye, moves 0.4 of the view bob forward and tilts by it
+ * (half the bob in yaw, all of it in roll, 0.3 in pitch). The eye already has the bob in its height.
+ */
+function ownPlacement(pov: PovState): { origin: Vec3; angles: Vec3 } {
+  const bob = pov.bob ?? 0;
+  const fwd = angleVectors([pov.angles[0] - pov.punchAngle[0], pov.angles[1] - pov.punchAngle[1], 0]).forward;
+  return {
+    origin: [pov.origin[0] + fwd[0] * bob * 0.4, pov.origin[1] + fwd[1] * bob * 0.4, pov.origin[2] + fwd[2] * bob * 0.4 - VIEW_MODEL_DROP],
+    angles: [pov.angles[0] + bob * 0.3, pov.angles[1] - bob * 0.5, -bob],
+  };
 }
 
 /** Shells a shotgun holds (the most it loads in one reload). */
@@ -117,6 +144,10 @@ export class ViewModelRenderer {
   private path = '';
   private light: StudioLight = newStudioLight();
   private shotTimes = new Map<number, Float64Array>();
+  /** Bones of a pose worked out on the side (shellPort). */
+  private scratch = new Float32Array(MAX_STUDIO_BONES * 12);
+  /** Per slot: the indices of that player's shots in the timeline's shot list, in time order. */
+  private shotIndex = new Map<number, Int32Array>();
   private tl: DemoTimeline | null = null;
   private precached = new Set<string>();
   /** Silencer flags of shots per "slot:weapon" (ShotEvent.silenced), in time order. */
@@ -134,17 +165,21 @@ export class ViewModelRenderer {
     this.tl = tl;
     this.actions.clear();
     this.shotTimes.clear();
+    this.shotIndex.clear();
     this.viewPaths.clear();
     this.silencer.clear();
     this.precached = new Set((tl?.resources.models ?? []).map((m) => m.replace(/\\/g, '/').toLowerCase()));
     if (!tl) return;
     const per = new Map<number, number[]>();
-    for (const s of tl.shots) {
+    tl.shots.forEach((s, i) => {
       let a = per.get(s.slot);
       if (!a) per.set(s.slot, (a = []));
-      a.push(s.time);
+      a.push(i);
+    });
+    for (const [k, v] of per) {
+      this.shotIndex.set(k, Int32Array.from(v));
+      this.shotTimes.set(k, Float64Array.from(v.map((i) => tl.shots[i].time)));
     }
-    for (const [k, v] of per) this.shotTimes.set(k, Float64Array.from(v));
     const sil = new Map<string, { t: number[]; off: boolean[] }>();
     for (const s of tl.shots) {
       if (s.silenced === undefined) continue;
@@ -182,6 +217,65 @@ export class ViewModelRenderer {
     return lo > 0 ? a[lo - 1] : null;
   }
 
+  /**
+   * The recorder's own shot animation. The game starts it from its own shot event
+   * (EV_WeaponAnimation in the weapon's event code), so the demo holds the event and no weapon
+   * animation for it: the last own gun shot wins over an older recorded animation. A draw, a reload
+   * or the idle that follows is recorded and is newer, so it takes over again by itself.
+   */
+  private ownShotAnim(m: StudioModel, slot: number, time: number, recordedStart: number): { seq: number; start: number; quiet: boolean } | null {
+    const tl = this.tl;
+    const times = this.shotTimes.get(slot), index = this.shotIndex.get(slot);
+    if (!tl || !times || !index) return null;
+    let lo = 0, hi = times.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (times[mid] <= time) lo = mid + 1; else hi = mid; }
+    // the last gun shot: knife swings are recorded weapon animations
+    let k = lo - 1;
+    while (k >= 0 && !WEAPON_SHOTS[tl.shots[index[k]].weapon]) k--;
+    if (k < 0) return null;
+    const s = tl.shots[index[k]];
+    if (s.time < recordedStart) return null;
+    const unsil = s.silenced === undefined ? null : !s.silenced;
+    let seq = s.lastRound ? lastRoundSequence(m, unsil) : -1;
+    if (seq < 0) seq = shootVariant(m, k, unsil);
+    return seq >= 0 ? { seq, start: s.time, quiet: s.silenced === true } : null;
+  }
+
+  /**
+   * Where the shell of shot number `i` leaves the shooter's first-person weapon: the view model's
+   * shell attachment in the pose of that shot's first frame (the game throws the own shell from
+   * there). null when the weapon throws none or its model is not loaded.
+   */
+  shellPort(i: number): Vec3 | null {
+    const tl = this.tl;
+    const s = tl?.shots[i];
+    const th = s ? shellThrow(s) : null;
+    if (!tl || !s || !th) return null;
+    const snap = tl.sample(s.time);
+    const pov = snap.pov;
+    let path: string | null, origin: Vec3, angles: Vec3;
+    if (pov && s.slot === tl.info.recorderSlot && !pov.spectating && pov.viewModel) {
+      path = pov.viewModel;
+      ({ origin, angles } = ownPlacement(pov));
+    } else {
+      const ps = snap.players.find((p) => p.slot === s.slot);
+      if (!ps || !ps.weaponModel) return null;
+      path = this.viewPathFor(ps.weaponModel);
+      origin = [ps.origin[0], ps.origin[1], derivedEyeZ(tl, ps, s.time) - VIEW_MODEL_DROP];
+      angles = [ps.viewAngles[0], ps.viewAngles[1], 0];
+    }
+    const gpu = path ? this.cache.get(path) : null;
+    if (!gpu) return null;
+    const m = gpu.model;
+    const unsil = s.silenced === undefined ? null : !s.silenced;
+    const n = Math.max(0, this.shotIndex.get(s.slot)?.indexOf(i) ?? 0);
+    let seq = s.lastRound ? lastRoundSequence(m, unsil) : -1;
+    if (seq < 0) seq = shootVariant(m, n, unsil);
+    if (seq < 0) return null;
+    viewModelBones(m, origin, angles, seq, s.time, s.time, this.scratch);
+    return attachmentPosition(m, this.scratch, th.port);
+  }
+
   private hide(): ViewModelResult {
     if (this.inst) this.inst.object.visible = false;
     return { muzzle: null, flash: null };
@@ -196,14 +290,18 @@ export class ViewModelRenderer {
     return this.inst;
   }
 
-  update(snap: Snapshot, cam: CameraPlan, time: number, show: boolean, lighting: ModelLighting): ViewModelResult {
-    if (!show || cam.firstPerson === null || !cam.present || cam.csFov < 55) return this.hide();
+  /** `frameTime`: how long the muzzle flash stays (one drawn frame, effects.ts oneFrameTime). */
+  update(snap: Snapshot, cam: CameraPlan, time: number, show: boolean, lighting: ModelLighting, frameTime = 1 / 60): ViewModelResult {
+    // hidden through a scope: that is the demo's own fov, not one a field of view key made
+    if (!show || cam.firstPerson === null || !cam.present || (cam.demoFov ?? cam.csFov) < 55) return this.hide();
     const slot = cam.firstPerson;
     const ps: PlayerState | undefined = snap.players.find((p) => p.slot === slot);
     let path: string | null = null;
     let seq = 0, start = 0, body = 0;
     let origin: Vec3, angles: Vec3;
-    let shotFlash: { type: number; seed: number } | null = null;
+    let shotFlash: ViewModelResult['flash'] = null;
+    // The shot being shown was fired with the silencer on: the game draws no flash for it.
+    let quiet = false;
 
     if (cam.exact && snap.pov) {
       const pov = snap.pov;
@@ -212,14 +310,13 @@ export class ViewModelRenderer {
       seq = pov.weaponAnim?.sequence ?? 0;
       start = pov.weaponAnim?.startTime ?? 0;
       body = pov.weaponAnim?.body ?? 0;
-      origin = pov.origin;
-      // The gun follows the view without the punch (V_CalcGunAngle runs before the punch is added).
-      angles = [pov.angles[0] - pov.punchAngle[0], pov.angles[1] - pov.punchAngle[1], 0];
+      ({ origin, angles } = ownPlacement(pov));
     } else {
       if (!ps || !ps.alive || !ps.weaponModel) return this.hide();
       path = this.viewPathFor(ps.weaponModel);
       if (!path) return this.hide();
-      origin = cam.origin;
+      // the same one unit below the eye as for the recorder (the game draws every first person alike)
+      origin = [cam.origin[0], cam.origin[1], cam.origin[2] - VIEW_MODEL_DROP];
       angles = [cam.angles[0], cam.angles[1], 0];
     }
     const gpu = this.cache.get(path);
@@ -227,8 +324,12 @@ export class ViewModelRenderer {
     const model = gpu.model;
 
     const acts = cam.exact && snap.pov ? null : this.actionsFor(slot);
-    if (acts && ps) {
+    if (cam.exact && snap.pov) {
+      const shot = this.ownShotAnim(model, slot, time, start);
+      if (shot) ({ seq, start, quiet } = shot);
+    } else if (acts && ps) {
       ({ seq, start } = this.derivedAnim(model, acts, slot, ps, time));
+      quiet = !!ps.weapon && this.silencerOff(slot, ps.weapon, time) === false;
     } else if (!(cam.exact && snap.pov)) {
       // Derived animation: shoot sequence after each shot, idle otherwise.
       const unsil = ps?.weapon ? this.silencerOff(slot, ps.weapon, time) : null;
@@ -252,13 +353,17 @@ export class ViewModelRenderer {
     inst.object.visible = true;
     const muzzle = attachmentPosition(model, inst.bones, 0);
 
-    // Muzzle flash event (5001) of the playing sequence, shown for one frame time after it fires.
+    // Muzzle flash events of the playing sequence (5001, 5011, 5021, 5031: at attachment 0 to 3; the
+    // USP without its silencer flashes at attachment 2), shown for one drawn frame after they fire.
     const sd = model.sequences[seq];
-    if (sd && muzzle) {
+    if (sd && !quiet) {
       for (const ev of sd.events) {
-        if (ev.event !== 5001) continue;
+        const at = (ev.event - 5001) / 10;
+        if (at !== 0 && at !== 1 && at !== 2 && at !== 3) continue;
         const t = start + ev.frame / (sd.fps || 30);
-        if (time >= t && time - t < 0.035) shotFlash = { type: parseInt(ev.options, 10) || 0, seed: Math.floor(t * 1000) };
+        if (time < t || time - t >= frameTime) continue;
+        const pos = attachmentPosition(model, inst.bones, at);
+        if (pos) shotFlash = { pos, type: parseInt(ev.options, 10) || 0, seed: Math.floor(t * 1000) };
       }
     }
     return { muzzle, flash: shotFlash };

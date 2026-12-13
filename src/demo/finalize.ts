@@ -68,6 +68,36 @@ function eventWeapon(script: string): string | null {
   return m[1];
 }
 
+/**
+ * What a weapon event's iparam1 / iparam2 (the shooter's punch angle) are multiplied by. The game's
+ * weapon code sends punch * 100, except the Galil and the Famas, which send punch * 10000000
+ * (checked against the recorded punch angle of own Galil shots: the two agree to the last digit).
+ */
+const PUNCH_SCALE: Record<string, number> = { galil: 10000000, famas: 10000000 };
+/** The punch angle (degrees, pitch and yaw) a weapon event carries in iparam1 / iparam2. */
+export function eventPunch(weapon: string, iparam: readonly [number, number]): [number, number] {
+  const scale = PUNCH_SCALE[weapon] ?? 100;
+  return [iparam[0] / scale, iparam[1] / scale];
+}
+/** Pistols whose event says in bparam1 that the shot emptied the clip (the slide stays back). */
+const LAST_ROUND_FLAG = new Set(['usp', 'glock18', 'deagle', 'p228', 'fiveseven']);
+
+/** cl_bob, the game's default (nearly everyone's): how much of the ground speed becomes view bob. */
+const CL_BOB = 0.01;
+
+/**
+ * The view bob (V_CalcBob) in a recorded frame: what the recorded eye sits above the predicted
+ * origin plus the view height (`eyeAbove`), less the 1/32 the game adds to every view origin. The
+ * game makes the bob from the ground speed, speed * cl_bob * (0.3 + 0.7 * sin), so it stays between
+ * -0.4 and 1 times speed * cl_bob (and never above 4). Anything outside that is not bob (a crouch
+ * going down, a step up being smoothed, the death camera) and is cut to that range.
+ */
+export function recordedBob(speed: number, eyeAbove: number): number {
+  const most = Math.min(speed * CL_BOB, 4);
+  const bob = Math.max(-0.4 * most, Math.min(most, eyeAbove - 1 / 32));
+  return bob === 0 ? 0 : bob;
+}
+
 const HE_SPRITES = /sprites\/(fexplo|eexplo|zerogxplode|fexplo1)\.spr$/;
 /** sounds a player entity makes itself (steps, hits, deaths, weapon handling) */
 const PLAYER_SOUND = /^(player\/(pl_|bhit|die|death|headshot)|weapons\/knife_)/;
@@ -687,7 +717,9 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
     const shot: ShotEvent = { time: s.time, slot, weapon: w, origin: s.origin, angles: s.angles };
     if (s.silenced !== undefined) shot.silenced = s.silenced;
     if (s.fparam) shot.spread = [s.fparam[0], s.fparam[1]];
-    if (s.iparam) shot.punch = [s.iparam[0] / 100, s.iparam[1] / 100];
+    if (s.iparam) shot.punch = eventPunch(w, s.iparam);
+    if (s.bparam && s.bparam[0] && LAST_ROUND_FLAG.has(w)) shot.lastRound = true;
+    if (s.event === 'events/elite_left.sc') shot.leftHand = true;
     shots.push(shot);
   }
   shots.sort((a, b) => a.time - b.time);
@@ -875,6 +907,13 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
   const pv = raw.pov;
   const eyeHeight = new Float32Array(N);
   for (let f = 0; f < N; f++) eyeHeight[f] = pv.oz[f] - pv.sz[f];
+  const bob = new Float32Array(N);
+  for (let f = 0; f < N; f++) {
+    const a = Math.max(0, f - 2), b = Math.min(N - 1, f + 2);
+    const dt = ft[b] - ft[a];
+    const speed = dt > 0 ? Math.hypot(pv.sx[b] - pv.sx[a], pv.sy[b] - pv.sy[a]) / dt : 0;
+    bob[f] = recordedBob(speed, pv.oz[f] - pv.sz[f] - pv.viewHeight[f]);
+  }
   const wa = raw.weaponAnims.slice().sort((a, b) => a.time - b.time);
   const ents = buildEnts(raw, offset);
 
@@ -906,7 +945,7 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
     pov: {
       ox: pv.ox, oy: pv.oy, oz: pv.oz, pitch: pv.pitch, yaw: pv.yaw, roll: pv.roll,
       punchP: pv.punchP, punchY: pv.punchY, punchR: pv.punchR, viewEnt: pv.viewEnt, viewModel: pv.viewModel, fov: pv.fov,
-      obsMode: pv.obsMode, obsTarget: pv.obsTarget, health: pv.health, flags: pv.flags, eyeHeight,
+      obsMode: pv.obsMode, obsTarget: pv.obsTarget, health: pv.health, flags: pv.flags, eyeHeight, bob,
     },
     weaponAnim: { t: Float64Array.from(wa.map((w) => w.time)), seq: Uint16Array.from(wa.map((w) => w.sequence)), body: Uint16Array.from(wa.map((w) => w.body)) },
     tracks,

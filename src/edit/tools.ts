@@ -1,22 +1,31 @@
 // The right column of the Edit screen: the movie's clips in order (drag to reorder, the transition
-// between each pair) and the tools of the clip picked on the timeline: add effects, the settings
-// of the picked effect, take the clip off the movie.
+// between each pair), the camera tools (the fly camera, a camera key or a field of view key at the
+// playhead) and the tools of the clip picked on the timeline: add effects, the settings of the
+// picked effect with its keys, take the clip off the movie.
 import './tools.css';
 import type { StudioApp } from '../app/app.ts';
-import type { Vec3 } from '../contract/types.ts';
+import { FOV_MAX, FOV_MIN, FOV_NORMAL } from '../clips/campath.ts';
 import { clearEl, el, fmtLength, vgButton, vgCheck, vgGroup, vgSelect } from '../clips/dom.ts';
 import {
-  cameraBehind, EFFECT_LABEL, EFFECT_ORDER, EFFECT_TITLE, effectSummary, fmtSpeed, itemLength, roundText, victimsOf,
+  cameraBehind, cameraKey, EFFECT_LABEL, EFFECT_ORDER, EFFECT_TITLE, effectSummary, fitKeys, fmtFov, fmtSpeed, isKeyed, itemLength,
+  roundText, victimsOf,
 } from '../highlights/edit.ts';
 import type { Project } from '../highlights/project.ts';
 import {
   TRANSITION_LABEL, TRANSITION_ORDER,
-  type CameraMode, type EffectOf, type Highlight, type HighlightEffect, type MovieItem, type StitchTransition, type XrayLook,
+  type CameraKey, type CameraMode, type EffectOf, type FovKey, type Highlight, type HighlightEffect, type KeyedEffect, type MovieItem,
+  type StitchTransition, type XrayLook,
 } from '../highlights/types.ts';
 import { nameOfSlot } from '../ui/players.ts';
 
 const SPEEDS = [0.1, 0.2, 0.25, 0.35, 0.5, 0.75, 1.5, 2, 3, 4];
-const CAMERA_LABEL: Record<CameraMode, string> = { pov: 'First person', victim: 'Victim POV', free: 'Free cam' };
+const CAMERA_LABEL: Record<CameraMode, string> = { pov: 'First person', victim: 'Victim POV', path: 'Camera path' };
+const FLY_TITLE = 'Look at the scene from a camera you fly (F): W A S D to move, Q and E down and up, Shift faster, drag the view to look around. '
+  + 'The camera paths are drawn in the view; drag a key\'s square to move it. Play shows the movie as it will be exported. '
+  + 'While the fly camera is on, the Q, W and S keys move it and do not trim or split.';
+const CAMERA_KEY_TITLE = 'Put a camera key at the playhead with the fly camera\'s place, direction and field of view (C). '
+  + 'On a key of the path it replaces that key. The first key makes a still camera, more keys make a path.';
+const FOV_KEY_TITLE = 'Put a field of view key at the playhead for the first person view (V). Set its value in the key\'s settings.';
 const EMPTY_HINT = 'The movie is empty. Keep clips on the Clips screen to put them on the timeline.';
 const PICK_HINT = 'Click a clip on the timeline to pick it. Effects and transitions stay on the clip until you export.';
 
@@ -31,6 +40,10 @@ export class EditTools {
   private hint: HTMLElement;
   private movieGroup: HTMLElement;
   private movieList: HTMLElement;
+  private cameraGroup: HTMLElement;
+  private flyBtn: HTMLButtonElement;
+  private cameraKeyBtn: HTMLButtonElement;
+  private fovKeyBtn: HTMLButtonElement;
   private itemGroup: HTMLElement;
   private itemTitle: HTMLElement;
   /** The picked item's facts, the add buttons and its effect list. */
@@ -41,6 +54,7 @@ export class EditTools {
   // what each part shows now, as JSON: a part is rebuilt only when this changes
   private headKey = '';
   private movieKey = '';
+  private cameraKey = '';
   private itemKey = '';
   private settingsKey = '';
   /** The effect the settings were built for. Undo puts new objects in the project, and the
@@ -63,13 +77,17 @@ export class EditTools {
     this.hint = el('div.vg-label-dim.hl-hint');
     this.movieList = el('div.hl-stitch.et-movie');
     this.movieGroup = vgGroup('Movie', this.movieList);
+    this.flyBtn = vgButton('Fly camera', () => project.setFly(!project.fly), { small: true, title: FLY_TITLE });
+    this.cameraKeyBtn = vgButton('Add camera key', () => { project.addCameraKey(); }, { small: true });
+    this.fovKeyBtn = vgButton('Add field of view key', () => { project.addFovKey(); }, { small: true });
+    this.cameraGroup = vgGroup('Camera', el('div.hl-row', null, this.flyBtn, this.cameraKeyBtn, this.fovKeyBtn));
     this.itemTitle = el('div.vg-group-title');
     this.itemTop = el('div');
     this.settings = el('div.vg-inset.hl-settings');
     this.settings.hidden = true;
     this.itemFoot = el('div.hl-row.et-foot');
     this.itemGroup = el('div.vg-group', null, this.itemTitle, this.itemTop, this.settings, this.itemFoot);
-    this.body = el('div.hl-tools.vg-scroll', null, this.movieGroup, this.hint, this.itemGroup);
+    this.body = el('div.hl-tools.vg-scroll', null, this.movieGroup, this.cameraGroup, this.hint, this.itemGroup);
     this.el = el('div.et-panel', null, el('div.hl-label', null, 'Edit'), this.head, this.body);
     project.on(() => this.render());
     app.on('state', () => this.render());
@@ -82,6 +100,7 @@ export class EditTools {
     const keep = this.body.scrollTop;
     this.renderHead();
     this.renderMovie();
+    this.renderCamera();
     this.renderItem();
     this.renderSettings();
     if (this.body.scrollTop !== keep) this.body.scrollTop = keep;
@@ -105,7 +124,25 @@ export class EditTools {
     this.hint.hidden = !hint;
     this.hint.textContent = hint;
     this.movieGroup.hidden = state !== 'movie';
+    this.cameraGroup.hidden = state !== 'movie';
     this.itemGroup.hidden = state !== 'movie' || !picked;
+  }
+
+  // ------------------------------------------------------------ the camera: fly, keys at the playhead
+
+  private renderCamera(): void {
+    const p = this.project;
+    const playing = this.app.state.playing;
+    const key = JSON.stringify([p.fly, p.exporting, !!p.previewing(), playing]);
+    if (key === this.cameraKey) return;
+    this.cameraKey = key;
+    const off = p.exporting || !p.previewing();
+    this.flyBtn.classList.toggle('is-active', p.fly);
+    this.flyBtn.disabled = off;
+    this.cameraKeyBtn.disabled = off || !p.fly || playing;
+    this.cameraKeyBtn.title = p.fly ? CAMERA_KEY_TITLE : `Turn on the fly camera first (F). ${CAMERA_KEY_TITLE}`;
+    this.fovKeyBtn.disabled = off || p.fly;
+    this.fovKeyBtn.title = p.fly ? `For the first person view: turn off the fly camera first (F). ${FOV_KEY_TITLE}` : FOV_KEY_TITLE;
   }
 
   // ------------------------------------------------------------ the movie: its clips in order
@@ -217,7 +254,7 @@ export class EditTools {
     const r = p.range;
     const hasRange = r.a !== null && r.b !== null && Math.abs(r.b - r.a) > 0.05;
     const kills = h ? h.kills.filter((k) => k.time >= item.start && k.time <= item.end).length : 0;
-    const chosen = p.sel?.kind === 'effect' ? p.sel.id : null;
+    const chosen = p.sel?.kind === 'effect' ? p.sel.id : p.sel?.kind === 'key' ? p.sel.effect : null;
     const key = JSON.stringify([
       item.id, item.start, item.end, h ? [h.id, h.playerName, roundText(h), h.badges] : null, kills, item.effects, chosen, hasRange, p.exporting,
     ]);
@@ -278,7 +315,7 @@ export class EditTools {
     const h = pick ? p.clipOf(pick.item) : null;
     const e = pick && h && tl ? pick.effect : null;
     const key = e && pick && h ? JSON.stringify([
-      pick.item.id, e, p.pickingZoom?.id === e.id, e.type === 'camera' && this.app.state.camera.mode === 'free', h.slot, victimsOf(h),
+      pick.item.id, pick.item.start, e, p.sel?.kind === 'key' ? p.sel.key : null, p.fly, h.slot, victimsOf(h),
     ]) : '';
     if (this.quiet && e === this.settingsOf) { this.settingsKey = key; return; }
     if (key === this.settingsKey && e === this.settingsOf) return;
@@ -292,10 +329,10 @@ export class EditTools {
     const body: HTMLElement[] = [];
     switch (e.type) {
       case 'xray': body.push(...this.xraySettings(e)); break;
-      case 'zoom': body.push(...this.zoomSettings(item, e)); break;
+      case 'fov': body.push(...this.keySettings(item, e)); break;
       case 'speed': body.push(...this.speedSettings(e)); break;
       case 'hud': body.push(...this.hudSettings(e)); break;
-      case 'camera': body.push(...this.cameraSettings(h, e)); break;
+      case 'camera': body.push(...this.cameraSettings(item, h, e)); break;
     }
     const remove = vgButton('Remove effect', () => { p.removeEffect(item.id, e.id); },
       { small: true, title: 'Take this effect off the clip (Delete key on the timeline does the same)' });
@@ -350,23 +387,60 @@ export class EditTools {
     ];
   }
 
-  private zoomSettings(item: MovieItem, e: EffectOf<'zoom'>): HTMLElement[] {
+  /**
+   * The keys of a camera path or a field of view effect: the list (a click picks a key and goes to
+   * it), and for the picked key its field of view and a button to take it out.
+   */
+  private keySettings(item: MovieItem, e: KeyedEffect): HTMLElement[] {
     const p = this.project;
-    const picking = p.pickingZoom?.id === e.id;
-    // the click on the view that sets the target is handled where the panels are mounted
-    const pick = vgButton(picking ? 'Click the view...' : 'Pick on view', () => {
-      p.pickingZoom = picking ? null : { item: item.id, id: e.id };
-      p.emit();
-    }, { small: true, title: 'Then click the point of the picture to zoom into' });
-    if (picking) pick.classList.add('is-active');
-    return [
-      this.slider('Amount', 1.1, 4, 0.05, e.amount, (v) => `${v.toFixed(2)}x`, (v) => { e.amount = v; }),
-      this.field('Target',
-        pick,
-        vgButton('Centre', () => { e.x = 0.5; e.y = 0.5; this.changed(); }, { small: true, title: 'Zoom into the crosshair' }),
-        el('span.hl-val', null, `${Math.round(e.x * 100)}%, ${Math.round(e.y * 100)}%`)),
-      this.slider('Ease', 0, 1, 0.05, e.ease, (v) => `${v.toFixed(2)} s`, (v) => { e.ease = v; }),
-    ];
+    const keys: (CameraKey | FovKey)[] = e.keys;
+    const picked = p.sel?.kind === 'key' && p.sel.effect === e.id ? keys.find((k) => k.id === (p.sel as { key: string }).key) ?? null : null;
+    const rel = (t: number) => `${(Math.round((t - item.start) * 100) / 100 + 0).toFixed(2)} s`;
+    const list = el('div.vg-list.et-keys', null,
+      el('div.vg-list-header', null, el('span.et-key-n', null, 'Key'), el('span.et-key-time', null, 'Time'), el('span.et-key-fov', null, 'Field of view')));
+    const fovCells = new Map<string, HTMLElement>();
+    keys.forEach((k, i) => {
+      const fov = el('span.et-key-fov', null, fmtFov(k.fov));
+      fovCells.set(k.id, fov);
+      const row = el('div.vg-list-row', { title: 'Click to pick this key and go to it. Drag its diamond on the timeline to move it in time.' },
+        el('span.et-key-n', null, String(i + 1)),
+        el('span.et-key-time', null, rel(k.time)),
+        fov);
+      if (k === picked) row.classList.add('is-selected');
+      row.addEventListener('click', () => p.selectKey(item.id, e.id, k.id));
+      list.append(row);
+    });
+    const out: HTMLElement[] = [list];
+    if (!picked) {
+      out.push(el('div.vg-label-dim.hl-note', null, 'Pick a key to change it.'));
+      return out;
+    }
+    const key = picked;
+    const slider = el('input.vg-slider', { type: 'range', min: FOV_MIN, max: FOV_MAX, step: 1 });
+    const number = el('input.vg-input.et-fov', { type: 'number', min: FOV_MIN, max: FOV_MAX, step: 1, title: `${FOV_MIN} to ${FOV_MAX}. ${FOV_NORMAL} is the game's normal view, less is zoomed in.` });
+    slider.value = String(key.fov);
+    number.value = fmtFov(key.fov);
+    const set = (v: number, from: HTMLInputElement): void => {
+      const fov = Math.round(Math.min(FOV_MAX, Math.max(FOV_MIN, v)) * 10) / 10;
+      if (from !== slider) slider.value = String(fov);
+      if (from !== number) number.value = fmtFov(fov);
+      const cell = fovCells.get(key.id);
+      if (cell) cell.textContent = fmtFov(fov);
+      if (key.fov === fov) return;
+      key.fov = fov;
+      this.edited(false);
+      // the fly camera shows what a camera key will look like
+      if ('origin' in key) p.setFlyPose({ fov });
+    };
+    slider.addEventListener('input', () => set(Number(slider.value), slider));
+    slider.addEventListener('change', () => p.commit());
+    number.addEventListener('input', () => { if (number.value !== '' && Number.isFinite(Number(number.value))) set(Number(number.value), number); });
+    number.addEventListener('change', () => { number.value = fmtFov(key.fov); p.commit(); });
+    out.push(
+      el('div.hl-field.et-fov-field', null, el('label', null, 'Field of view'), slider, number),
+      el('div.hl-row.et-remove', null, vgButton('Remove key', () => { p.removeKey(item.id, e.id, key.id); },
+        { small: true, title: 'Take this key out (Delete key does the same)' })));
+    return out;
   }
 
   private speedSettings(e: EffectOf<'speed'>): HTMLElement[] {
@@ -390,43 +464,36 @@ export class EditTools {
     ];
   }
 
-  private cameraSettings(h: Highlight, e: EffectOf<'camera'>): HTMLElement[] {
+  private cameraSettings(item: MovieItem, h: Highlight, e: EffectOf<'camera'>): HTMLElement[] {
     const tl = this.app.timeline!;
+    const p = this.project;
     const victims = victimsOf(h);
-    const modes: [CameraMode, string][] = [['pov', CAMERA_LABEL.pov], ['victim', CAMERA_LABEL.victim], ['free', CAMERA_LABEL.free]];
+    const modes: [CameraMode, string][] = [['pov', CAMERA_LABEL.pov], ['victim', CAMERA_LABEL.victim], ['path', CAMERA_LABEL.path]];
     const out: HTMLElement[] = [
       this.field('Camera', vgSelect<CameraMode>(modes, e.mode, (m) => {
         e.mode = m;
         if (m === 'victim') e.slot = victims[0] ?? e.slot;
         if (m === 'pov' && !e.slot) e.slot = h.slot;
-        if (m === 'free' && (!e.origin || !e.angles)) Object.assign(e, cameraBehind(tl, h.slot, e.start));
+        // a path starts as a still camera: where the fly camera is, else behind the player
+        if (m === 'path' && !e.keys?.length) e.keys = [cameraKey(e.start, p.flyPose() ?? cameraBehind(tl, h.slot, e.start))];
+        if (isKeyed(e)) fitKeys(e);
+        if (p.sel?.kind === 'key') p.sel = { kind: 'effect', item: item.id, id: e.id };
         this.changed();
       })),
     ];
     const name = (s: number) => nameOfSlot(tl, s, e.start);
     if (e.mode === 'pov') {
-      const players = tl.players.filter((p) => p.team === 'T' || p.team === 'CT').map((p) => [String(p.slot), name(p.slot)] as [string, string]);
+      const players = tl.players.filter((pl) => pl.team === 'T' || pl.team === 'CT').map((pl) => [String(pl.slot), name(pl.slot)] as [string, string]);
       out.push(this.field('Player', vgSelect(players, String(e.slot), (v) => { e.slot = Number(v); this.edited(true); })));
     } else if (e.mode === 'victim') {
       if (victims.length) {
         out.push(this.field('Victim', vgSelect(victims.map((s) => [String(s), name(s)] as [string, string]), String(victims.includes(e.slot) ? e.slot : victims[0]),
           (v) => { e.slot = Number(v); this.edited(true); })));
       } else {
-        out.push(el('div.vg-label-dim.hl-note', null, 'Nobody was killed in this clip; pick first person or free cam.'));
+        out.push(el('div.vg-label-dim.hl-note', null, 'Nobody was killed in this clip; pick first person or a camera path.'));
       }
-    } else {
-      const free = this.app.state.camera.mode === 'free';
-      out.push(this.field('Position',
-        vgButton('Use free camera', () => {
-          const c = this.app.state.camera;
-          if (c.mode !== 'free') return;
-          e.origin = [...c.origin] as Vec3;
-          e.angles = [...c.angles] as Vec3;
-          this.changed();
-        }, { small: true, disabled: !free, title: 'Take the position of the free camera in the demo view' }),
-        vgButton('Behind player', () => { Object.assign(e, cameraBehind(tl, h.slot, e.start)); this.changed(); },
-          { small: true, title: 'A still camera behind and above the player' })));
-      if (!free) out.push(el('div.vg-label-dim.hl-note', null, 'To place it yourself: go to the Clips screen, fly the free camera (F), come back and press "Use free camera".'));
+    } else if (isKeyed(e)) {
+      out.push(...this.keySettings(item, e));
     }
     return out;
   }

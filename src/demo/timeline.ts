@@ -268,6 +268,7 @@ export class Timeline implements DemoTimeline {
       viewModel: vm ? this.resources.models[vm] || null : null,
       weaponAnim: wi >= 0 ? { sequence: wa.seq[wi], body: wa.body[wi], startTime: wa.t[wi] } : null,
       spectating: obs !== 0,
+      bob: p.bob ? lerp(p.bob[f], p.bob[f1], a) : 0,
     };
   }
 

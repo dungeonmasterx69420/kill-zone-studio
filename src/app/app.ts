@@ -8,6 +8,7 @@ import type {
 import type { DemoTimeline } from '../contract/types.ts';
 import type { AnalysisModule } from './modules.ts';
 import { TimelineStats } from './stats.ts';
+import { deadRecorder } from '../core/goldsrc.ts';
 
 type EventName = 'timeline' | 'state' | 'tick';
 
@@ -96,6 +97,9 @@ export class StudioApp implements AppContext {
   scoreboardHeld = false;
   /** Called every frame before rendering with the real elapsed seconds (camera movement). */
   beforeRender: ((dt: number) => void) | null = null;
+  /** The preview is looked at from the fly camera (state.camera, in free mode): the camera keys
+   *  and the mouse move it while the preview owns the view. Set by the Edit screen. */
+  flyPreview = false;
   /** Never create an AudioContext (tests: ?mute=1). */
   readonly muted: boolean;
 
@@ -355,6 +359,8 @@ export class StudioApp implements AppContext {
           this.emit('state');
         }
       }
+      // (playing, the view is the movie itself and the fly camera waits where it is)
+      if (this.flyPreview && !this.state.playing) this.beforeRender?.(dt);
       if (ctx && width > 0 && height > 0) {
         try {
           src.draw(ctx, pw, ph, this.frameTime);
@@ -428,7 +434,7 @@ export class StudioApp implements AppContext {
           killFeed: true,
           crosshair: camera.mode === 'pov',
           scoreboard: this.scoreboardHeld,
-          spectatorBars: false,
+          spectatorBars: camera.mode === 'pov' && deadRecorder(tl, time, this.state.watched),
           radar: this.state.showRadar,
           scale: 1,
         };

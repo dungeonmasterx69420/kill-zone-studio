@@ -31,13 +31,18 @@ import type { DLight } from './dlights.ts';
 import { FlashBlind } from './flashblind.ts';
 
 /**
- * Smoke grenade cloud as CS 1.6's client.dll (Steam build) makes it from the first smoke event:
- * 18 puffs thrown out from the grenade at 375 units/s (8 at 165 units/s upward, 8 at 265, 2 at 120)
- * that slow to 3.5 % of that speed after 0.2 s and live 20 s, and, 0.2 s after the burst, 19 puffs
- * that stay put: 8 around it 90..110 units out and 45 up, 8 at 90 out and 60 up, 2 at 45 out and
- * 55 up and 1 on the grenade, living 30 s. Every puff is gas_puff_01.spr 175..225 units across,
- * grey 155..175, drawn at its full sprite alpha (it starts at 190 / 255 and reaches 255 at once) and
- * fading out over its last seconds.
+ * Smoke grenade cloud as CS 1.6's client.dll (Steam build) makes it from the grenade's first event
+ * (iparam2 = 1), read from its code:
+ *  - 18 puffs thrown out from the grenade at 375 units/s (8 at 165 units/s upward, 8 at 265, 2 at
+ *    120). After 0.2 s they keep 3.5 % of that speed and drift on. They live 20 s at most.
+ *  - On the next frame 19 puffs that stay put: 8 around it 90..110 units out and 45 up, 8 at 90 out
+ *    and 60 up, 2 at 45 out and 55 up and 1 on the grenade. They live 30 s at most.
+ *  - Every puff is gas_puff_01.spr 175..225 units across, growing 3 units a second (thrown) or 1.5
+ *    (staying), grey 155..175, at 190 of 255 from its first frame to five seconds before its end.
+ *  - In those last five seconds the game takes age * 0.1 off the 190 on every frame it draws, so
+ *    the end depends on the frame rate: at 100 frames a second the thrown puffs are gone 16.2 s
+ *    after the burst and the staying ones 25.7 s after it.
+ * Each later event of the grenade (about one a second) lets two small puffs rise from it.
  */
 const SMOKE_SEED_LIFE = 20;
 const SMOKE_PUFF_LIFE = 30;
@@ -45,6 +50,20 @@ const SMOKE_BURST_DELAY = 0.2;
 const SMOKE_SEED_SPEED = 375;
 const SMOKE_SLOW = 0.035;
 const SMOKE_FADE = 5;
+/** Frames a second the fade is counted at: the game's usual 100 (fps_max). */
+const SMOKE_FRAME_RATE = 100;
+/** The staying puffs come one frame after the burst. */
+const SMOKE_RING_DELAY = 1 / SMOKE_FRAME_RATE;
+/** Start brightness of a puff, of 255. */
+const SMOKE_AMOUNT = 190;
+
+/** How much of a puff shows (0..1) at an age, for a puff that lives `life` seconds at most. */
+export function smokeAlpha(age: number, life: number): number {
+  if (age < 0 || age >= life) return 0;
+  const from = life - SMOKE_FADE;
+  const b = age <= from ? SMOKE_AMOUNT : SMOKE_AMOUNT - 0.05 * SMOKE_FRAME_RATE * (age * age - from * from);
+  return Math.max(0, b) / 255;
+}
 /** How long a smoke cloud stays, seconds (fade in and out included). */
 export const SMOKE_LIFE = SMOKE_BURST_DELAY + SMOKE_PUFF_LIFE;
 /** The 18 thrown puffs: direction (yaw, degrees) and upward speed. */
@@ -61,22 +80,39 @@ const SMOKE_RING: { yaw: number; out: [number, number]; up: number }[] = [
 ];
 /** Smoke at least this opaque (sprite alpha) hides a player well enough for the x-ray to show them. */
 const SMOKE_XRAY_ALPHA = 0.1;
-/** Emission events of a grenade used as puff anchors: the ones within this time after its first. */
-const SMOKE_ANCHOR_SPAN = 3.5;
-const MUZZLE_TIME = 0.035;
+/** The game takes a muzzle flash away 0.01 s after it was made, so it shows for one drawn frame. */
+const MUZZLE_LIFE = 0.01;
+/** One drawn frame when the caller does not say how long its frames are. */
+const DEFAULT_FRAME = 1 / 60;
+
+/**
+ * How long things the game shows for one drawn frame stay, given the demo time since the frame
+ * before (0 or far away after a seek): one frame, and never less than the game's 0.01 s.
+ */
+export function oneFrameTime(step: number): number {
+  return Math.max(MUZZLE_LIFE, step > 0 && step <= 0.05 ? step : DEFAULT_FRAME);
+}
 /** A piece of a broken thing lives up to 3.5 s and then fades for 2. */
 const PIECE_WINDOW = 5.6;
 
 /** Bullet marks kept at once (the game's own limit is per player; a demo can hold every player's). */
 const MAX_DECALS = 600;
-/** tracerspeed, tracerlength, traceroffset: the engine's defaults. */
-const TRACER_SPEED = 6000;
-const TRACER_LENGTH = 0.8;
-const TRACER_OFFSET = 30;
-/** tracerred / green / blue times traceralpha (0.8, 0.8, 0.4 at 0.5). */
-const TRACER_RGB: Vec3 = [0.4, 0.4, 0.2];
+/** A spark is a quad half a unit to each side of its line with the engine's particle dot over it. */
+const SPARK_HALF_WIDTH = 0.5;
+/** The engine's particle is 1.5 units across and its dot fills half of it. */
+const PARTICLE_SIZE = 0.75;
+/** tracerred / green / blue, the engine's default streak colour. */
+const TRACER_RGB: Vec3 = [0.8, 0.8, 0.4];
 /** The engine's spark colour (255, 167, 17). */
 const SPARK_RGB: Vec3 = [1, 167 / 255, 17 / 255];
+/**
+ * How much of its colour a streak adds to the picture. Measured on the game's own frames: the pale
+ * streaks of a bullet hit add about (70, 72, 56) and a grenade's sparks stay orange on a bright
+ * floor, both about 0.375 of the full colour.
+ */
+const STREAK_STRENGTH = 0.375;
+/** How strongly the game adds an explosion's fire to the picture (render amount 180 of 255). */
+const EXPLOSION_AMOUNT = 180 / 255;
 /** A wall puff plays its 30 frames at 30 per second. */
 const PUFF_RATE = 30;
 /** Shots older than this have nothing left to draw but their shell. */
@@ -86,6 +122,7 @@ export const EFFECT_SPRITES = [
   'sprites/gas_puff_01.spr', 'sprites/fexplo.spr', 'sprites/eexplo.spr', 'sprites/zerogxplode.spr',
   'sprites/muzzleflash1.spr', 'sprites/muzzleflash2.spr', 'sprites/muzzleflash3.spr', 'sprites/ledglow.spr',
   'sprites/steam1.spr',
+  'sprites/black_smoke1.spr', 'sprites/black_smoke2.spr', 'sprites/black_smoke3.spr', 'sprites/black_smoke4.spr',
   'sprites/wall_puff1.spr', 'sprites/wall_puff2.spr', 'sprites/wall_puff3.spr', 'sprites/wall_puff4.spr',
   'sprites/bloodspray.spr', 'sprites/blood.spr', 'sprites/richo1.spr', 'sprites/shadow_circle.spr',
 ];
@@ -98,36 +135,29 @@ export const EFFECT_SPRITES = [
 interface SmokeCloud {
   id: number;
   start: number;
-  anchors: { t: number; o: Vec3 }[];
-  /** Anchors kept after dropping the ones in mid-air (decided once a map is there). */
-  grounded: { t: number; o: Vec3 }[] | null;
-  /** How far each thrown puff can go before it hits a wall (decided once a map is there). */
-  reach: number[] | null;
+  /** Where the grenade was at its first event: the puffs start there. */
+  origin: Vec3;
+  /** How far each thrown puff can go before it hits a wall, and how far it can rise after its
+   *  burst before it meets a ceiling (decided once a map is there). */
+  reach: { out: number; up: number }[] | null;
+}
+
+/** The grenade's first smoke event: the one that makes the cloud (the game looks at iparam2). */
+function smokeBurst(e: EffectEvent): boolean {
+  const d = e.data ?? {};
+  return d.iparam2 !== undefined ? Number(d.iparam2) === 1 : Number(d.bparam2 ?? 1) === 0;
 }
 
 function buildSmokeClouds(effects: EffectEvent[]): SmokeCloud[] {
-  const clouds: (SmokeCloud & { lastT: number; lastO: Vec3 })[] = [];
+  const clouds: SmokeCloud[] = [];
   effects.forEach((e, i) => {
-    if (e.type !== 'smoke') return;
-    const d = e.data ?? {};
-    const first = Number(d.bparam2 ?? 1) === 0;
+    if (e.type !== 'smoke' || !smokeBurst(e)) return;
     // The first event of a grenade comes twice in the same frame (two svc_event_reliable, HLTV demos
     // included): one grenade, one cloud.
-    if (first && clouds.some((k) => k.start === e.time && Math.hypot(e.origin[0] - k.lastO[0], e.origin[1] - k.lastO[1], e.origin[2] - k.lastO[2]) < 1)) return;
-    let c = first ? undefined : clouds.find((k) => e.time - k.lastT <= 1.6
-      && Math.hypot(e.origin[0] - k.lastO[0], e.origin[1] - k.lastO[1]) <= 400);
-    if (!c) {
-      c = { id: i, start: e.time, anchors: [], grounded: null, reach: null, lastT: e.time, lastO: e.origin };
-      clouds.push(c);
-    }
-    c.lastT = e.time;
-    c.lastO = e.origin;
-    if (e.time - c.start <= SMOKE_ANCHOR_SPAN || c.anchors.length === 0) {
-      const ox = Number(d.fparam1 ?? 0) || 0, oy = Number(d.fparam2 ?? 0) || 0;
-      c.anchors.push({ t: e.time, o: [e.origin[0] + ox, e.origin[1] + oy, e.origin[2]] });
-    }
+    if (clouds.some((k) => k.start === e.time && Math.hypot(e.origin[0] - k.origin[0], e.origin[1] - k.origin[1], e.origin[2] - k.origin[2]) < 1)) return;
+    clouds.push({ id: i, start: e.time, origin: e.origin, reach: null });
   });
-  return clouds.map(({ id, start, anchors, grounded, reach }) => ({ id, start, anchors, grounded, reach })).sort((a, b) => a.start - b.start);
+  return clouds.sort((a, b) => a.start - b.start);
 }
 
 function lowerBound(times: ArrayLike<number>, t: number): number {
@@ -164,6 +194,7 @@ varying vec4 vColor;
 varying float vSide;
 void main() {
   float e = 1.0 - vSide * vSide;
+  e *= e;
   gl_FragColor = vec4(vColor.rgb * vColor.a * e, 1.0);
 }
 `;
@@ -260,6 +291,10 @@ export interface EffectsFrame {
   viewOrigin: Vec3;
   /** Light for shell casings. */
   lighting: ModelLighting | null;
+  /** How long a thing the game shows for one drawn frame stays (oneFrameTime). */
+  frameTime?: number;
+  /** Where the first-person weapon's shell leaves it for shot number i (a view model attachment), if known. */
+  viewShellPort?(shot: number): Vec3 | null;
 }
 
 interface DecalRec {
@@ -454,6 +489,7 @@ export class EffectsRenderer {
         case 'blood': this.blood(e, i, age, fx); break;
         case 'sparks': if (age < 0.5) this.sparks(e, i, age, fx); break;
         case 'bullethole': if (age < 0.5) this.impactDust(e.origin, i, age, fx); break;
+        case 'smoke': if (age < 1.6 && !smokeBurst(e)) this.smokeWisp(e, i, age); break;
         case 'other':
           if (e.data?.te === 'smoke') this.teSmoke(e, i, age);
           else if (e.data?.te === 'brass') this.drawShell(sim.brass(i), age, t, fx);
@@ -468,17 +504,22 @@ export class EffectsRenderer {
       const s = shots[i];
       const age = t - s.time;
       if (!WEAPON_SHOTS[s.weapon]) continue;   // the knife
-      if (age < MUZZLE_TIME && fx.firstPerson !== s.slot) this.muzzleFlash(s, i, fx);
-      if (age < 0.05) this.muzzleLight(s, age, fx);
+      const frame = fx.frameTime ?? DEFAULT_FRAME;
+      if (age < frame && fx.firstPerson !== s.slot) this.muzzleFlash(s, i, fx);
+      // The game makes the muzzle light on the frame that draws the flash, so its age counts in
+      // whole frames from there. The own weapon shows it from the frame after the flash (seen in
+      // the game's picture: flash, then two lit frames at 60 a second).
+      const lightAge = Math.floor(age / frame) * frame;
+      if (lightAge < 0.05 - 1e-6 && (fx.firstPerson !== s.slot || lightAge > 0)) this.muzzleLight(s, lightAge, fx);
       if (age < IMPACT_WINDOW) {
         const f = sim.shot(i);
+        // No tracer lines: the game's weapon events ask for none (not one shows in the game's own
+        // picture, for the player's shots or anyone else's).
         f.paths.forEach((path, p) => {
-          const from = f.tracers[p];
-          if (from) this.tracer(from, path.end, i * 16 + p, age);
           path.impacts.forEach((imp, k) => this.impact(imp, (i * 16 + p) * 8 + k, age, fx));
         });
       }
-      const shell = sim.shell(i);
+      const shell = sim.shell(i, fx.firstPerson === s.slot ? fx.viewShellPort?.(i) ?? null : null);
       if (shell) this.drawShell(shell, age, t, fx);
     }
     this.drawDecals(fx);
@@ -486,30 +527,12 @@ export class EffectsRenderer {
 
   // ------------------------------------------------------------------ bullets
 
-  /**
-   * R_TracerEffect: a streak that leaves 30 units (+-10) down the line at 6000 units a second and is
-   * gone when it has covered the distance; drawn from its position 0.8 * its speed * (time left,
-   * at most 0.1 s) ahead, 1.5 units to each side.
-   */
-  private tracer(from: Vec3, to: Vec3, id: number, age: number): void {
-    const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2];
-    const len = Math.hypot(dx, dy, dz);
-    if (len < 1) return;
-    const life = len / TRACER_SPEED;
-    if (age >= life) return;
-    const dir: Vec3 = [dx / len, dy / len, dz / len];
-    const offset = TRACER_OFFSET + Math.floor(rand(id, 11) * 20) - 10;
-    const at = offset + TRACER_SPEED * age;
-    const atten = Math.min(0.1, life - age);
-    this.streaks.add(add3(from, dir, at), add3(from, dir, at + TRACER_SPEED * TRACER_LENGTH * atten), 1.5, TRACER_RGB);
-  }
-
   /** A spark: a short streak thrown from `pos` that falls (the engine's gravity tracer particle). */
   private spark(pos: Vec3, v0: Vec3, life: number, ramp: number, color: Vec3, age: number): void {
     if (age >= life) return;
     const org: Vec3 = [pos[0] + v0[0] * age, pos[1] + v0[1] * age, pos[2] + v0[2] * age - 200 * age * age];
     const v: Vec3 = [v0[0], v0[1], v0[2] - 400 * age];
-    this.streaks.add(org, add3(org, v, ramp * Math.min(0.1, life - age)), 0.5, color);
+    this.streaks.add(org, add3(org, v, ramp * Math.min(0.1, life - age)), SPARK_HALF_WIDTH, color, STREAK_STRENGTH);
   }
 
   /** R_SparkStreaks: `count` orange sparks, each axis of the speed between lo and hi, alive 0.1 to 0.5 s. */
@@ -535,7 +558,7 @@ export class EffectsRenderer {
   /** One engine particle: a dot 1.5 units across, larger with distance as the engine draws it. */
   private particle(p: Vec3, color: Vec3, fx: EffectsFrame): void {
     const dist = Math.hypot(p[0] - fx.viewOrigin[0], p[1] - fx.viewOrigin[1], p[2] - fx.viewOrigin[2]);
-    const size = 1.5 * (dist < 20 ? 1 : 1 + dist * 0.004);
+    const size = PARTICLE_SIZE * (dist < 20 ? 1 : 1 + dist * 0.004);
     this.batch(this.dot, 'alpha').add({ center: p, scale: size / 16, frame: 0, roll: 0, color, alpha: 1, orient: 'parallel' });
   }
 
@@ -810,7 +833,7 @@ export class EffectsRenderer {
 
   /**
    * TE_BLOODSPRITE (R_BloodSprite): the spray sprite plays once in a quarter second, and 14 drops fly
-   * up and out, fall at half gravity and stay where they land for 1 to 3 seconds. Both take the
+   * out and a little up, fall at half gravity and stay where they land for 1 to 3 seconds. Both take the
    * colour of the engine palette entry that was sent.
    */
   private bloodSprite(e: EffectEvent, id: number, age: number): void {
@@ -834,7 +857,9 @@ export class EffectsRenderer {
         const s = k * 9 + 10;
         const p0: Vec3 = [e.origin[0] + (rand(id, s) - 0.5) * size, e.origin[1] + (rand(id, s + 1) - 0.5) * size, e.origin[2]];
         const sp = (8 + rand(id, s + 2) * 12) * size;
-        const v0: Vec3 = [(rand(id, s + 3) * 1.6 - 0.8) * sp, (rand(id, s + 4) * 1.6 - 0.8) * sp, sp + (4 + rand(id, s + 5) * 12) * size];
+        // out sideways at up to 0.8 of the speed, up at 4 to 16 times the size: the drops rise a little and
+        // are down again in about a third of a second (the game's picture after the player is hit)
+        const v0: Vec3 = [(rand(id, s + 3) * 1.6 - 0.8) * sp, (rand(id, s + 4) * 1.6 - 0.8) * sp, (4 + rand(id, s + 5) * 12) * size];
         const die = 1 + rand(id, s + 6) * 2;
         // where it lands: follow the arc in short steps until the world is in the way
         let land = Infinity;
@@ -920,20 +945,20 @@ export class EffectsRenderer {
   private smoke(c: SmokeCloud, t: number, map: MapModel | null): void {
     const age = t - c.start;
     if (age < 0 || age >= SMOKE_LIFE) return;
-    if (!c.grounded && map) {
-      // Puffs do not start in mid-air: drop anchors with no floor within 56 units below.
-      const g = c.anchors.filter((a) => map.traceLine([a.o[0], a.o[1], a.o[2] + 8], [a.o[0], a.o[1], a.o[2] - 48]).fraction < 1);
-      c.grounded = g.length ? g : [c.anchors[c.anchors.length - 1]];
-    }
-    const o = (c.grounded ?? c.anchors)[0].o;
+    const o = c.origin;
     if (!c.reach && map) {
-      // The thrown puffs collide with the world: each stops where its path meets a wall.
+      // The thrown puffs collide with the world: each stops where its path meets a wall, and its
+      // slow rise afterwards stops under a ceiling.
       const far = SMOKE_SEED_SPEED * SMOKE_BURST_DELAY + SMOKE_SEED_SPEED * SMOKE_SLOW * (SMOKE_SEED_LIFE - SMOKE_BURST_DELAY);
       c.reach = SMOKE_SEEDS.map((sd) => {
         const a = (sd.yaw * Math.PI) / 180;
         const z = o[2] + sd.up * SMOKE_BURST_DELAY;
         const tr = map.traceLine([o[0], o[1], z], [o[0] + Math.cos(a) * far, o[1] + Math.sin(a) * far, z]);
-        return Math.max(0, tr.fraction * far - 16);
+        const out = Math.max(0, tr.fraction * far - 16);
+        const rise = sd.up * SMOKE_SLOW * SMOKE_SEED_LIFE;
+        const at: Vec3 = [o[0] + Math.cos(a) * Math.min(out, SMOKE_SEED_SPEED * SMOKE_BURST_DELAY), o[1] + Math.sin(a) * Math.min(out, SMOKE_SEED_SPEED * SMOKE_BURST_DELAY), z];
+        const up = map.traceLine(at, [at[0], at[1], at[2] + rise]);
+        return { out, up: Math.max(0, up.fraction * rise - 16) };
       });
     }
     const atlas = this.sprites.get('sprites/gas_puff_01.spr') ?? this.puff;
@@ -941,18 +966,19 @@ export class EffectsRenderer {
     const pxScale = atlas.frames[0]?.w ?? 64;
     const frames = Math.max(1, atlas.frames.length);
     const id = c.id;
-    const add = (k: number, p: Vec3, pa: number, life: number, fps: number) => {
-      if (pa < 0 || pa >= life) return;
-      const fadeOut = Math.min(1, (life - pa) / SMOKE_FADE);
+    const add = (k: number, p: Vec3, pa: number, life: number, grow: number) => {
+      const alpha = smokeAlpha(pa, life);
+      if (alpha <= 0) return;
       const grey = (155 + rand(id, k * 7 + 4) * 20) / 255;
       const spin = (rand(id, k * 7 + 5) - 0.5) * 2;
       b.add({
         center: p,
-        scale: (175 + rand(id, k * 7 + 3) * 50) / pxScale,
-        frame: Math.floor(rand(id, k * 7 + 6) * frames + pa * fps) % frames,
+        scale: (175 + rand(id, k * 7 + 3) * 50 + pa * grow) / pxScale,
+        // one of the sprite's two pictures, not animated
+        frame: Math.floor(rand(id, k * 7 + 6) * frames) % frames,
         roll: rand(id, k * 7 + 2) * 360 + pa * spin,
         color: [grey, grey, grey],
-        alpha: Math.min(1, 190 / 255 + pa * 2.5) * fadeOut,
+        alpha,
         orient: 'parallel',
       });
     };
@@ -960,17 +986,45 @@ export class EffectsRenderer {
       const a = (sd.yaw * Math.PI) / 180;
       const fast = Math.min(age, SMOKE_BURST_DELAY);
       const slow = Math.max(0, age - SMOKE_BURST_DELAY) * SMOKE_SLOW;
-      const d = Math.min(SMOKE_SEED_SPEED * (fast + slow), c.reach?.[k] ?? Infinity);
-      // Height: the rise of the fast 0.2 s only (whether they keep rising slowly is not known; they
-      // would leave the room otherwise).
-      const p: Vec3 = [o[0] + Math.cos(a) * d, o[1] + Math.sin(a) * d, o[2] + sd.up * fast];
-      add(k, p, age, SMOKE_SEED_LIFE, 15 + rand(id, k * 7 + 1) * 10);
+      const d = Math.min(SMOKE_SEED_SPEED * (fast + slow), c.reach?.[k].out ?? Infinity);
+      const rise = Math.min(sd.up * slow, c.reach?.[k].up ?? Infinity);
+      const p: Vec3 = [o[0] + Math.cos(a) * d, o[1] + Math.sin(a) * d, o[2] + sd.up * fast + rise];
+      add(k, p, age, SMOKE_SEED_LIFE, 3);
     });
     SMOKE_RING.forEach((r, j) => {
       const k = SMOKE_SEEDS.length + j;
       const a = (r.yaw * Math.PI) / 180;
       const d = r.out[0] + rand(id, k * 7 + 1) * (r.out[1] - r.out[0]);
-      add(k, [o[0] + Math.cos(a) * d, o[1] + Math.sin(a) * d, o[2] + r.up], age - SMOKE_BURST_DELAY, SMOKE_PUFF_LIFE, 0);
+      add(k, [o[0] + Math.cos(a) * d, o[1] + Math.sin(a) * d, o[2] + r.up], age - SMOKE_RING_DELAY, SMOKE_PUFF_LIFE, 1.5);
+    });
+  }
+
+  /**
+   * The two small puffs every later event of a smoke grenade lets rise from it (the game's
+   * follow-up puffs in hardware mode): black_smoke sprites at 200 of 255 in the grenade's grey,
+   * leaving along the direction the event carries, one at 5 to 15 units a second and one, turned
+   * 15 degrees, at 0.75 of 2 to 10.
+   */
+  private smokeWisp(e: EffectEvent, id: number, age: number): void {
+    const d = e.data ?? {};
+    const dir: Vec3 = [Number(d.fparam1) || 0, Number(d.fparam2) || 0, (Number(d.iparam1) || 0) / 100];
+    const grey = (155 + Math.floor(rand(id, 1) * 21)) / 255;
+    const turn = 0.261793, ct = Math.cos(turn), st = Math.sin(turn);
+    const puffs: { v: Vec3; scale: number; fps: number }[] = [
+      { v: dir, scale: 1, fps: 25 },
+      { v: [(dir[0] * ct - dir[1] * st) * 0.75, (dir[0] * st + dir[1] * ct) * 0.75, dir[2] * 0.75], scale: 1.2, fps: 20 },
+    ];
+    puffs.forEach((p, k) => {
+      const atlas = this.sprites.get(`sprites/black_smoke${1 + Math.floor(rand(id, 10 + k) * 4)}.spr`);
+      if (!atlas) return;
+      const frame = age * p.fps;
+      if (frame >= atlas.frames.length) return;
+      const speed = (k === 0 ? Math.floor(5 + rand(id, 20) * 5) : Math.floor(2 + rand(id, 21) * 3)) + Math.floor(rand(id, 22 + k) * 6);
+      this.batch(atlas, 'alpha').add({
+        center: [e.origin[0] + p.v[0] * speed * age, e.origin[1] + p.v[1] * speed * age, e.origin[2] + p.v[2] * speed * age],
+        scale: p.scale + rand(id, 30 + k) * p.scale / 2, frame, roll: 0,
+        color: [grey, grey, grey], alpha: 200 / 255, orient: 'parallel',
+      });
     });
   }
 
@@ -982,7 +1036,8 @@ export class EffectsRenderer {
     const fps = Number(d.framerate) || 10;
     const frame = age * fps;
     if (frame >= atlas.frames.length) return;
-    const grey = (20 + rand(id, 1) * 15) / 255 * 2.5;
+    // R_Sprite_Smoke: a grey between 20 and 35 of 255, as it is (nearly black in the game's picture)
+    const grey = (20 + rand(id, 1) * 15) / 255;
     this.batch(atlas, 'alpha').add({
       center: [e.origin[0], e.origin[1], e.origin[2] + 20 + age * 30],
       scale: (Number(d.scale) || 10) / 10, frame, roll: 0,
@@ -1016,9 +1071,10 @@ export class EffectsRenderer {
       if (lt < 0) continue;
       const frame = lt * p.fps;
       if (frame >= atlas.frames.length) continue;
+      // R_Sprite_Explode: an additive sprite at 180 of 255
       this.batch(atlas, 'additive').add({
         center: [e.origin[0] + p.off[0], e.origin[1] + p.off[1], e.origin[2] + p.off[2]],
-        scale: p.scale, frame, roll: 0, color: [1, 1, 1], alpha: 1, orient: 'parallel',
+        scale: p.scale, frame, roll: 0, color: [1, 1, 1], alpha: EXPLOSION_AMOUNT, orient: 'parallel',
       });
     }
     // R_FlickerParticles: 15 bright specks that rise from the explosion for two seconds
@@ -1028,13 +1084,6 @@ export class EffectsRenderer {
         const vx = rand(id, 300 + k * 3) * 64 - 32, vy = rand(id, 301 + k * 3) * 64 - 32, vz = 80 + rand(id, 302 + k * 3) * 63;
         this.speck([e.origin[0] + vx * age, e.origin[1] + vy * age, e.origin[2] + vz * age - 20 * age * age], color);
       }
-    }
-    // Short bright flash at the centre (once per grenade: CS sends fexplo and eexplo as two explosions).
-    if (age < 0.15 && !/eexplo/i.test(spr)) {
-      this.batch(this.glow, 'additive').add({
-        center: [e.origin[0], e.origin[1], e.origin[2] + 24], scale: (bomb ? 900 : 380) / 64, frame: 0, roll: 0,
-        color: [1, 0.85, 0.6], alpha: 1 - age / 0.15, orient: 'parallel',
-      });
     }
   }
 
@@ -1138,6 +1187,18 @@ export class EffectsRenderer {
   /** Upload this frame's quads for the camera. */
   finish(camera: THREE.Camera): void {
     for (const b of this.batches.values()) b.build(camera);
+    // The game draws see-through things from far to near, whatever their kind: a grenade's black
+    // smoke hides the fire behind it. Each batch is one mesh, so the batches are put in the order
+    // of their nearest quad (the marks on the floor stay first, streaks go last).
+    const cp = camera.position;
+    const order: { mesh: THREE.Mesh; d: number }[] = [];
+    for (const [key, b] of this.batches) {
+      if (!b.count || key.endsWith('|ground') || key.endsWith('|view')) continue;
+      order.push({ mesh: b.mesh, d: b.nearest(cp.x, cp.y, cp.z) });
+    }
+    order.sort((a, b) => b.d - a.d);
+    order.forEach((o, i) => { o.mesh.renderOrder = i; });
+    this.streaks.mesh.renderOrder = order.length;
     this.streaks.build(camera);
     this.shells.finish();
   }

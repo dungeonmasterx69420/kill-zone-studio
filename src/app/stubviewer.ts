@@ -32,7 +32,7 @@ export class StubViewer implements ViewerApi {
 /** Camera placement without a renderer: exact demo camera for the recorder, eye position for others. */
 export function stubCamera(snap: Snapshot, camera: CameraSpec, opts: RenderOptions): CameraResult {
   const fovY = verticalFov(opts.fov);
-  if (camera.mode === 'free') return { origin: camera.origin, angles: camera.angles, fovY, slot: null, present: true };
+  if (camera.mode === 'free') return { origin: camera.origin, angles: camera.angles, fovY: verticalFov(camera.fov ?? opts.fov), slot: null, present: true };
   const p = snap.players.find((x) => x.slot === camera.slot);
   if (camera.mode === 'pov' && snap.pov && snap.pov.viewEntity === camera.slot) {
     return { origin: snap.pov.origin, angles: snap.pov.angles, fovY: verticalFov(snap.pov.fov || opts.fov), slot: camera.slot, present: true };

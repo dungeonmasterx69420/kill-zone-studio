@@ -3,14 +3,17 @@
 //          other players: eye position (origin + view offset) and view angles, CS fov 90, with the
 //          client's stair smoothing and duck transition (see derivedEyeZ); a dead player's eye is the
 //          game's dead view (HLTV in-eye view, V_GetInEyePos: origin - 8, roll 80).
+//          The fov is the demo's (90, or less through a scope) with opts.fov on top: the two
+//          enlargements multiply (combineFov), so opts.fov 90 changes nothing.
 //  chase - orbit behind and above the player, pulled in by a world trace so it stays out of walls.
-//  free  - given origin and angles.
+//  free  - given origin and angles, and its own fov when it has one (else opts.fov).
 // When the watched player is not in the demo at the time, the camera stays at the player's last
 // known position (the timeline keeps last known values in PlayerState), with present = false.
 // A dead player whose body position is known (see deathSpot) gets the dead view with present = true
 // and `dead` set; when it is not known the player counts as not in the demo.
 import type { CameraResult, CameraSpec, MapModel, RenderOptions } from '../contract/modules.ts';
 import type { DemoTimeline, PlayerState, Snapshot, Vec3 } from '../contract/types.ts';
+import { combineFov } from '../clips/campath.ts';
 import { angleVectors, eyeOrigin, verticalFov } from '../core/goldsrc.ts';
 import { zoomFovAt } from './zoom.ts';
 
@@ -20,6 +23,8 @@ export interface CameraPlan extends CameraResult {
   /** True when the camera uses the demo's own POV data (exact recorder camera). */
   exact: boolean;
   csFov: number;
+  /** The fov the demo itself has for this view (90, or less through a scope), before opts.fov. */
+  demoFov?: number;
 }
 
 // Player movement constants (pm_shared.c / CS): eye heights above the hull origin, the hull drop of
@@ -293,7 +298,8 @@ export class CameraController {
 
   compute(snap: Snapshot, spec: CameraSpec, opts: RenderOptions, tl: DemoTimeline | null, map: MapModel | null): CameraPlan {
     if (spec.mode === 'free') {
-      return { origin: spec.origin, angles: spec.angles, fovY: verticalFov(opts.fov), slot: null, present: true, firstPerson: null, exact: false, csFov: opts.fov };
+      const fov = typeof spec.fov === 'number' && Number.isFinite(spec.fov) ? spec.fov : opts.fov;
+      return { origin: spec.origin, angles: spec.angles, fovY: verticalFov(fov), slot: null, present: true, firstPerson: null, exact: false, csFov: fov };
     }
     const slot = spec.slot;
     const p = snap.players.find((x) => x.slot === slot) ?? null;
@@ -307,12 +313,16 @@ export class CameraController {
 
     if (spec.mode === 'pov') {
       if (pov && (slot === recorder || slot === pov.viewEntity)) {
-        const fov = pov.fov > 0 ? pov.fov : opts.fov;
+        const demoFov = pov.fov > 0 ? pov.fov : 90;
+        const fov = combineFov(demoFov, opts.fov);
         const maxClients = tl?.info.maxClients ?? 32;
         const watched = pov.viewEntity > 0 && pov.viewEntity <= maxClients ? pov.viewEntity : slot;
+        // The recorder's own death: the game's camera looks at his body from where he stood, so the
+        // body is drawn (nobody's first person). Watching a team mate afterwards is that mate's.
+        const ownDeath = watched === slot && !!p && !p.alive && (p.team === 'T' || p.team === 'CT');
         const plan: CameraPlan = {
           origin: pov.origin, angles: pov.angles, fovY: verticalFov(fov), slot, present: true,
-          firstPerson: watched, exact: true, csFov: fov, dead,
+          firstPerson: ownDeath ? null : watched, exact: true, csFov: fov, demoFov, dead,
         };
         this.last.set(slot, plan);
         return plan;
@@ -328,10 +338,11 @@ export class CameraController {
         }
         // sniper zoom replayed from the demo (the game's fov 90 is opts.fov's default)
         const zoom = tl && p.alive ? zoomFovAt(tl, slot, snap.time) : 90;
-        const fov = zoom < 90 ? zoom : opts.fov;
+        const demoFov = zoom < 90 ? zoom : 90;
+        const fov = combineFov(demoFov, opts.fov);
         const plan: CameraPlan = {
           origin, angles, fovY: verticalFov(fov), slot, present,
-          firstPerson: present ? slot : null, exact: false, csFov: fov, dead,
+          firstPerson: present ? slot : null, exact: false, csFov: fov, demoFov, dead,
         };
         this.last.set(slot, plan);
         return plan;

@@ -314,11 +314,23 @@ function multiKillClips(tl: DemoTimeline, slot: number, minKills = 3): RenderCli
 /** Effects the page can put on the first clips (ticked in the side bar). */
 const EFFECT_TESTS: Record<string, (c: RenderClip) => HighlightEffect> = {
   speed: (c) => ({ id: 'speed', type: 'speed', start: c.killTimes[0] - 0.6, end: c.killTimes[0] + 0.8, speed: 0.3, ramp: 0.25 }),
-  zoom: (c) => ({ id: 'zoom', type: 'zoom', start: c.killTimes[0] - 1, end: c.killTimes[0] + 1.2, amount: 2, x: 0.8, y: 0.3, ease: 0.3 }),
+  fov: (c) => ({
+    id: 'fov', type: 'fov', start: c.killTimes[0] - 1, end: c.killTimes[0] + 1.2,
+    keys: [
+      { id: 'k1', time: c.killTimes[0] - 1, fov: 90 }, { id: 'k2', time: c.killTimes[0] - 0.7, fov: 53 },
+      { id: 'k3', time: c.killTimes[0] + 0.9, fov: 53 }, { id: 'k4', time: c.killTimes[0] + 1.2, fov: 90 },
+    ],
+  }),
   xray: (c) => ({ id: 'xray', type: 'xray', start: c.killTimes[1] - 1, end: c.killTimes[1], strength: 0.8, look: 'flash' }),
   hud: (c) => ({ id: 'hud', type: 'hud', start: c.killTimes[1], end: c.killTimes[1] + 1.5, hud: false, killFeed: true, crosshair: false }),
   victim: (c) => ({ id: 'victim', type: 'camera', start: c.killTimes[2] - 1.2, end: c.killTimes[2] - 0.2, mode: 'victim', slot: 3 }),
-  free: (c) => ({ id: 'free', type: 'camera', start: c.demoEnd - 1.5, end: c.demoEnd, mode: 'free', slot: 0, origin: [0, 0, 64], angles: [0, 90, 0] }),
+  path: (c) => ({
+    id: 'path', type: 'camera', start: c.demoEnd - 1.5, end: c.demoEnd, mode: 'path', slot: 0,
+    keys: [
+      { id: 'k1', time: c.demoEnd - 1.5, origin: [0, 0, 64], angles: [0, 90, 0], fov: 90 },
+      { id: 'k2', time: c.demoEnd, origin: [120, 0, 96], angles: [10, 120, 0], fov: 70 },
+    ],
+  }),
 };
 
 /** The test job: one clip per transition type, the first one split by a cut into two pieces of
@@ -386,7 +398,7 @@ function drawAt(time: number) {
       on: where ? { clip: where.clip, demo: +where.demo.toFixed(3) } : null,
       layers: s.layers.map((l) => ({
         clip: l.clipIndex, demo: +l.demoTime.toFixed(3), local: +l.local.toFixed(3), speed: +l.speed.toFixed(3),
-        zoom: +l.zoom.toFixed(3), focus: l.focus.map((v) => +v.toFixed(3)), xray: +l.xrayStrength.toFixed(3),
+        fov: +l.fov.toFixed(3), xray: +l.xrayStrength.toFixed(3),
         camera: l.camera, hudSlot: l.hudSlot, hud: l.hud,
       })),
       transition: s.transition ? { type: s.transition.type, progress: +s.transition.progress.toFixed(3) } : null,
@@ -560,7 +572,7 @@ window.__reel = {
     for (let i = 0; i < n; i++) source.draw(octx, out.width, out.height, (i / n) * source.duration);
     return (performance.now() - t0) / n;
   },
-  /** Tick effect tests by name (speed, zoom, xray, hud, victim, free); none = all off. */
+  /** Tick effect tests by name (speed, fov, xray, hud, victim, path); none = all off. */
   effects(names: string[] = []) {
     for (const k of Object.keys(EFFECT_TESTS)) $<HTMLInputElement>(`fx-${k}`).checked = names.includes(k);
     applyUi();

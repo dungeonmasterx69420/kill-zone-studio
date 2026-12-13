@@ -32,8 +32,9 @@ their HLTV demos for you.
   play in the game.
 - **Three screens: Clips, Edit, Export.** On **Clips** you set where each clip starts and ends and
   keep the ones you want. **Edit** puts the kept clips on one timeline: split, trim, delete and
-  reorder them (the rest closes up by itself), add x-ray, zoom, slow motion and speed ramps, HUD on
-  or off, or another camera for chosen moments, and pick a transition between clips. **Export**
+  reorder them (the rest closes up by itself), add x-ray, slow motion and speed ramps, HUD on or
+  off, field of view keys to zoom, another player's view or a camera path you fly and key yourself,
+  and pick a transition between clips. **Export**
   makes the video. Edits are saved per demo, can be undone, and are only rendered when you export.
 
 ## What you need
@@ -121,8 +122,13 @@ On the Edit screen:
 | Q / W | Trim the start / end of the clip to the playhead |
 | S | Split the clip at the playhead |
 | M | Add a marker |
-| Delete | Remove the picked clip, effect or marker and close the gap |
+| F | Fly camera on / off (WASD and mouse drag, Q / E down / up, Shift for faster) |
+| C | Add a camera key at the playhead (fly camera on) |
+| V | Add a field of view key at the playhead (fly camera off) |
+| Delete | Remove the picked clip, effect, key or marker and close the gap |
 | Esc | Clear the picks |
+
+While the fly camera is on, W A S D Q E move it, so Q, W and S do not trim or split until it is off.
 
 ### Where files go
 

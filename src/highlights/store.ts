@@ -7,11 +7,18 @@
 // 1.x saved its edits in the database "kzds-highlights". That database is only read (see
 // ./convert.ts) and never written or deleted, so the old edits stay on disk as a backup and an
 // older version of the program still finds them.
+//
+// Records are version 3 since 1.3 (camera paths, field of view keys). A version 2 record (1.2) is
+// brought up to date when it is read (upgradeEffects in ./convert.ts: zooms become field of view
+// keys, still free cameras become one-key paths). When that changes anything, the record as 1.2
+// wrote it is first copied into the database "kzds-projects-1.2", which is written once per demo
+// and never read by the program: the old data stays on disk as a backup. The record itself is
+// saved as version 3 right away, so this happens once.
 import type { DraftItem, Highlight, Movie } from './types.ts';
-import type { OldSavedHighlights } from './convert.ts';
+import { hasOldEffects, upgradeEffects, type OldSavedHighlights } from './convert.ts';
 
 export interface SavedProject {
-  version: 2;
+  version: 3;
   /** The demo (a record is only used for the same file name and length). */
   fileName: string;
   endTime: number;
@@ -34,6 +41,8 @@ export function projectIsEmpty(p: SavedProject): boolean {
 
 const DB_NAME = 'kzds-projects';
 const OLD_DB_NAME = 'kzds-highlights';
+/** Version 2 records as they were before they were brought up to date. Write only. */
+const BACKUP_DB_NAME = 'kzds-projects-1.2';
 const STORE = 'demos';
 
 const dbs = new Map<string, Promise<IDBDatabase | null>>();
@@ -92,18 +101,16 @@ async function getRecord(dbName: string, demoKey: string): Promise<unknown> {
 /** Writes still running (flushProjectSaves waits for them). */
 const pending = new Set<Promise<void>>();
 
-/** Save the project of one demo (replaces the old one). A project with nothing in it is deleted. */
-export function saveProject(demoKey: string, rec: SavedProject): Promise<void> {
-  // a converted record is kept even when empty, so the 1.x record is not converted again
-  const empty = projectIsEmpty(rec) && !rec.convertedFrom;
+/** Put (or, with rec null, delete) one record and wait until it is written. */
+function writeRecord(dbName: string, demoKey: string, rec: unknown): Promise<void> {
   const p = (async () => {
-    const db = await openDb(DB_NAME);
+    const db = await openDb(dbName);
     if (!db) return;
     await new Promise<void>((resolve) => {
       try {
         const tx = db.transaction(STORE, 'readwrite');
         const st = tx.objectStore(STORE);
-        if (empty) st.delete(demoKey); else st.put(rec, demoKey);
+        if (rec === null) st.delete(demoKey); else st.put(rec, demoKey);
         tx.oncomplete = () => resolve();
         tx.onerror = () => { warnOnce('saved', tx.error); resolve(); };
         tx.onabort = () => { warnOnce('saved', tx.error); resolve(); };
@@ -118,27 +125,67 @@ export function saveProject(demoKey: string, rec: SavedProject): Promise<void> {
   return p;
 }
 
-/** The project saved for a demo, or null. Fields are checked; bad ones come back empty. */
-export async function loadProject(demoKey: string): Promise<SavedProject | null> {
-  return checkProject(await getRecord(DB_NAME, demoKey));
+/** Save the project of one demo (replaces the old one). A project with nothing in it is deleted. */
+export function saveProject(demoKey: string, rec: SavedProject): Promise<void> {
+  // a converted record is kept even when empty, so the 1.x record is not converted again
+  const empty = projectIsEmpty(rec) && !rec.convertedFrom;
+  return writeRecord(DB_NAME, demoKey, empty ? null : rec);
 }
 
+/**
+ * The project saved for a demo, or null. Fields are checked; bad ones come back empty.
+ * `upgraded` says the record was written by 1.2 and had effects that were brought up to date just
+ * now: the record as it was is in the backup database, and the caller saves the new one.
+ */
+export async function loadProject(demoKey: string): Promise<{ project: SavedProject; upgraded: boolean } | null> {
+  const raw = await getRecord(DB_NAME, demoKey);
+  const project = checkProject(raw);
+  if (!project) return null;
+  const upgraded = needsUpgrade(raw);
+  if (upgraded) await writeRecord(BACKUP_DB_NAME, demoKey, raw);
+  return { project, upgraded };
+}
+
+const obj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+
+/** The item and draft lists of a raw record, whatever else is wrong with it. */
+function effectHolders(raw: unknown): { start: number; end: number; effects?: unknown }[] {
+  const v = raw as { movie?: unknown; drafts?: unknown } | null;
+  if (!obj(v)) return [];
+  const items = obj(v.movie) && Array.isArray(v.movie.items) ? v.movie.items : [];
+  const drafts = obj(v.drafts) ? Object.values(v.drafts).flatMap((d) => (Array.isArray(d) ? d : [])) : [];
+  return [...items, ...drafts].filter(obj) as { start: number; end: number; effects?: unknown }[];
+}
+
+/** A raw record is from 1.2 and has a zoom or a still free camera. */
+export function needsUpgrade(raw: unknown): boolean {
+  return obj(raw) && raw.version === 2 && effectHolders(raw).some((it) => hasOldEffects(it.effects));
+}
+
+/** A raw record as a project of today, or null when it is not one. Records of 1.2 (version 2)
+ *  get their effects brought up to date; the raw record is not changed. */
 export function checkProject(raw: unknown): SavedProject | null {
-  const v = raw as Partial<SavedProject> | null;
-  if (!v || typeof v !== 'object' || v.version !== 2 || typeof v.fileName !== 'string') return null;
-  const obj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+  const v = raw as (Partial<Omit<SavedProject, 'version'>> & { version?: unknown }) | null;
+  if (!v || typeof v !== 'object' || (v.version !== 2 && v.version !== 3) || typeof v.fileName !== 'string') return null;
+  const old = v.version === 2;
+  const fresh = <T extends { start: number; end: number; effects?: unknown }>(it: T): T => (
+    old && obj(it) ? { ...it, effects: upgradeEffects(it.effects, it) } : it);
+  const drafts: SavedProject['drafts'] = {};
+  if (obj(v.drafts)) {
+    for (const [id, list] of Object.entries(v.drafts)) drafts[id] = Array.isArray(list) ? list.map(fresh) : list;
+  }
   return {
-    version: 2,
+    version: 3,
     fileName: v.fileName,
     endTime: typeof v.endTime === 'number' ? v.endTime : 0,
     trims: obj(v.trims) ? v.trims as SavedProject['trims'] : {},
     manual: Array.isArray(v.manual) ? v.manual : [],
     discarded: Array.isArray(v.discarded) ? v.discarded.filter((x) => typeof x === 'string') : [],
     movie: {
-      items: obj(v.movie) && Array.isArray(v.movie.items) ? v.movie.items : [],
+      items: obj(v.movie) && Array.isArray(v.movie.items) ? v.movie.items.map(fresh) : [],
       markers: obj(v.movie) && Array.isArray(v.movie.markers) ? v.movie.markers : [],
     },
-    drafts: obj(v.drafts) ? v.drafts as SavedProject['drafts'] : {},
+    drafts,
     ...(v.convertedFrom === 1 ? { convertedFrom: 1 as const } : {}),
   };
 }

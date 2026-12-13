@@ -93,6 +93,8 @@ export class CameraControl {
       if (ev.button !== 0 && ev.button !== 2) return;
       const mode = this.app.state.camera.mode;
       if (mode === 'pov' || (ev.target as HTMLElement).closest('button, a, input, .vg-frame')) return;
+      // a clip or the movie is on show: the camera is only the view's while the Edit screen flies it
+      if (this.app.frameSource && (!this.app.flyPreview || this.app.state.playing)) return;
       this.dragging = true;
       ev.preventDefault();
       try { el.setPointerCapture(ev.pointerId); } catch { /* pointer already gone; dragging still works inside the view */ }

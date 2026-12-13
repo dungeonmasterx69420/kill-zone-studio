@@ -10,15 +10,20 @@
 // sideways = reorder; a marker flag = pick it; effect lanes: drag a bar to move it, its edges to
 // resize; a drag on empty space picks a range for new effects. Wheel zooms around the cursor,
 // shift + wheel pans.
+// A camera path and a field of view effect show a diamond per key on their bar: click one to pick
+// it (the playhead goes there), drag it to move it in time as far as its neighbours.
 // Keys (Edit screen only): J / K / L shuttle, I / O range in / out, Q / W trim to the playhead,
 // S split, M marker, Delete removes what is picked, arrows step a frame, shift + arrows jump to
-// the next mark, up / down to the next clip edge, Home / End, Escape clears the picks.
+// the next mark, up / down to the next clip edge, Home / End, Escape clears the picks. F turns the
+// fly camera on and off, C puts a camera key at the playhead (fly camera on, movie paused), V a
+// field of view key (fly camera off). While the fly camera is on, W A S D Q E move it, so Q, W
+// and S do not trim or split until it is off again.
 import './timeline.css';
 import type { StudioApp } from '../app/app.ts';
 import { isTyping } from '../app/cameracontrol.ts';
 import { el, vgButton } from '../clips/dom.ts';
 import type { PlannedPiece } from '../clips/plan.ts';
-import { EFFECT_LABEL, EFFECT_ORDER, effectSummary, moveEffect, resizeEffect, roundText } from '../highlights/edit.ts';
+import { EFFECT_LABEL, EFFECT_ORDER, effectSummary, fmtFov, isKeyed, keysOf, moveEffect, resizeEffect, roundText } from '../highlights/edit.ts';
 import type { Project, TimelineMark } from '../highlights/project.ts';
 import { TRANSITION_LABEL, type EffectType, type HighlightEffect, type MovieItem } from '../highlights/types.ts';
 
@@ -51,11 +56,16 @@ const C = {
 
 const EFFECT_COLOR: Record<EffectType, string> = {
   xray: 'rgb(84,150,200)',
-  zoom: 'rgb(190,140,60)',
+  fov: 'rgb(190,140,60)',
   speed: 'rgb(150,110,190)',
   hud: 'rgb(110,160,110)',
   camera: 'rgb(190,90,90)',
 };
+
+/** The lanes' names: the effect's label where it fits beside the lane. */
+const LANE_LABEL: Record<EffectType, string> = { ...EFFECT_LABEL, fov: 'FOV' };
+/** How near the mouse has to be to a key's diamond to take it (pixels). */
+const KEY_PX = 5;
 
 /** One clip of the movie as the track draws it. */
 interface Cell {
@@ -78,6 +88,8 @@ interface Bar {
   effect: HighlightEffect;
   a: number;
   b: number;
+  /** The keys of a camera path or field of view effect that are inside the clip, in movie time. */
+  keys: { id: string; t: number; n: number }[];
 }
 
 /** Everything the canvas shows, worked out once per change of the project. */
@@ -98,6 +110,7 @@ type Drag =
   | { kind: 'trim'; id: string; edge: Edge; x0: number; demo0: number; pps: number; moved: boolean }
   | { kind: 'item'; id: string; x0: number; to: number | null; moved: boolean }
   | { kind: 'effect'; item: string; id: string; mode: 'move' | Edge; grab: number; x0: number; moved: boolean }
+  | { kind: 'key'; item: string; effect: string; key: string; x0: number; moved: boolean }
   | { kind: 'range'; from: number; x0: number; moved: boolean };
 
 export class MovieTimeline {
@@ -146,7 +159,7 @@ export class MovieTimeline {
     this.fwdBtn = vgButton('Frame >', () => this.step(1), { small: true, title: 'One frame forward (Right arrow or period)' });
     this.time = el('span.mt-time');
     this.splitBtn = vgButton('Split', () => { project.splitAtPlayhead(); }, { small: true, title: 'Cut the clip under the playhead in two (S)' });
-    this.deleteBtn = vgButton('Delete', () => { project.deleteSelection(); }, { small: true, title: 'Delete the picked clip, effect or marker (Delete)' });
+    this.deleteBtn = vgButton('Delete', () => { project.deleteSelection(); }, { small: true, title: 'Delete the picked clip, effect, key or marker (Delete)' });
     this.inBtn = vgButton('Mark in', () => this.mark('a'), { small: true, title: 'Start of the range for new effects (I)' });
     this.outBtn = vgButton('Mark out', () => this.mark('b'), { small: true, title: 'End of the range for new effects (O)' });
     this.clearBtn = vgButton('Clear range', () => { project.range = { a: null, b: null }; project.emit(); }, {
@@ -229,7 +242,11 @@ export class MovieTimeline {
       for (const effect of item.effects) {
         const from = Math.max(effect.start, item.start), to = Math.min(effect.end, item.end);
         if (!(to > from)) continue;
-        bars.push({ item, effect, a: project.outOf(item.id, from), b: project.outOf(item.id, to) });
+        const keys = keysOf(effect)
+          .map((k, i) => ({ id: k.id, time: k.time, n: i + 1 }))
+          .filter((k) => k.time >= item.start && k.time <= item.end)
+          .map((k) => ({ id: k.id, t: project.outOf(item.id, k.time), n: k.n }));
+        bars.push({ item, effect, a: project.outOf(item.id, from), b: project.outOf(item.id, to), keys });
       }
     }
     this.cache = { version: this.version, len: cells.length ? plan!.duration : 0, cells, byItem, bars, marks: cells.length ? project.timelineMarks() : [] };
@@ -316,6 +333,9 @@ export class MovieTimeline {
       const bar = L.bars.find((x) => x.effect.id === sel.id);
       const hit = p.selectedEffect();
       if (hit) return `${this.effectText(hit.effect)}${bar ? ` · ${(bar.b - bar.a).toFixed(1)} s` : ''}`;
+    } else if (sel?.kind === 'key') {
+      const hit = p.selectedKey();
+      if (hit) return this.keyText(hit.effect, hit.key.id);
     } else if (sel?.kind === 'marker') {
       const m = L.marks.find((x) => x.id === sel.id);
       if (m) return `Marker at ${fmt(m.t)}`;
@@ -327,6 +347,15 @@ export class MovieTimeline {
   private effectText(e: HighlightEffect): string {
     const tl = this.app.timeline;
     return `${EFFECT_LABEL[e.type]}: ${effectSummary(e, (slot) => tl?.nameAt(slot, e.start) || `player ${slot}`)}`;
+  }
+
+  /** "Camera key 2 of 5" / "Field of view key 1 of 4: 60" */
+  private keyText(e: HighlightEffect, keyId: string): string {
+    const keys = keysOf(e);
+    const i = keys.findIndex((k) => k.id === keyId);
+    if (i < 0) return '';
+    const which = `key ${i + 1} of ${keys.length}`;
+    return e.type === 'fov' ? `Field of view ${which}: ${fmtFov(keys[i].fov)}` : `Camera ${which}`;
   }
 
   private updateTime(): void {
@@ -498,6 +527,21 @@ export class MovieTimeline {
     return null;
   }
 
+  /** The key diamond under the mouse (the nearest), with its bar. */
+  private keyAt(L: Layout, x: number, y: number): { bar: Bar; id: string } | null {
+    let best: { bar: Bar; id: string } | null = null, bd = KEY_PX + 0.5;
+    for (let i = L.bars.length - 1; i >= 0; i--) {
+      const bar = L.bars[i];
+      const ly = this.laneY(bar.effect.type);
+      if (!bar.keys.length || y < ly || y > ly + LANE_H) continue;
+      for (const k of bar.keys) {
+        const d = Math.abs(x - this.xOf(k.t));
+        if (d < bd) { bd = d; best = { bar, id: k.id }; }
+      }
+    }
+    return best;
+  }
+
   /** Demo time of an item under x (the mouse is kept inside the item). */
   private demoAt(itemId: string, x: number): number | null {
     const piece = this.project.pieceOf(itemId);
@@ -521,8 +565,12 @@ export class MovieTimeline {
         else if (this.edgeAt(L, x)) cursor = 'col-resize';
         title = mark?.label ?? (join ? TRANSITION_LABEL[join.piece.transitionIn.type] : cell?.name ?? '');
       } else {
-        const hit = this.barAt(L, x, y);
-        if (hit) {
+        const key = this.keyAt(L, x, y);
+        const hit = key ? null : this.barAt(L, x, y);
+        if (key) {
+          cursor = 'ew-resize';
+          title = this.keyText(key.bar.effect, key.id);
+        } else if (hit) {
           cursor = hit.mode === 'move' ? 'grab' : 'col-resize';
           title = this.effectText(hit.bar.effect);
         }
@@ -556,6 +604,12 @@ export class MovieTimeline {
         return { kind: 'item', id: cell.item.id, x0: x, to: null, moved: false };
       }
       return { kind: 'range', from: this.tOf(x), x0: x, moved: false };
+    }
+    const key = this.keyAt(L, x, y);
+    if (key) {
+      // picked at once: the playhead goes to the key (and the fly camera to a camera key)
+      p.selectKey(key.bar.item.id, key.bar.effect.id, key.id);
+      return { kind: 'key', item: key.bar.item.id, effect: key.bar.effect.id, key: key.id, x0: x, moved: false };
     }
     const hit = this.barAt(L, x, y);
     if (hit) {
@@ -619,6 +673,13 @@ export class MovieTimeline {
       p.emit();
       return;
     }
+    if (d.kind === 'key') {
+      const demo = this.demoAt(d.item, x);
+      if (demo === null || !p.moveKeyTime(d.item, d.effect, d.key, demo)) return;
+      const at = p.selectedKey();
+      if (at) p.seekItem(d.item, at.key.time);
+      return;
+    }
     const item = p.item(d.item);
     const e = item?.effects.find((f) => f.id === d.id);
     const demo = this.demoAt(d.item, x);
@@ -634,7 +695,7 @@ export class MovieTimeline {
   private dragEnd(d: Drag, x: number, cancelled: boolean): void {
     const p = this.project;
     const there = clamp(this.tOf(x), 0, this.layout().len);
-    if (d.kind === 'trim' || d.kind === 'effect') {
+    if (d.kind === 'trim' || d.kind === 'effect' || d.kind === 'key') {
       if (d.moved) p.commit();
       else if (d.kind === 'trim' && !cancelled) p.seekOut(there);
     } else if (d.kind === 'item') {
@@ -674,19 +735,23 @@ export class MovieTimeline {
     const k = ev.key.length === 1 ? ev.key.toLowerCase() : ev.key;
     if (k === 'Delete' || k === 'Backspace') { if (!ev.repeat) p.deleteSelection(); return true; }
     if (k === 'Escape') {
-      if (!p.sel && p.range.a === null && p.range.b === null && !p.pickingZoom) return false;
+      if (!p.sel && p.range.a === null && p.range.b === null) return false;
       p.sel = null;
       p.range = { a: null, b: null };
-      p.pickingZoom = null;
       p.emit();
       return true;
     }
     // the rest works on the playhead of the movie; while the view shows something else the keys
     // are left to the app
     if (!p.previewing()) return false;
+    // the fly camera is on: W A S D Q E move it (the camera control listens for them)
+    if (p.fly && k.length === 1 && 'wasdqe'.includes(k)) return false;
     // a held key repeats: only the frame steps and the jumps go on, the rest act once
-    if (ev.repeat && k.length === 1 && k !== ',' && k !== '.') return 'jkliowqms'.includes(k);
+    if (ev.repeat && k.length === 1 && k !== ',' && k !== '.') return 'jkliowqmsfcv'.includes(k);
     switch (k) {
+      case 'f': p.setFly(!p.fly); return true;
+      case 'c': p.addCameraKey(); return true;
+      case 'v': if (!p.fly) p.addFovKey(); return true;
       case 'j': app.shuttle(-1); return true;
       case 'k': app.shuttle(0); return true;
       case 'l': app.shuttle(1); return true;
@@ -761,7 +826,7 @@ export class MovieTimeline {
       g.fillStyle = C.lane;
       g.fillRect(LABEL_W, y, right - LABEL_W, LANE_H);
       g.fillStyle = C.label;
-      g.fillText(EFFECT_LABEL[type], 4, y + LANE_H / 2);
+      g.fillText(LANE_LABEL[type], 4, y + LANE_H / 2);
     }
 
     // everything in movie time is cut off at the edges of the plot
@@ -937,6 +1002,24 @@ export class MovieTimeline {
         g.fillStyle = 'rgba(255,255,255,0.6)';
         g.fillRect(x0, y, 2, LANE_H);
         g.fillRect(x1 - 2, y, 2, LANE_H);
+      }
+      // a bar with keys shows them in place of its name
+      if (isKeyed(bar.effect)) {
+        const pickedKey = sel?.kind === 'key' && sel.effect === bar.effect.id ? sel.key : null;
+        const cy = y + LANE_H / 2;
+        g.strokeStyle = C.track;
+        for (const k of bar.keys) {
+          const kx = Math.round(this.xOf(k.t));
+          if (kx < LABEL_W - 6 || kx > right + 6) continue;
+          const r = k.id === pickedKey ? 5 : 4;
+          g.beginPath();
+          g.moveTo(kx, cy - r); g.lineTo(kx + r, cy); g.lineTo(kx, cy + r); g.lineTo(kx - r, cy);
+          g.closePath();
+          g.fillStyle = k.id === pickedKey ? C.hs : C.line;
+          g.fill();
+          g.stroke();
+        }
+        continue;
       }
       const lx = Math.max(x0, LABEL_W) + 4;
       if (Math.min(x1, right) - lx - 4 >= g.measureText(EFFECT_LABEL[type]).width) {

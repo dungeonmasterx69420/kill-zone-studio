@@ -99,7 +99,7 @@ export interface Sprite {
 export type CameraSpec =
   | { mode: 'pov'; slot: number }                     // first person of a player (exact demo camera for the recorder)
   | { mode: 'chase'; slot: number; distance?: number; yaw?: number; pitch?: number } // third person orbit around a player
-  | { mode: 'free'; origin: Vec3; angles: Vec3 };     // free camera
+  | { mode: 'free'; origin: Vec3; angles: Vec3; fov?: number }; // free camera; fov = its CS fov at 4:3 (RenderOptions.fov without)
 
 export interface RenderOptions {
   time: number;             // demo time (animation, effects). Rendering must depend only on inputs, never the wall clock.
@@ -107,7 +107,8 @@ export interface RenderOptions {
   xrayStrength?: number;    // 0..1 how strongly the x-ray shows (default 1); effects fade it in and out
   xrayGlow?: number;        // 0..1 extra white on the x-ray (default 0); the bright start of an x-ray flash
   showViewModel: boolean;   // first-person weapon
-  fov: number;              // CS fov at 4:3, default 90 (the viewer uses PovState.fov when scoped)
+  fov: number;              // CS fov at 4:3, default 90. In first person it multiplies with the demo's own fov
+                            // (a scope), see combineFov in src/clips/campath.ts; a free camera's own fov replaces it
   hideSlots?: number[];
 }
 

@@ -12,7 +12,7 @@ import type { Highlight } from '../highlights/types.ts';
 const SIZES: [string, string][] = [['1920x1080', '1920 x 1080'], ['1280x720', '1280 x 720'], ['1440x1080', '1440 x 1080 (4:3)']];
 const FPS: [string, string][] = [['60', '60 fps'], ['30', '30 fps']];
 const FORMATS: [ExportFormat, string][] = [['mp4', 'MP4'], ['dem', 'Demo file (.dem)']];
-const DEMO_NOTE = 'A demo holds raw game data, so effects, speed changes, zoom and transitions are not included.';
+const DEMO_NOTE = 'A demo holds raw game data, so effects, speed changes, camera paths and transitions are not included.';
 const CUTS_NOTE = 'This clip has cuts inside it. A demo cannot skip time, so it plays from the first kept moment to the last.';
 const CUTS_NOTE_MANY = 'Some clips have cuts inside them. A demo cannot skip time, so each plays from its first kept moment to its last.';
 const ZIP_NOTE = 'Each clip is saved as its own demo, numbered in this order, in one .zip. Transitions are not included.';

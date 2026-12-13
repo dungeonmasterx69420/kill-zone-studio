@@ -30,7 +30,10 @@ export function skyLightFromEntities(entities: Record<string, string>[]): SkyLig
     r *= v; g *= v; b *= v;
   }
   // "simulate qrad direct, ambient, and gamma adjustments, as well as engine scaling"
-  const conv = (c: number) => Math.max(0, Math.min(255, Math.pow(Math.max(0, c) / 114, 0.6) * 264));
+  // Not capped at 255: the game keeps what comes out (370 for a full red) and only then takes the
+  // hue from it, so a warm sun stays warm on the models. Capping first turned de_mirage's sun
+  // (255 152 117) nearly white; the game's own picture shows the arm at the uncapped hue.
+  const conv = (c: number) => Math.max(0, Math.pow(Math.max(0, c) / 114, 0.6) * 264);
   const angles = (e.angles ?? '0 0 0').trim().split(/\s+/).map(Number);
   let pitch = angles[0] || 0;
   let yaw = angles[1] || 0;

@@ -53,18 +53,44 @@ export interface Highlight {
 
 export type EffectType = HighlightEffect['type'];
 export type XrayLook = 'flash' | 'steady';
-export type CameraMode = 'pov' | 'victim' | 'free';
+export type CameraMode = 'pov' | 'victim' | 'path';
+
+/** One key of a camera path: where the camera is at a demo time. */
+export interface CameraKey {
+  /** "ck-<random>", unique inside its effect. */
+  id: string;
+  time: number;
+  origin: Vec3;
+  /** GoldSrc angles [pitch, yaw, roll] in degrees. */
+  angles: Vec3;
+  /** CS field of view at 4:3 (90 = normal, less = zoomed in). */
+  fov: number;
+}
+
+/** One key of a field of view effect: the first person view's field of view at a demo time. */
+export interface FovKey {
+  /** "fk-<random>", unique inside its effect. */
+  id: string;
+  time: number;
+  /** CS field of view at 4:3 (90 = normal, less = zoomed in). */
+  fov: number;
+}
 
 /**
  * An effect of a movie item over the demo span [start, end]. Where two effects of the same type
  * overlap, the one later in the list wins, except speed where the slowest wins.
+ *
+ * An effect with keys (a camera path, a field of view effect) with two or more keys spans from its
+ * first key to its last, and start / end follow the keys. With one key it holds that key's value
+ * over the span it was given.
  */
 export type HighlightEffect = { id: string; start: number; end: number } & (
   /** See players through walls. strength 0..1; flash pops in bright and fades, steady stays on. */
   | { type: 'xray'; strength: number; look: XrayLook }
-  /** Zoom the 3D picture (not the HUD) into the point (x, y) of the frame (0..1, 0.5 / 0.5 = centre,
-   *  the crosshair) by `amount` (1.1 .. 4). ease = output seconds to zoom in at the start and out at the end. */
-  | { type: 'zoom'; amount: number; x: number; y: number; ease: number }
+  /** Field of view of the first person view (the 3D picture, not the HUD), eased from key to key
+   *  and 90 outside the span. It multiplies with a scope's own zoom. A path camera has its field
+   *  of view in its own keys, so this does nothing while one is on. */
+  | { type: 'fov'; keys: FovKey[] }
   /** Play the span at `speed` (0.1 .. 4; < 1 = slow motion). ramp = demo seconds at each edge over
    *  which the speed eases from 1 to `speed` and back (0 = hard change). */
   | { type: 'speed'; speed: number; ramp: number }
@@ -72,9 +98,13 @@ export type HighlightEffect = { id: string; start: number; end: number } & (
    *  ammo, timer; killFeed = kill messages top right; crosshair = crosshair and scope overlay. */
   | { type: 'hud'; hud: boolean; killFeed: boolean; crosshair: boolean }
   /** Camera during the span. pov: first person of `slot`; victim: first person of `slot`, a player
-   *  the clip's player killed; free: a still camera at origin / angles (GoldSrc angles). */
-  | { type: 'camera'; mode: CameraMode; slot: number; origin?: Vec3; angles?: Vec3 }
+   *  the clip's player killed; path: a camera that flies through `keys` (see src/clips/campath.ts),
+   *  a still camera when there is one key. */
+  | { type: 'camera'; mode: CameraMode; slot: number; keys?: CameraKey[] }
 );
+
+/** An effect that has keys. */
+export type KeyedEffect = EffectOf<'fov'> | (EffectOf<'camera'> & { mode: 'path'; keys: CameraKey[] });
 
 export type EffectOf<T extends EffectType> = Extract<HighlightEffect, { type: T }>;
 

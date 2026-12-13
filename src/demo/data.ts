@@ -34,6 +34,7 @@ export interface PovData {
   viewEnt: Uint16Array; viewModel: Uint16Array; fov: Float32Array;
   obsMode: Uint8Array; obsTarget: Uint8Array; health: Int16Array; flags: Uint8Array;
   eyeHeight: Float32Array;  // vieworg z - simorg z (17 standing, 12 ducked)
+  bob: Float32Array;        // the view bob in the recorded eye height (V_CalcBob), units
 }
 
 export interface EntData {

@@ -3,15 +3,18 @@
 // turning the movie (or one clip) into a render job for the preview and the export.
 // Pure functions (no DOM), so the tests run them in Node.
 import type { DemoTimeline, Vec3 } from '../contract/types.ts';
+import { clampFov, FOV_NORMAL } from '../clips/campath.ts';
 import { coverageOf } from '../demo/analysis.ts';
 import {
   TRANSITION_SECONDS,
-  type DraftItem, type EffectType, type Highlight, type HighlightEffect, type Movie, type MovieItem, type MovieMarker,
-  type RenderClip, type RenderJob, type StitchTransition,
+  type CameraKey, type DraftItem, type EffectOf, type EffectType, type FovKey, type Highlight, type HighlightEffect, type KeyedEffect,
+  type Movie, type MovieItem, type MovieMarker, type RenderClip, type RenderJob, type StitchTransition,
 } from './types.ts';
 
 /** Shortest clip, item and effect (demo seconds). */
 export const MIN_PIECE = 0.1;
+/** Closest two keys of one effect may be (demo seconds). A playhead this close to a key is on it. */
+export const MIN_KEY_GAP = 0.01;
 
 // ---------------------------------------------------------------- ids
 
@@ -127,7 +130,7 @@ export function isEditedItem(it: MovieItem): boolean {
  */
 export function addClip(movie: Movie, h: Highlight, draft?: DraftItem[] | null, index?: number): MovieItem[] {
   const made: MovieItem[] = draft?.length
-    ? draft.map((d) => ({ id: newId('it-'), clipId: h.id, start: d.start, end: d.end, effects: d.effects.map((e) => ({ ...e })), transitionIn: 'cut' as StitchTransition }))
+    ? draft.map((d) => ({ id: newId('it-'), clipId: h.id, start: d.start, end: d.end, effects: d.effects.map(cloneEffect), transitionIn: 'cut' as StitchTransition }))
     : [newItem(h)];
   const at = index === undefined ? movie.items.length : Math.max(0, Math.min(movie.items.length, index));
   movie.items.splice(at, 0, ...made);
@@ -154,8 +157,10 @@ export function removeItem(movie: Movie, id: string): boolean {
 
 /**
  * Split an item at demo time t into two. Both halves keep the effects that reach into them, so an
- * effect across the split keeps its shape. Markers at or after t move to the second half. Returns
- * the second half, or null when t is outside the item or too close to an edge.
+ * effect across the split keeps its shape: a camera path or a field of view effect across it is in
+ * both halves with all of its keys, and each half shows its part of the same motion. Markers at or
+ * after t move to the second half. Returns the second half, or null when t is outside the item or
+ * too close to an edge.
  */
 export function splitItem(movie: Movie, id: string, t: number): MovieItem | null {
   const i = movie.items.findIndex((it) => it.id === id);
@@ -168,7 +173,7 @@ export function splitItem(movie: Movie, id: string, t: number): MovieItem | null
     clipId: it.clipId,
     start: at,
     end: it.end,
-    effects: it.effects.filter((e) => e.end > at).map((e) => ({ ...e, id: newId('fx-') })),
+    effects: it.effects.filter((e) => e.end > at).map((e) => ({ ...cloneEffect(e), id: newId('fx-') })),
     transitionIn: 'cut',
   };
   it.end = at;
@@ -233,11 +238,11 @@ export function removeMarker(movie: Movie, id: string): boolean {
 
 // ---------------------------------------------------------------- effects
 
-export const EFFECT_ORDER: EffectType[] = ['camera', 'speed', 'xray', 'hud', 'zoom'];
+export const EFFECT_ORDER: EffectType[] = ['camera', 'fov', 'speed', 'xray', 'hud'];
 
 export const EFFECT_LABEL: Record<EffectType, string> = {
   xray: 'X-ray',
-  zoom: 'Zoom',
+  fov: 'Field of view',
   speed: 'Speed',
   hud: 'HUD',
   camera: 'Camera',
@@ -245,18 +250,43 @@ export const EFFECT_LABEL: Record<EffectType, string> = {
 
 export const EFFECT_TITLE: Record<EffectType, string> = {
   xray: 'See players through walls',
-  zoom: 'Zoom into a point of the picture',
+  fov: 'Zoom the first person view in and out with field of view keys',
   speed: 'Slow motion or speed up, with a ramp',
   hud: 'Show or hide the HUD, kill feed and crosshair',
-  camera: 'First person of another player, victim view or a still free camera',
+  camera: 'First person of another player, victim view or a camera path',
 };
+
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const vec3 = (v: unknown): v is Vec3 => Array.isArray(v) && v.length === 3 && v.every(num);
+
+function validCameraKey(k: CameraKey): boolean {
+  return !!k && typeof k === 'object' && typeof k.id === 'string' && num(k.time) && vec3(k.origin) && vec3(k.angles) && num(k.fov);
+}
+
+function validFovKey(k: FovKey): boolean {
+  return !!k && typeof k === 'object' && typeof k.id === 'string' && num(k.time) && num(k.fov);
+}
 
 export function validEffect(e: HighlightEffect): boolean {
   if (!e || typeof e !== 'object' || typeof e.id !== 'string' || !(Number.isFinite(e.start) && Number.isFinite(e.end) && e.end > e.start)) return false;
-  return (EFFECT_ORDER as string[]).includes(e.type);
+  if (!(EFFECT_ORDER as string[]).includes(e.type)) return false;
+  if (e.type === 'fov') return Array.isArray(e.keys) && e.keys.length > 0 && e.keys.every(validFovKey);
+  if (e.type === 'camera') {
+    if (e.mode === 'path') return Array.isArray(e.keys) && e.keys.length > 0 && e.keys.every(validCameraKey);
+    return e.mode === 'pov' || e.mode === 'victim';
+  }
+  return true;
 }
 
-/** A still camera behind and above a player at demo time t (start of a free camera effect). */
+/** A copy of an effect that shares nothing with it (the keys are copied too). */
+export function cloneEffect<E extends HighlightEffect>(e: E): E {
+  const out = { ...e };
+  if (out.type === 'fov') out.keys = out.keys.map((k) => ({ ...k }));
+  else if (out.type === 'camera' && out.keys) out.keys = out.keys.map((k) => ({ ...k, origin: [...k.origin] as Vec3, angles: [...k.angles] as Vec3 }));
+  return out;
+}
+
+/** A still camera behind and above a player at demo time t (start of a camera path). */
 export function cameraBehind(tl: DemoTimeline, slot: number, t: number): { origin: Vec3; angles: Vec3 } {
   const p = tl.playerAt(slot, t);
   if (!p) return { origin: [0, 0, 64], angles: [15, 0, 0] };
@@ -269,13 +299,55 @@ export function cameraBehind(tl: DemoTimeline, slot: number, t: number): { origi
   };
 }
 
+/** A camera pose (place, direction, field of view) as the fly camera gives it. */
+export interface CameraPose { origin: Vec3; angles: Vec3; fov?: number }
+
+export function cameraKey(time: number, pose: CameraPose): CameraKey {
+  return {
+    id: newId('ck-'),
+    time: round3(time),
+    origin: pose.origin.map(round3) as Vec3,
+    angles: pose.angles.map(round3) as Vec3,
+    fov: round3(clampFov(pose.fov ?? FOV_NORMAL)),
+  };
+}
+
+export function fovKey(time: number, fov: number): FovKey {
+  return { id: newId('fk-'), time: round3(time), fov: round3(clampFov(fov)) };
+}
+
+/** A new camera path with one key: a still camera over [start, end]. */
+export function newPath(slot: number, start: number, end: number, key: CameraKey): EffectOf<'camera'> & { mode: 'path'; keys: CameraKey[] } {
+  const e = { id: newId('fx-'), start: round3(start), end: round3(Math.max(end, start + MIN_PIECE)), type: 'camera' as const, mode: 'path' as const, slot, keys: [key] };
+  fitKeys(e);
+  return e;
+}
+
+/** A new field of view effect with one key: that field of view over [start, end]. */
+export function newFov(start: number, end: number, key: FovKey): EffectOf<'fov'> {
+  const e: EffectOf<'fov'> = { id: newId('fx-'), start: round3(start), end: round3(Math.max(end, start + MIN_PIECE)), type: 'fov', keys: [key] };
+  fitKeys(e);
+  return e;
+}
+
+/** Field of view a new field of view effect zooms to, and the demo seconds it takes to get there. */
+const NEW_FOV = 60;
+const NEW_FOV_EASE = 0.3;
+
 /** A new effect of `type` over [start, end] of a clip, with its starting settings. */
 export function makeEffect(type: EffectType, h: Highlight, start: number, end: number, tl: DemoTimeline | null,
-  freeCam?: { origin: Vec3; angles: Vec3 } | null): HighlightEffect {
+  freeCam?: CameraPose | null): HighlightEffect {
   const base = { id: newId('fx-'), start: round3(start), end: round3(Math.max(end, start + MIN_PIECE)) };
   switch (type) {
     case 'xray': return { ...base, type, strength: 1, look: 'steady' };
-    case 'zoom': return { ...base, type, amount: 1.5, x: 0.5, y: 0.5, ease: 0.3 };
+    case 'fov': {
+      // in, hold, out: four keys the user can pull about
+      const ease = Math.min(NEW_FOV_EASE, (base.end - base.start) / 3);
+      const keys = [
+        fovKey(base.start, FOV_NORMAL), fovKey(base.start + ease, NEW_FOV), fovKey(base.end - ease, NEW_FOV), fovKey(base.end, FOV_NORMAL),
+      ];
+      return { ...base, type, keys };
+    }
     case 'speed': return { ...base, type, speed: 0.5, ramp: 0.15 };
     case 'hud': return { ...base, type, hud: false, killFeed: false, crosshair: false };
     case 'camera': {
@@ -284,23 +356,154 @@ export function makeEffect(type: EffectType, h: Highlight, start: number, end: n
       const victim = inRange?.victim ?? h.kills[h.kills.length - 1]?.victim;
       if (victim) return { ...base, type, mode: 'victim', slot: victim };
       const pose = freeCam ?? (tl ? cameraBehind(tl, h.slot, start) : { origin: [0, 0, 64] as Vec3, angles: [15, 0, 0] as Vec3 });
-      return { ...base, type, mode: 'free', slot: h.slot, origin: pose.origin, angles: pose.angles };
+      return { ...base, type, mode: 'path', slot: h.slot, keys: [cameraKey(base.start, pose)] };
     }
   }
 }
 
-/** Move an effect to start at `start` keeping its length, inside [min, max]. */
-export function moveEffect(e: HighlightEffect, start: number, min: number, max: number): void {
-  const len = e.end - e.start;
-  const a = Math.min(Math.max(start, min), max - len);
-  e.start = round3(a);
-  e.end = round3(a + len);
+// ---------------------------------------------------------------- keys of camera paths and field of view effects
+
+/** The effect has keys in use: a field of view effect, or a camera effect that is a path. */
+export function isKeyed(e: HighlightEffect | null | undefined): e is KeyedEffect {
+  return !!e && (e.type === 'fov' || (e.type === 'camera' && e.mode === 'path' && Array.isArray(e.keys)));
 }
 
-/** Change one edge of an effect, keeping at least MIN_PIECE. */
+export function isPath(e: HighlightEffect | null | undefined): e is EffectOf<'camera'> & { mode: 'path'; keys: CameraKey[] } {
+  return !!e && e.type === 'camera' && e.mode === 'path' && Array.isArray(e.keys);
+}
+
+/** The keys of an effect in time order ([] for an effect without keys). */
+export function keysOf(e: HighlightEffect | null | undefined): (CameraKey | FovKey)[] {
+  return isKeyed(e) ? e.keys : [];
+}
+
+/**
+ * Put a keyed effect in order after its keys changed: the keys by time, and its span. With two or
+ * more keys the span runs from the first key to the last; with one key the span stays and the key
+ * is kept inside it.
+ */
+export function fitKeys(e: KeyedEffect): void {
+  const keys: (CameraKey | FovKey)[] = e.keys;
+  keys.sort((a, b) => a.time - b.time);
+  if (keys.length >= 2) {
+    e.start = keys[0].time;
+    e.end = round3(Math.max(keys[keys.length - 1].time, e.start + MIN_KEY_GAP));
+  } else if (keys.length === 1) {
+    keys[0].time = round3(Math.min(e.end, Math.max(e.start, keys[0].time)));
+  }
+}
+
+/** The key of `keys` at demo time t (within MIN_KEY_GAP), the nearest when two are that close. */
+function nearKey<K extends { time: number }>(keys: K[], t: number): K | null {
+  let best: K | null = null;
+  for (const k of keys) {
+    const d = Math.abs(k.time - t);
+    if (d < MIN_KEY_GAP && (!best || d < Math.abs(best.time - t))) best = k;
+  }
+  return best;
+}
+
+/** The key of an effect at demo time t: the one the playhead is on. */
+export function keyAt(e: KeyedEffect, t: number): CameraKey | FovKey | null {
+  return nearKey<CameraKey | FovKey>(e.keys, t);
+}
+
+/**
+ * Put a camera key at demo time t of a path: a key already there is replaced (it keeps its id and
+ * its time), else a new one goes in. Returns the key.
+ */
+export function putCameraKey(e: EffectOf<'camera'> & { keys: CameraKey[] }, t: number, pose: CameraPose): CameraKey {
+  const made = cameraKey(t, pose);
+  const old = nearKey(e.keys, made.time);
+  if (old) {
+    old.origin = made.origin;
+    old.angles = made.angles;
+    old.fov = made.fov;
+    return old;
+  }
+  e.keys.push(made);
+  if (isKeyed(e)) fitKeys(e);
+  return made;
+}
+
+/** Put a field of view key at demo time t: a key already there gets the value, else a new one. */
+export function putFovKey(e: EffectOf<'fov'>, t: number, fov: number): FovKey {
+  const made = fovKey(t, fov);
+  const old = nearKey(e.keys, made.time);
+  if (old) {
+    old.fov = made.fov;
+    return old;
+  }
+  e.keys.push(made);
+  fitKeys(e);
+  return made;
+}
+
+/**
+ * Move a key to demo time t. It cannot pass its neighbours (MIN_KEY_GAP stays between them) and
+ * stays inside [min, max]. Returns whether it moved.
+ */
+export function moveKey(e: KeyedEffect, keyId: string, t: number, min: number, max: number): boolean {
+  const keys: (CameraKey | FovKey)[] = e.keys;
+  const i = keys.findIndex((k) => k.id === keyId);
+  if (i < 0) return false;
+  // a single key holds over the effect's span and stays inside it
+  const only = keys.length === 1;
+  const lo = Math.max(min, only ? e.start : i > 0 ? keys[i - 1].time + MIN_KEY_GAP : -Infinity);
+  const hi = Math.min(max, only ? e.end : i + 1 < keys.length ? keys[i + 1].time - MIN_KEY_GAP : Infinity);
+  if (hi < lo) return false;
+  const to = round3(Math.min(hi, Math.max(lo, t)));
+  if (to === keys[i].time) return false;
+  keys[i].time = to;
+  fitKeys(e);
+  return true;
+}
+
+/** Take a key out. Returns false when the effect has no such key. An effect left without keys
+ *  has nothing to show: the caller removes it. */
+export function removeKey(e: KeyedEffect, keyId: string): boolean {
+  const keys: (CameraKey | FovKey)[] = e.keys;
+  const i = keys.findIndex((k) => k.id === keyId);
+  if (i < 0) return false;
+  // down to one key: it holds over the span the keys had
+  keys.splice(i, 1);
+  if (keys.length >= 2) fitKeys(e);
+  return true;
+}
+
+/** Shift an effect in time by `by` seconds, keys and all. */
+export function shiftEffect<E extends HighlightEffect>(e: E, by: number): E {
+  const out = cloneEffect(e);
+  out.start = round3(e.start + by);
+  out.end = round3(e.end + by);
+  for (const k of keysOf(out)) k.time = round3(k.time + by);
+  return out;
+}
+
+/** Move an effect to start at `start` keeping its length, inside [min, max]. Keys move with it. */
+export function moveEffect(e: HighlightEffect, start: number, min: number, max: number): void {
+  const len = e.end - e.start;
+  const a = round3(Math.min(Math.max(start, min), max - len));
+  const by = a - e.start;
+  e.start = a;
+  e.end = round3(a + len);
+  for (const k of keysOf(e)) k.time = round3(k.time + by);
+  if (isKeyed(e)) fitKeys(e);
+}
+
+/**
+ * Change one edge of an effect, keeping at least MIN_PIECE. The edge of a path or a field of view
+ * effect with two or more keys is its first or last key: that key moves, as far as its neighbour.
+ */
 export function resizeEffect(e: HighlightEffect, edge: 'start' | 'end', t: number, min: number, max: number): void {
+  if (isKeyed(e) && e.keys.length >= 2) {
+    const k = edge === 'start' ? e.keys[0] : e.keys[e.keys.length - 1];
+    moveKey(e, k.id, t, min, max);
+    return;
+  }
   if (edge === 'start') e.start = round3(Math.min(Math.max(t, min), e.end - MIN_PIECE));
   else e.end = round3(Math.max(Math.min(t, max), e.start + MIN_PIECE));
+  if (isKeyed(e)) fitKeys(e);
 }
 
 export function removeEffect(it: MovieItem, id: string): boolean {
@@ -309,17 +512,26 @@ export function removeEffect(it: MovieItem, id: string): boolean {
   return it.effects.length !== n;
 }
 
+export function fmtFov(fov: number): string {
+  return String(Math.round(fov * 10) / 10);
+}
+
 export function effectSummary(e: HighlightEffect, playerName: (slot: number) => string): string {
+  const count = (n: number): string => `${n} key${n === 1 ? '' : 's'}`;
   switch (e.type) {
     case 'xray': return `${e.look === 'flash' ? 'Flash' : 'Steady'}, ${Math.round(e.strength * 100)}%`;
-    case 'zoom': return `${e.amount.toFixed(2).replace(/\.?0+$/, '')}x`;
+    case 'fov': {
+      const low = Math.min(...e.keys.map((k) => k.fov)), high = Math.max(...e.keys.map((k) => k.fov));
+      return e.keys.length === 1 ? fmtFov(low) : `${count(e.keys.length)}, ${low === high ? fmtFov(low) : `${fmtFov(low)} to ${fmtFov(high)}`}`;
+    }
     case 'speed': return `${fmtSpeed(e.speed)}`;
     case 'hud': {
       const on = [e.hud && 'HUD', e.killFeed && 'kill feed', e.crosshair && 'crosshair'].filter(Boolean);
       return on.length === 3 ? 'All shown' : on.length ? `Only ${on.join(', ')}` : 'All hidden';
     }
     case 'camera':
-      return e.mode === 'free' ? 'Free camera' : `${e.mode === 'victim' ? 'Victim' : 'First person'}: ${playerName(e.slot)}`;
+      if (e.mode === 'path') return (e.keys?.length ?? 0) === 1 ? 'Still camera' : `Path, ${count(e.keys?.length ?? 0)}`;
+      return `${e.mode === 'victim' ? 'Victim' : 'First person'}: ${playerName(e.slot)}`;
   }
 }
 
@@ -338,7 +550,7 @@ export function renderClipOf(it: Pick<MovieItem, 'id' | 'start' | 'end' | 'effec
     demoStart: it.start,
     demoEnd: it.end,
     killTimes: h.kills.map((k) => k.time),
-    effects: it.effects.map((e) => ({ ...e })),
+    effects: it.effects.map(cloneEffect),
     transitionIn: { type: transition, duration: TRANSITION_SECONDS[transition] },
   };
 }

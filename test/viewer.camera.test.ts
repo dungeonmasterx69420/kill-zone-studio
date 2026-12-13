@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import type { DemoTimeline, EffectEvent, KillEvent, PlayerState, RoundInfo, Snapshot, Vec3 } from '../src/contract/types.ts';
 import type { RenderOptions } from '../src/contract/modules.ts';
 import { CameraController, derivedEyeZ } from '../src/render/camera.ts';
+import { fovToZoom, zoomToFov } from '../src/clips/campath.ts';
+import { verticalFov } from '../src/core/goldsrc.ts';
 
 let passed = 0;
 let failed = 0;
@@ -251,6 +253,47 @@ test('HLTV demo: the dead view is at the last known origin', () => {
   assert.equal(c.present, true);
   assert.equal(c.dead, true);
   assert.deepEqual(c.origin, [100, 200, 28]);
+});
+
+// ------------------------------------------------------------------ field of view
+
+test('field of view: RenderOptions.fov multiplies with a scope in first person; a free camera has its own', () => {
+  const frames: Frame[] = [{ t: 0, z: 36 }, { t: 10, z: 36 }];
+  const cams = new CameraController();
+  const key = zoomToFov(2);
+  const at = (tl: DemoTimeline, fov: number) => cams.compute(tl.sample(1), { mode: 'pov', slot: 3 }, { ...OPTS, time: 1, fov }, tl, null);
+
+  // not scoped: the key's field of view as it is
+  const plainTl = fakeTimeline(frames, { hltv: true });
+  assert.equal(at(plainTl, 90).csFov, 90);
+  assert.equal(at(plainTl, 60).csFov, 60);
+  near(at(plainTl, 60).fovY, verticalFov(60), 1e-9, 'vertical fov');
+  assert.equal(at(plainTl, 60).demoFov, 90);
+
+  // scoped (the demo says fov 40): the key zooms the scoped picture, it does not replace the scope
+  const scoped = fakeTimeline(frames, { hltv: true });
+  (scoped as unknown as { fovAt: () => number }).fovAt = () => 40;
+  assert.equal(at(scoped, 90).csFov, 40, 'a key of 90 leaves the scope as it is');
+  const both = at(scoped, key);
+  near(fovToZoom(both.csFov), fovToZoom(40) * 2, 1e-9, 'the two enlargements multiply');
+  assert.equal(both.demoFov, 40, 'the demo\'s own fov is kept apart (the weapon model hides by it)');
+  near(both.fovY, verticalFov(both.csFov), 1e-9, 'vertical fov');
+  assert.ok(at(scoped, 120).csFov > 40 && at(scoped, 120).csFov < 120, 'a wide key widens the scoped picture');
+
+  // the recorder's own camera carries its fov in the demo
+  const rec = fakeTimeline(frames);
+  const snap = { ...rec.sample(1), pov: { origin: [1, 2, 3] as Vec3, angles: [0, 0, 0] as Vec3, viewEntity: 1, fov: 40 } } as unknown as Snapshot;
+  const own = (fov: number) => cams.compute(snap, { mode: 'pov', slot: 1 }, { ...OPTS, time: 1, fov }, rec, null);
+  assert.equal(own(90).csFov, 40);
+  near(fovToZoom(own(key).csFov), fovToZoom(40) * 2, 1e-9, 'recorder');
+  assert.equal(own(key).exact, true);
+
+  // a free camera: its own fov, else RenderOptions.fov; a chase camera: RenderOptions.fov
+  const free = (fov: number | undefined, opt: number) => cams.compute(plainTl.sample(1), { mode: 'free', origin: [0, 0, 0], angles: [0, 0, 0], fov }, { ...OPTS, time: 1, fov: opt }, plainTl, null);
+  assert.equal(free(70, 90).csFov, 70);
+  assert.equal(free(undefined, 55).csFov, 55);
+  near(free(70, 90).fovY, verticalFov(70), 1e-9, 'free camera');
+  assert.equal(cams.compute(plainTl.sample(1), { mode: 'chase', slot: 3 }, { ...OPTS, time: 1, fov: 80 }, plainTl, null).csFov, 80);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

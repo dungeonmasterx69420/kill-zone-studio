@@ -27,6 +27,7 @@ export interface HudConfig {
   plantedC4Icon: boolean;             // after the plant: blinking C4 where the clock was (the real game shows nothing)
   conColor: RGB;                      // con_color, the engine's text colour (chat, centre messages)
   sayTextTime: number;                // hud_saytext_time
+  radarOpaque?: boolean;              // cl_radartype 1: the solid radar instead of the see-through one
 }
 
 export interface ScopeArcs { nw: HTMLCanvasElement; ne: HTMLCanvasElement; sw: HTMLCanvasElement; se: HTMLCanvasElement }
@@ -39,6 +40,12 @@ const RADAR_TINT: RGB = [25, 75, 25];
 const RADAR_UNITS_PER_PX = 32;
 const RADAR_HEIGHT = 128;
 const BOMB_RGB: RGB = [255, 0, 0];
+/** Width of the sniper scope's circle, as a share of the picture's height. */
+const SCOPE_SIZE = 838 / 960;
+/** The game draws the solid radar at 200 of 255. */
+const RADAR_SOLID_RGB: RGB = [200, 200, 200];
+/** The game's radar dot of a team mate; it is added to the radar under it (light blue on the green). */
+const RADAR_MATE_RGB: RGB = [150, 75, 250];
 // A real CS 1.6 frame (1280x960) has health, armor, clock, money and ammo one pixel
 // lower than the client formulas give (measured by correlation on all five), the kill feed none.
 const STATUS_Y_FIX = 1;
@@ -520,9 +527,10 @@ export class CsHudImpl implements CsHud {
   // ------------------------------------------------------------------ radar
 
   /**
-   * The radar of the watched player: their view direction is up, every other living player is a dot
-   * in team colours (the game shows team mates only; a demo viewer shows both teams), the dropped or
-   * planted C4 blinks red.
+   * The radar of the watched player, as the game draws it: their view direction is up, every living
+   * team mate is a dot added to the radar (the one carrying the bomb in red), and for a terrorist
+   * the dropped or planted C4 blinks red. The other team is not on it. With cl_radartype 1 the
+   * radar is the solid picture, else the see-through one.
    */
   private drawRadar(ctx: CanvasRenderingContext2D, H: number, tl: DemoTimeline, time: number, watched: number, specBars: boolean): void {
     const d = this.sprites.def('radar');
@@ -534,7 +542,11 @@ export class CsHudImpl implements CsHud {
     const eye = pov ? pov.origin : me.origin;
     const yaw = ((pov ? pov.angles[1] : me.viewAngles[1]) * Math.PI) / 180;
     const top = specBars ? Math.round(H * 66 / 480) + 2 : 0;
-    this.sprites.drawAdditive(ctx, d, 0, top, RADAR_TINT, 255);
+    const solid = this.cfg.radarOpaque ? this.sprites.def('radaropaque') : null;
+    if (solid) this.sprites.drawSolid(ctx, solid, 0, top, RADAR_SOLID_RGB);
+    else this.sprites.drawAdditive(ctx, d, 0, top, RADAR_TINT, 255);
+    const prevOp = ctx.globalCompositeOperation;
+    ctx.globalCompositeOperation = 'lighter';
     const cx = d.w / 2, cy = top + d.h / 2, maxR = d.w / 2 - 4;
     const fx = Math.cos(yaw), fy = Math.sin(yaw);
     const place = (o: readonly number[]): [number, number] => {
@@ -546,15 +558,15 @@ export class CsHudImpl implements CsHud {
       return [Math.round(cx + rx), Math.round(cy - ry)];
     };
     for (const p of snap.players) {
-      if (p.slot === watched || !p.alive || !p.present || (p.team !== 'T' && p.team !== 'CT')) continue;
+      if (p.slot === watched || !p.alive || !p.present || p.team !== me.team || (p.team !== 'T' && p.team !== 'CT')) continue;
       const [x, y] = place(p.origin);
-      ctx.fillStyle = rgbCss(TEAM_RGB[p.team]);
+      ctx.fillStyle = rgbCss(p.hasBomb ? BOMB_RGB : RADAR_MATE_RGB);
       const dz = p.origin[2] - me.origin[2];
       if (dz > RADAR_HEIGHT) { ctx.fillRect(x - 3, y - 2, 6, 2); ctx.fillRect(x - 1, y - 2, 2, 5); }
       else if (dz < -RADAR_HEIGHT) { ctx.fillRect(x - 3, y + 1, 6, 2); ctx.fillRect(x - 1, y - 2, 2, 5); }
       else ctx.fillRect(x - 1, y - 1, 2, 2);
     }
-    if (Math.floor(time * 2) % 2 === 0) {
+    if (me.team === 'T' && Math.floor(time * 2) % 2 === 0) {
       for (const e of snap.entities) {
         // dropped: the weaponbox with w_backpack.mdl; planted: w_c4.mdl (128 = EF_NODRAW)
         if (!/(^|\/)w_(c4|backpack)\.mdl$/i.test(e.model) || (e.effects & 128)) continue;
@@ -563,6 +575,7 @@ export class CsHudImpl implements CsHud {
         ctx.fillRect(x - 1, y - 1, 3, 3);
       }
     }
+    ctx.globalCompositeOperation = prevOp;
   }
 
   // ------------------------------------------------------------------ crosshair and scope
@@ -626,25 +639,32 @@ export class CsHudImpl implements CsHud {
   }
 
   /** Sniper scope at fov <= 40 (AWP, Scout, G3SG1, SG550): four arcs, black sides, thin cross. */
+  /**
+   * The sniper scope: a circle of 838 / 960 of the picture's height (measured on the game's own
+   * picture at 1280 x 960), black all round it, and the two hair lines.
+   */
   private drawScope(ctx: CanvasRenderingContext2D, W: number, H: number): void {
-    const left = Math.floor((W - H) / 2);
-    const half = H / 2;
+    const size = Math.round(H * SCOPE_SIZE);
+    const half = size / 2;
+    const left = Math.floor((W - size) / 2), top = Math.floor((H - size) / 2);
     const cx = Math.floor(W / 2), cy = Math.floor(H / 2);
     ctx.fillStyle = '#000';
     if (this.scope) {
-      ctx.drawImage(this.scope.nw, left, 0, half, half);
-      ctx.drawImage(this.scope.ne, left + half, 0, half, half);
-      ctx.drawImage(this.scope.sw, left, half, half, half);
-      ctx.drawImage(this.scope.se, left + half, half, half, half);
+      ctx.drawImage(this.scope.nw, left, top, half, half);
+      ctx.drawImage(this.scope.ne, left + half, top, half, half);
+      ctx.drawImage(this.scope.sw, left, top + half, half, half);
+      ctx.drawImage(this.scope.se, left + half, top + half, half, half);
     } else {
       // the scope_arc*.tga files are missing: cut the same circle out of black
       ctx.beginPath();
-      ctx.rect(left, 0, H, H);
-      ctx.arc(left + half, half, half, 0, Math.PI * 2, true);
+      ctx.rect(left, top, size, size);
+      ctx.arc(left + half, top + half, half, 0, Math.PI * 2, true);
       ctx.fill('evenodd');
     }
     ctx.fillRect(0, 0, left + 1, H);
-    ctx.fillRect(left + H - 1, 0, W - (left + H) + 1, H);
+    ctx.fillRect(left + size - 1, 0, W - (left + size) + 1, H);
+    ctx.fillRect(left, 0, size, top + 1);
+    ctx.fillRect(left, top + size - 1, size, H - (top + size) + 1);
     ctx.fillRect(0, cy, W, 1);
     ctx.fillRect(cx, 0, 1, H);
   }

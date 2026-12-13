@@ -36,6 +36,7 @@ export async function loadHudConfig(fs: GameFS): Promise<HudConfig> {
     userDeathNoticeTime: Math.max(1, num('hud_deathnotice_time', 6)),
     conColor: parseRgb(cv.get('con_color'), [255, 180, 30]),
     sayTextTime: Math.max(1, num('hud_saytext_time', 5)),
+    radarOpaque: num('cl_radartype', 0) !== 0,
     plantedC4Icon: true,
   };
 }
