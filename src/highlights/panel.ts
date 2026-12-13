@@ -21,6 +21,8 @@ export class ClipsPanel {
   private toolsKey = '';
   /** Last thumbnail clicked (shift-click keeps everything between). */
   private anchor: string | null = null;
+  /** The picked clip the list last scrolled to. */
+  private shownPick: string | null = null;
 
   constructor(app: StudioApp, project: Project, thumbs: Thumbs) {
     this.app = app;
@@ -38,6 +40,12 @@ export class ClipsPanel {
   private render(): void {
     this.renderGrid();
     this.renderTools();
+    // a newly picked clip comes into view, once the tools under the list have their new height
+    const picked = this.project.selected()?.id ?? null;
+    if (picked !== this.shownPick) {
+      this.shownPick = picked;
+      this.grid.querySelector('.hl-card.is-selected')?.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   // ------------------------------------------------------------ the clip list
@@ -75,14 +83,8 @@ export class ClipsPanel {
         slot === null ? 'No clips in this demo. Mark a part of the demo on the timeline and press "Add clip".' : 'No clips for this player. Mark a part of the demo on the timeline and press "Add clip".'));
       return;
     }
-    let selectedCard: HTMLElement | null = null;
-    for (const h of list) {
-      const card = this.card(h, slot === null);
-      if (h.id === p.selected()?.id) selectedCard = card;
-      this.grid.append(card);
-    }
+    for (const h of list) this.grid.append(this.card(h, slot === null));
     this.grid.scrollTop = keepScroll;
-    selectedCard?.scrollIntoView({ block: 'nearest' });
   }
 
   private card(h: Highlight, withName: boolean): HTMLElement {
