@@ -1,18 +1,19 @@
 // The right column of the Edit screen: the movie's clips in order (drag to reorder, the transition
-// between each pair), the camera tools (the fly camera, a camera key or a field of view key at the
-// playhead, and the ready-made camera moves: orbit, follow from behind, push in on a kill, the
-// victim's view) and the tools of the clip picked on the timeline: add effects, its speed line, the
-// settings of the picked effect with its keys or of the picked speed point, take the clip off the
-// movie.
+// between each pair), the camera tools (the fly camera, a camera key, a field of view key or a
+// focus key at the playhead, and the ready-made camera moves: orbit, follow from behind, push in
+// on a kill, the victim's view) and the tools of the clip picked on the timeline: add effects, its
+// speed line, the settings of the picked effect with its keys or of the picked speed point, take
+// the clip off the movie.
 import './tools.css';
 import type { StudioApp } from '../app/app.ts';
 import { FOV_MAX, FOV_MIN, FOV_NORMAL } from '../clips/campath.ts';
 import { clearEl, el, fmtLength, vgButton, vgCheck, vgGroup, vgSelect } from '../clips/dom.ts';
+import { clampFocusDistance, FOCUS_MAX, FOCUS_MIN } from '../clips/focus.ts';
 import { BAKE_STEP, isMoveMode, MOVE_DEFAULTS, MOVE_LIMITS, moveSettings, type MoveMode } from '../clips/moves.ts';
 import { SPEED_MAX, SPEED_MIN } from '../clips/speed.ts';
 import {
-  cameraBehind, cameraKey, EFFECT_LABEL, EFFECT_ORDER, EFFECT_TITLE, effectSummary, fitKeys, fmtFov, fmtSpeed, isKeyed, isMove, itemLength,
-  MOVE_LABEL, MOVE_ORDER, MOVE_TITLE, nearestKill, roundText, victimsOf, type CameraMoveKind,
+  cameraBehind, cameraKey, EFFECT_LABEL, EFFECT_ORDER, EFFECT_TITLE, effectSummary, fitKeys, fmtFov, fmtSpeed, focusAimText, isKeyed, isMove,
+  itemLength, MOVE_LABEL, MOVE_ORDER, MOVE_TITLE, nearestKill, roundText, victimsOf, type CameraMoveKind,
 } from '../highlights/edit.ts';
 import type { Project, SpeedEdit } from '../highlights/project.ts';
 import { easeRoom, roundSpeed, setPointEase, setPointSpeed, speedSummary } from '../highlights/speedline.ts';
@@ -35,6 +36,13 @@ const FLY_TITLE = 'Look at the scene from a camera you fly (F): W A S D to move,
 const CAMERA_KEY_TITLE = 'Put a camera key at the playhead with the fly camera\'s place, direction and field of view (C). '
   + 'On a key of the path it replaces that key. The first key makes a still camera, more keys make a path.';
 const FOV_KEY_TITLE = 'Put a field of view key at the playhead for the first person view (V). Set its value in the key\'s settings.';
+const FOCUS_KEY_TITLE = 'Put a focus key at the playhead (G). It is on what the focus is on there: pick another player or a distance in the key\'s settings, '
+  + 'and the focus is pulled from the key before it. The first key makes the focus effect.';
+const SHUTTER_TITLE = 'How long the shutter is open in each frame. 50% is the look of a film camera, 100% the most blur, 0% none.';
+const FOCUS_STRENGTH_TITLE = 'How much things nearer and farther than the focus blur. 0% leaves everything sharp.';
+const FOCUS_ON_TITLE = 'What is sharp: a player (the focus follows their head) or a fixed distance in front of the camera';
+/** Motion blur and focus take many pictures per frame, so playback leaves them out. */
+const PAUSED_NOTE = 'Shows while the movie is paused and in the exported video. Playback here leaves it out.';
 const SPEED_POINT_TITLE = 'Put a point on the speed line at the playhead (R). It has the speed the line has there: '
   + 'drag it up or down on the timeline\'s speed lane, or set its speed here.';
 const SLOW_TITLE = 'Slow motion: play the picked range at half the speed it has, easing in and out. Without a range the whole clip plays at half its speed.';
@@ -59,6 +67,7 @@ export class EditTools {
   private flyBtn: HTMLButtonElement;
   private cameraKeyBtn: HTMLButtonElement;
   private fovKeyBtn: HTMLButtonElement;
+  private focusKeyBtn: HTMLButtonElement;
   /** One button per ready-made camera move. */
   private moveBtns: Record<CameraMoveKind, HTMLButtonElement>;
   private itemGroup: HTMLElement;
@@ -105,10 +114,11 @@ export class EditTools {
     this.flyBtn = vgButton('Fly camera', () => project.setFly(!project.fly), { small: true, title: FLY_TITLE });
     this.cameraKeyBtn = vgButton('Add camera key', () => { project.addCameraKey(); }, { small: true });
     this.fovKeyBtn = vgButton('Add field of view key', () => { project.addFovKey(); }, { small: true });
+    this.focusKeyBtn = vgButton('Add focus key', () => { project.addFocusKey(); }, { small: true, title: FOCUS_KEY_TITLE });
     const moveBtn = (kind: CameraMoveKind) => vgButton(MOVE_LABEL[kind], () => { project.addMove(kind); }, { small: true, title: MOVE_TITLE[kind] });
     this.moveBtns = { orbit: moveBtn('orbit'), follow: moveBtn('follow'), push: moveBtn('push'), victim: moveBtn('victim') };
     this.cameraGroup = vgGroup('Camera',
-      el('div.hl-row', null, this.flyBtn, this.cameraKeyBtn, this.fovKeyBtn),
+      el('div.hl-row', null, this.flyBtn, this.cameraKeyBtn, this.fovKeyBtn, this.focusKeyBtn),
       el('div.vg-label.hl-sub', null, 'Camera moves'),
       el('div.hl-row', null, ...MOVE_ORDER.map((kind) => this.moveBtns[kind])));
     this.itemTitle = el('div.vg-group-title');
@@ -180,6 +190,7 @@ export class EditTools {
     this.cameraKeyBtn.disabled = off || !p.fly || playing;
     this.cameraKeyBtn.title = p.fly ? CAMERA_KEY_TITLE : `Turn on the fly camera first (F). ${CAMERA_KEY_TITLE}`;
     this.fovKeyBtn.disabled = off || p.fly;
+    this.focusKeyBtn.disabled = off;
     this.fovKeyBtn.title = p.fly ? `For the first person view: turn off the fly camera first (F). ${FOV_KEY_TITLE}` : FOV_KEY_TITLE;
   }
 
@@ -416,6 +427,8 @@ export class EditTools {
       case 'fov': body.push(...this.keySettings(item, e)); break;
       case 'hud': body.push(...this.hudSettings(e)); break;
       case 'camera': body.push(...this.cameraSettings(item, h, e)); break;
+      case 'blur': body.push(...this.blurSettings(e)); break;
+      case 'focus': body.push(...this.focusSettings(item, h, e)); break;
     }
     const remove = vgButton('Remove effect', () => { p.removeEffect(item.id, e.id); },
       { small: true, title: 'Take this effect off the clip (Delete key on the timeline does the same)' });
@@ -474,7 +487,7 @@ export class EditTools {
    * The keys of a camera path or a field of view effect: the list (a click picks a key and goes to
    * it), and for the picked key its field of view and a button to take it out.
    */
-  private keySettings(item: MovieItem, e: KeyedEffect): HTMLElement[] {
+  private keySettings(item: MovieItem, e: Exclude<KeyedEffect, EffectOf<'focus'>>): HTMLElement[] {
     const p = this.project;
     const keys: (CameraKey | FovKey)[] = e.keys;
     const picked = p.sel?.kind === 'key' && p.sel.effect === e.id ? keys.find((k) => k.id === (p.sel as { key: string }).key) ?? null : null;
@@ -600,6 +613,104 @@ export class EditTools {
       ease('Ease out', 'out', rooms[1], 'How long the speed eases out of this point, on the way to the point after it. 0 is a straight ramp.'),
       el('div.hl-row.et-remove', null, vgButton('Remove point', () => { p.removeSpeedPoint(itemId, id); },
         { small: true, title: 'Take this point off the speed line (Delete key does the same)' })));
+  }
+
+  private blurSettings(e: EffectOf<'blur'>): HTMLElement[] {
+    const amount = this.slider('Amount', 0, 1, 0.05, e.shutter, (v) => `${Math.round(v * 100)}%`, (v) => { e.shutter = v; });
+    amount.title = SHUTTER_TITLE;
+    return [amount, el('div.vg-label-dim.hl-note', null, PAUSED_NOTE)];
+  }
+
+  /**
+   * The keys of a focus effect: the list (a click picks a key and goes to it), and for the picked
+   * key what it is on (a player or a distance), its strength and a button to take it out. The one
+   * key of an effect that has no other needs no picking.
+   */
+  private focusSettings(item: MovieItem, h: Highlight, e: EffectOf<'focus'>): HTMLElement[] {
+    const tl = this.app.timeline!;
+    const p = this.project;
+    const keys = e.keys;
+    const sel = p.sel?.kind === 'key' && p.sel.effect === e.id ? p.sel.key : null;
+    const picked = keys.find((k) => k.id === sel) ?? (keys.length === 1 ? keys[0] : null);
+    const rel = (t: number) => `${(Math.round((t - item.start) * 100) / 100 + 0).toFixed(2)} s`;
+    const name = (slot: number) => nameOfSlot(tl, slot, e.start);
+    const percent = (v: number) => `${Math.round(v * 100)}%`;
+    const list = el('div.vg-list.et-keys', null,
+      el('div.vg-list-header', null, el('span.et-key-n', null, 'Key'), el('span.et-key-time', null, 'Time'),
+        el('span.et-key-fov', null, 'Focus'), el('span.et-key-str', null, 'Strength')));
+    const onCells = new Map<string, HTMLElement>(), strengthCells = new Map<string, HTMLElement>();
+    keys.forEach((k, i) => {
+      const on = el('span.et-key-fov', null, focusAimText(k, name));
+      const strength = el('span.et-key-str', null, percent(k.strength));
+      onCells.set(k.id, on);
+      strengthCells.set(k.id, strength);
+      const row = el('div.vg-list-row', { title: 'Click to pick this key and go to it. Drag its diamond on the timeline to move it in time.' },
+        el('span.et-key-n', null, String(i + 1)), el('span.et-key-time', null, rel(k.time)), on, strength);
+      if (k === picked) row.classList.add('is-selected');
+      row.addEventListener('click', () => p.selectKey(item.id, e.id, k.id));
+      list.append(row);
+    });
+    const out: HTMLElement[] = [list];
+    if (!picked) {
+      out.push(el('div.vg-label-dim.hl-note', null, 'Pick a key to change it.'), el('div.vg-label-dim.hl-note', null, PAUSED_NOTE));
+      return out;
+    }
+    const key = picked;
+
+    // what it is on: the players killed in the clip first, then the clip's player, then the rest
+    const playing = tl.players.filter((pl) => pl.team === 'T' || pl.team === 'CT').map((pl) => pl.slot);
+    const slots = [...new Set([...victimsOf(h), h.slot, ...playing, ...(key.slot > 0 ? [key.slot] : [])])];
+    const options: [string, string][] = [['0', 'A distance'], ...slots.map((s) => [String(s), name(s)] as [string, string])];
+    const target = vgSelect(options, String(key.slot > 0 ? key.slot : 0), (v) => {
+      const slot = Number(v);
+      // from a player to a distance: start where that player is
+      const there = slot === 0 ? p.focusDistanceOf(item.id, key.slot, key.time) : null;
+      if (there !== null) key.distance = Math.round(clampFocusDistance(there));
+      key.slot = slot;
+      this.changed();
+    }, FOCUS_ON_TITLE);
+    out.push(this.field('Focus on', target));
+
+    if (key.slot > 0) {
+      const d = p.focusDistanceOf(item.id, key.slot, key.time);
+      if (d !== null) out.push(el('div.vg-label-dim.hl-note', null, `${name(key.slot)} is ${Math.round(d)} units from the camera at this key.`));
+    } else {
+      // the slider is even in the factor: near distances need the finer steps
+      const span = Math.log(FOCUS_MAX / FOCUS_MIN);
+      const toSlider = (d: number): number => Math.round((Math.log(d / FOCUS_MIN) / span) * 1000);
+      const slider = el('input.vg-slider', { type: 'range', min: 0, max: 1000, step: 1 });
+      const number = el('input.vg-input.et-fov', { type: 'number', min: FOCUS_MIN, max: FOCUS_MAX, step: 10, title: `${FOCUS_MIN} to ${FOCUS_MAX} units in front of the camera. A player is 72 units tall.` });
+      slider.value = String(toSlider(key.distance));
+      number.value = String(key.distance);
+      const set = (v: number, from: HTMLInputElement): void => {
+        const d = Math.round(clampFocusDistance(v));
+        if (from !== slider) slider.value = String(toSlider(d));
+        if (from !== number) number.value = String(d);
+        const cell = onCells.get(key.id);
+        if (cell) cell.textContent = focusAimText({ slot: 0, distance: d }, name);
+        if (key.distance === d) return;
+        key.distance = d;
+        this.edited(false);
+      };
+      slider.addEventListener('input', () => set(FOCUS_MIN * Math.exp((Number(slider.value) / 1000) * span), slider));
+      slider.addEventListener('change', () => p.commit());
+      number.addEventListener('input', () => { if (number.value !== '' && Number(number.value) > 0) set(Number(number.value), number); });
+      number.addEventListener('change', () => { number.value = String(key.distance); p.commit(); });
+      out.push(el('div.hl-field.et-fov-field', null, el('label', null, 'Distance'), slider, number));
+    }
+
+    const strength = this.slider('Strength', 0, 1, 0.05, key.strength, percent, (v) => {
+      key.strength = v;
+      const cell = strengthCells.get(key.id);
+      if (cell) cell.textContent = percent(v);
+    });
+    strength.title = FOCUS_STRENGTH_TITLE;
+    out.push(strength, el('div.vg-label-dim.hl-note', null, PAUSED_NOTE));
+    if (keys.length > 1) {
+      out.push(el('div.hl-row.et-remove', null, vgButton('Remove key', () => { p.removeKey(item.id, e.id, key.id); },
+        { small: true, title: 'Take this key out (Delete key does the same)' })));
+    }
+    return out;
   }
 
   private hudSettings(e: EffectOf<'hud'>): HTMLElement[] {

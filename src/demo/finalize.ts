@@ -730,10 +730,17 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
       const r = realSlot(entity, s.time);
       if (r) { entity = r; soundsReassigned++; }
     }
-    return {
-      time: s.time, entity, channel: s.channel, sample: s.sample, volume: s.volume, attenuation: s.attenuation,
-      pitch: s.pitch, origin: s.origin, stop: s.stop, local: s.local,
+    const ev: SoundEvent = {
+      // the map's sounds that came while it loaded play from the first moment of the demo
+      time: Number.isFinite(s.time) ? s.time : t0, entity, channel: s.channel, sample: s.sample, volume: s.volume,
+      attenuation: s.attenuation, pitch: s.pitch, origin: s.origin, stop: s.stop, local: s.local,
     };
+    if (s.ambient) {
+      ev.ambient = true;
+      if (s.changeVolume) ev.changeVolume = true;
+      if (s.changePitch) ev.changePitch = true;
+    }
+    return ev;
   });
   sounds.sort((a, b) => a.time - b.time);
   const effects: EffectEvent[] = [];

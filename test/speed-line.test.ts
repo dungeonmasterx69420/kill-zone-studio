@@ -626,7 +626,7 @@ test('a project saved by 1.3 gets its speed effects as speed lines, once; the re
   assert.equal(hasOldSpeed(raw.movie.items[0].effects), true);
   const p = checkProject(raw)!;
   assert.equal(JSON.stringify(raw), before, 'the record as 1.3 wrote it is not touched (it goes to the backup)');
-  assert.equal(p.version, 5);
+  assert.equal(p.version, 6);
   const [first, second] = p.movie.items;
   assert.deepEqual(first.effects, [xray], 'the other effects stay as they are');
   assert.deepEqual(first.speed!.points.map((x) => [x.time, x.speed]), [[103, 1], [103.3, 0.25], [106.7, 0.25], [107, 1], [108, 1], [108, 2], [109, 2], [109, 1]]);
@@ -636,7 +636,7 @@ test('a project saved by 1.3 gets its speed effects as speed lines, once; the re
   assert.deepEqual(p.movie.markers, raw.movie.markers);
   assert.equal(p.drafts.c[0].effects.length, 0);
   assert.equal(p.drafts.c[0].speed!.points.length, 4);
-  // saved again it is version 5: nothing left to convert, and reading it changes nothing
+  // saved again it is today's version: nothing left to convert, and reading it changes nothing
   const saved = JSON.parse(JSON.stringify(p));
   assert.equal(needsUpgrade(saved), false);
   assert.equal(backupDbFor(saved), null);
@@ -659,7 +659,7 @@ test('edits of 1.x with speed effects end up as speed lines, piece by piece', ()
     edits: { a: { start: 97, end: 106, cuts: [101], removed: [], effects: [old(99, 104, 0.5, 0.2)] } },
   };
   const p = convertOldRecord(record, [a], 0, 900);
-  assert.equal(p.version, 5);
+  assert.equal(p.version, 6);
   assert.deepEqual(p.movie.items.map((it) => [it.start, it.end, it.effects.length]), [[97, 101, 0], [101, 106, 0]]);
   const [first, second] = p.movie.items;
   // both pieces have the whole effect as their line, and play their part of it as long as before

@@ -139,7 +139,7 @@ export function anglesFromQuat(q: Quat): Vec3 {
  * Slopes of a monotone cubic through (x[i], y[i]) (Fritsch and Butland), with both ends at rest.
  * The curve never leaves the range of the two values it is between.
  */
-function restSlopes(x: number[], y: number[]): number[] {
+export function restSlopes(x: number[], y: number[]): number[] {
   const n = x.length;
   const m = new Array<number>(n).fill(0);
   for (let i = 1; i + 1 < n; i++) {
@@ -153,13 +153,13 @@ function restSlopes(x: number[], y: number[]): number[] {
 }
 
 /** Cubic Hermite from y0 to y1 over a step of h, with slopes m0 and m1, at fraction f. */
-function hermite(y0: number, y1: number, m0: number, m1: number, h: number, f: number): number {
+export function hermite(y0: number, y1: number, m0: number, m1: number, h: number, f: number): number {
   const f2 = f * f, f3 = f2 * f;
   return (2 * f3 - 3 * f2 + 1) * y0 + (f3 - 2 * f2 + f) * h * m0 + (-2 * f3 + 3 * f2) * y1 + (f3 - f2) * h * m1;
 }
 
 /** Index i of the step [x[i], x[i + 1]] that holds t (x has at least two entries). */
-function stepAt(x: number[], t: number): number {
+export function stepAt(x: number[], t: number): number {
   let lo = 0, hi = x.length - 2;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;

@@ -67,7 +67,8 @@ export type GameMsg =
   | { t: number; k: 'resethud' }
   | { t: number; k: 'roundtime'; seconds: number }
   | { t: number; k: 'textmsg'; dest: number; text: string[] }
-  | { t: number; k: 'sendaudio'; sender: number; code: string }
+  | { t: number; k: 'sendaudio'; sender: number; code: string; pitch: number }
+  | { t: number; k: 'showmenu'; slots: number; seconds: number }
   | { t: number; k: 'bombdrop'; origin: [number, number, number]; planted: number }
   | { t: number; k: 'bombpickup' }
   /** start: BarTime2's share already done, in percent */
@@ -160,7 +161,15 @@ export interface RawShot {
 /** Event script -> the args flag that tells the silencer state (the game's weapon code:
  *  m4a1 fires with bparam1 = silenced, usp with bparam1 = empty clip and bparam2 = silenced). */
 const SILENCER_PARAM: Record<string, 'bparam1' | 'bparam2'> = { 'events/m4a1.sc': 'bparam1', 'events/usp.sc': 'bparam2' };
-export interface RawSound { time: number; entity: number; channel: number; sample: string; volume: number; attenuation: number; pitch: number; origin: [number, number, number] | null; stop: boolean; local: boolean }
+export interface RawSound {
+  time: number; entity: number; channel: number; sample: string; volume: number; attenuation: number; pitch: number;
+  origin: [number, number, number] | null; stop: boolean; local: boolean;
+  /** svc_spawnstaticsound: a sound of the map itself (ambient_generic). time is -Infinity when it came while loading. */
+  ambient?: boolean;
+  /** Ambient only: this message changes the volume / the pitch of the sound that is playing. */
+  changeVolume?: boolean;
+  changePitch?: boolean;
+}
 export interface RawEffect { time: number; type: string; origin: [number, number, number]; end?: [number, number, number]; slot?: number; data?: Record<string, number | string> }
 
 export interface RawDemo {
@@ -198,6 +207,10 @@ export interface RawDemo {
   pings: [number, number, number][];
   /** The recorder's scoreboard key going down and up ("+showscores" / "-showscores" command frames). */
   scoreKeys: { time: number; down: boolean }[];
+  /** The recorder's key commands that drive the weapon menu of the HUD ("slot2", "+attack", "cancelselect", ...). */
+  menuKeys: { time: number; command: string }[];
+  /** Which weapons the recorder carried (one bit per weapon id, from the client data), changes only. */
+  ownWeaponBits: [number, number][];
   errors: number;
   issues: ParseIssue[];
   userMsgErrors: number;
@@ -294,14 +307,18 @@ class EventFieldMap {
   }
 }
 
+/** Key commands the HUD's weapon menu reacts to. */
+const MENU_KEYS = /^(slot(10|[1-9])|\+attack|cancelselect|invnext|invprev)$/i;
+
 class ClientFieldMap {
-  fov: number; iuser1: number; iuser2: number; health: number; viewmodel: number; weaponId: number; flags: number;
+  fov: number; iuser1: number; iuser2: number; health: number; viewmodel: number; weaponId: number; flags: number; weapons: number;
   ox: number; oy: number; oz: number;
   constructor(d: DeltaDesc) {
     this.ox = d.index('origin[0]'); this.oy = d.index('origin[1]'); this.oz = d.index('origin[2]');
     this.fov = d.index('fov'); this.iuser1 = d.index('iuser1'); this.iuser2 = d.index('iuser2');
     this.health = d.index('health'); this.viewmodel = d.index('viewmodel'); this.weaponId = d.index('m_iId');
     this.flags = d.index('flags');
+    this.weapons = d.has('weapons') ? d.index('weapons') : -1;
   }
 }
 
@@ -405,6 +422,9 @@ export class DemoParser {
   protected pings: RawDemo['pings'] = [];
   protected lastPing: number[] = [];
   protected scoreKeys: RawDemo['scoreKeys'] = [];
+  protected menuKeys: RawDemo['menuKeys'] = [];
+  protected ownWeaponBits: RawDemo['ownWeaponBits'] = [];
+  protected lastWeaponBits = -1;
   protected errors = 0;
   protected issues: ParseIssue[] = [];
   protected userMsgErrors = 0;
@@ -852,7 +872,7 @@ export class DemoParser {
           case 25: m.u8(); break;
           case 26: m.str(); break;
           case 27: case 28: case 30: case 42: break;
-          case 29: m.skip(14); break;
+          case 29: this.svcSpawnStaticSound(time); break;
           case 31: m.str(); break;
           case 32: m.skip(2); break;
           case 33: { m.str(); const n = m.u8(); for (let i = 0; i < n; i++) m.str(); break; }
@@ -972,10 +992,14 @@ export class DemoParser {
     m.endBits();
   }
 
-  /** A command frame of the demo (what the recorder's keys ran): only the scoreboard key is kept. */
+  /** A command frame of the demo (what the recorder's keys ran): the scoreboard key and the keys
+   *  of the weapon menu are kept. */
   protected ownCommand(q: number, time: number): void {
     if (!this.inPlayback) return;
     const b = this.b;
+    let key = '';
+    for (let i = q; i < q + 16 && b[i] > 0x20; i++) key += String.fromCharCode(b[i]);
+    if (MENU_KEYS.test(key)) this.menuKeys.push({ time, command: key.toLowerCase() });
     // "+showscores" / "-showscores", possibly with the key number the game adds after a space
     const sign = b[q];
     if (sign !== 0x2b && sign !== 0x2d) return;
@@ -1093,10 +1117,19 @@ export class DemoParser {
         msgs.push({ t, k: 'textmsg', dest, text });
         break;
       }
+      case 'ShowMenu': {
+        // a text menu: which number keys it takes and for how long (0 or less = until answered)
+        const slots = m.u16();
+        const seconds = m.i8();
+        msgs.push({ t, k: 'showmenu', slots, seconds });
+        break;
+      }
       case 'SendAudio': {
         const sender = m.u8();
         const code = m.str();
-        msgs.push({ t, k: 'sendaudio', sender, code });
+        // the pitch came with a later version of the game; older servers end the message at the text
+        const pitch = m.left() >= 2 ? m.i16() : 100;
+        msgs.push({ t, k: 'sendaudio', sender, code, pitch: pitch > 0 ? pitch : 100 });
         break;
       }
       case 'SayText': {
@@ -1288,6 +1321,10 @@ export class DemoParser {
       pv.cdx[fi] = rec[cf.ox]; pv.cdy[fi] = rec[cf.oy]; pv.cdz[fi] = rec[cf.oz];
       const fov = rec[cf.fov];
       pv.fov[fi] = fov > 0 ? fov : this.lastOwnFov;
+      if (cf.weapons >= 0) {
+        const bits = rec[cf.weapons] >>> 0;
+        if (bits !== this.lastWeaponBits) { this.lastWeaponBits = bits; this.ownWeaponBits.push([this.frameTimeNow, bits]); }
+      }
     }
   }
 
@@ -1706,8 +1743,10 @@ export class DemoParser {
     let sample = cstr(this.b, q + 8, sl).toLowerCase().replace(/\\/g, '/');
     if (sample.startsWith('sound/')) sample = sample.substring(6);
     const r = q + 8 + sl;
-    const attenuation = dv.getFloat32(r, true);
-    const volume = dv.getFloat32(r + 4, true);
+    // volume first, then attenuation: a footstep reads 0.5 and 0.8 here, the numbers the server sends
+    // for everybody else's steps
+    const volume = dv.getFloat32(r, true);
+    const attenuation = dv.getFloat32(r + 4, true);
     const flags = dv.getInt32(r + 8, true);
     const pitch = dv.getInt32(r + 12, true);
     this.soundsOut.push({ time, entity: this.recorderSlot, channel, sample, volume, attenuation, pitch, origin: null, stop: (flags & 32) !== 0, local: true });
@@ -1731,6 +1770,28 @@ export class DemoParser {
     this.soundsOut.push({
       time, entity, channel, sample: sample.startsWith('sound/') ? sample.substring(6) : sample,
       volume, attenuation, pitch, origin: [o[0], o[1], o[2]], stop: (flags & 32) !== 0, local: false,
+    });
+  }
+
+  /**
+   * svc_spawnstaticsound: the map's own sounds (ambient_generic): wind, machines, birds. Those that
+   * play from the start of the map come while loading, the ones a button or a trigger switches
+   * come during play. Flags: 16 sentence, 32 stop, 64 change volume, 128 change pitch.
+   */
+  protected svcSpawnStaticSound(time: number): void {
+    const m = this.m;
+    const o: [number, number, number] = [m.coord(), m.coord(), m.coord()];
+    const index = m.i16() & 0xffff;
+    const volume = m.u8() / 255;
+    const attenuation = m.u8() / 64;
+    const entity = m.i16() & 0xffff;
+    const pitch = m.u8();
+    const flags = m.u8();
+    const sample = flags & 16 ? `!${index}` : (this.sounds[index] ?? `#${index}`);
+    this.soundsOut.push({
+      time: this.inPlayback ? time : -Infinity, entity, channel: 6, sample: sample.startsWith('sound/') ? sample.substring(6) : sample,
+      volume, attenuation, pitch: pitch || 100, origin: o, stop: (flags & 32) !== 0, local: false, ambient: true,
+      changeVolume: (flags & 64) !== 0, changePitch: (flags & 128) !== 0,
     });
   }
 
@@ -1882,6 +1943,8 @@ export class DemoParser {
       corpses: this.corpses,
       pings: this.pings,
       scoreKeys: this.scoreKeys,
+      menuKeys: this.menuKeys,
+      ownWeaponBits: this.ownWeaponBits,
       errors: this.errors,
       issues: this.issues,
       userMsgErrors: this.userMsgErrors,

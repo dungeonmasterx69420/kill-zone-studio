@@ -4,6 +4,63 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Motion blur on the Edit screen, as a camera makes it. Every frame of the video is the average
+  of up to 64 moments of the demo, the way people record the game at 1000 frames a second and
+  blend it down, so fast turns smear and what stands still stays sharp. One slider, Amount, sets
+  how long the shutter is open: 50% is the look of a film camera, 100% the most blur. It follows
+  the speed line (slow motion blurs less, as it would through a camera), and the HUD is never
+  blurred.
+- Focus on the Edit screen: real depth of field. A player or a fixed distance is in focus and
+  things nearer and farther blur as through a lens, also behind smoke and glass and with the x-ray
+  on. Locked on a player, the focus follows their head. Focus keys pull it from one player or
+  distance to another, easing in and out: G or "Add focus key" puts a key at the playhead, a
+  double click on the Focus lane puts one at the mouse, and each key has its own strength. The
+  weapon in hand stays sharp.
+- Both are effects with a lane of their own on the timeline: add them to the picked clip or to a
+  range like x-ray and HUD, drag them to move and resize them, and they go with their clip.
+- While the movie is paused, the frame under the playhead is drawn the way the export will make
+  it: first as before, then it sharpens up over a few moments. Playback on the Edit screen leaves
+  motion blur and focus out so that it keeps up.
+- "Blur quality" on the Export screen: Fast, Good or Best (16, 32 or 64 pictures a frame). More is
+  smoother and takes longer. Only frames with motion blur or focus take longer to export: 10
+  seconds of video with both took about 40 seconds at Good on the development PC, against 3
+  seconds without, and motion blur alone about 18 seconds.
+- The sounds your own weapon makes while its animation plays, in your own recordings: magazine out
+  and in and the bolt on a reload, the bolt of the AWP after a shot, the clicks of
+  the C4 keypad while planting, the pin of a grenade, the slide and the silencer. The game makes
+  these itself from the weapon model, so a demo holds no sound for them and the Studio played
+  none.
+- The sound of the weapon menu: the short tone on every number key that changes weapon, the step
+  and the confirm sound when a row holds several weapons. It follows your own hud_fastswitch
+  setting, as the game does when it plays the demo.
+- Every radio call of your team ("Fire in the hole!", "Enemy spotted", "Roger that"). Until now
+  only the lines at the start and the end of a round and the bomb lines were played, and the line
+  at the start of a round was a guess.
+- The map's own sounds: crickets on de_nuke, wind, machines. They loop as in the game and are
+  picked up in the middle wherever playback or a clip starts.
+
+### Changed
+
+- Edits are saved in a new version, because 1.5 does not know motion blur and focus. An edit made
+  in 1.5 opens unchanged, and the data as 1.5 saved it is left on the PC as a backup.
+
+### Fixed
+
+- The beeps of the planted bomb were cut short by bullet impacts and by each other, and the long
+  beep before the explosion ended early. They now ring out as in the game.
+- Your own footsteps were louder than everybody else's. The Studio read their volume and their
+  reach the wrong way round.
+- In an exported video the sound stayed at your body after you died. It now goes with the picture
+  to the team mate you watch, so their shots are heard and shots near your body are not.
+- A sound that the server stops by name no longer stops other sounds on the same channel.
+- At the start of a new round the Studio played your team mates picking up their weapons at the
+  spawn while you were still somewhere else. The game never starts a sound that is out of earshot
+  at the moment it begins, and now the Studio does not either.
+
 ## [1.5.0] - 2026-12-14
 
 ### Added

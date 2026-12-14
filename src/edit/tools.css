@@ -22,11 +22,12 @@
 .et-panel .et-remove { margin-top: 6px; }
 .et-panel .et-foot { margin-top: 8px; }
 
-/* the keys of a camera path or a field of view effect */
+/* the keys of a camera path, a field of view effect or a focus effect */
 .et-keys { max-height: 150px; overflow-y: auto; margin-top: 6px; }
 .et-keys .et-key-n { flex: none; width: 34px; }
 .et-keys .et-key-time { flex: none; width: 64px; }
 .et-keys .et-key-fov { flex: 1 1 auto; }
+.et-keys .et-key-str { flex: none; width: 58px; text-align: right; }
 .et-panel .et-fov-field > label { width: 74px; }
 .et-panel .et-fov { flex: none; width: 54px; height: 20px; font-variant-numeric: tabular-nums; }
 

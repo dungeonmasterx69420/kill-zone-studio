@@ -1,5 +1,6 @@
 // Exporter: renders every output frame of a RenderJob through the same compositor as the preview
-// and makes the MP4 in the page. Video: WebCodecs VideoEncoder (H.264, hardware when the machine has it).
+// (frames with motion blur or depth of field are averaged from all their samples) and makes the
+// MP4 in the page. Video: WebCodecs VideoEncoder (H.264, hardware when the machine has it).
 // Sound: the job's offline game sound mix encoded with AudioEncoder (AAC-LC 48 kHz stereo 192 kbit/s).
 // ./mp4/mux.ts writes the MP4 and ./mp4/upload.ts streams it to the local server as it is made,
 // which writes it into StudioConfig.outputDir, so long videos do not sit in memory.
@@ -290,7 +291,7 @@ async function exportInPage(
   const tl = app.timeline!;
   const { fps } = job.output;
   const width = choice.config.width, height = choice.config.height;
-  const source = createJobSource(job, app, { pixelRatio: 1 });
+  const source = createJobSource(job, app, { pixelRatio: 1, blend: () => 'full' });
   const t0 = performance.now();
   let id: string | null = null;
   let finished = false;
@@ -432,7 +433,7 @@ async function exportWithFfmpeg(
 ): Promise<ExportResult> {
   const tl = app.timeline!;
   const { width, height, fps, crf } = job.output;
-  const source = createJobSource(job, app, { pixelRatio: 1 });
+  const source = createJobSource(job, app, { pixelRatio: 1, blend: () => 'full' });
   const frames = Math.max(1, Math.round(source.duration * fps));
   if (source.duration <= 0) { source.dispose(); throw new Error('There is nothing to export: every clip is empty.'); }
   if (signal?.aborted) { source.dispose(); throw abortError(); }

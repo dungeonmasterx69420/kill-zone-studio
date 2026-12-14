@@ -42,30 +42,31 @@ from them, with optional editing tools. It looks like CS 1.6's own menus (VGUI2 
   - Edit (`src/edit/`): the movie timeline (`timeline.ts`) shows the kept clips one after another
     in movie time. It is magnetic: positions come from the render plan, so after a split, trim,
     delete or reorder everything closes up, and an item's effects and markers move with it. Under
-    the clips, one lane per effect type (camera, field of view, x-ray, HUD) and the speed lane with
-    each clip's speed line; between clips, the transition into each (hard cut by default,
+    the clips, one lane per effect type (camera, field of view, focus, motion blur, x-ray, HUD) and
+    the speed lane with each clip's speed line; between clips, the transition into each (hard cut by default,
     crossfade, fade to black, whip pan, zoom punch, glitch). Kills, deaths and bomb moments of each
     clip's player are marked. The right column (`tools.ts`) has the order of the clips, the camera
-    tools (the fly camera, a camera key or a field of view key at the playhead, and the ready-made
-    camera moves), the effects of the picked clip and their settings, and its speed line. Camera
-    paths are drawn in the 3D view (`pathview.ts`); see "Camera paths and field of view",
-    "Ready-made camera moves" and "The speed line" below.
+    tools (the fly camera, a camera key, a field of view key or a focus key at the playhead, and
+    the ready-made camera moves), the effects of the picked clip and their settings, and its speed
+    line. Camera paths are drawn in the 3D view (`pathview.ts`); see "Camera paths and field of
+    view", "Ready-made camera moves", "The speed line" and "Motion blur and depth of field" below.
   - Export (`src/export/`): what is exported (the movie, or one clip by itself), format, size,
-    frame rate and the export.
+    frame rate, blur quality and the export.
   - Data (`types.ts`): a `Highlight` is a clip with its rough cut; a `MovieItem` is a continuous
     demo range of one clip on the timeline with its effects, its speed line and the transition
     into it; splitting an item makes two. Edits are data, changed by the pure functions of `edit.ts`, saved per demo
     in IndexedDB (`store.ts`, database "kzds-projects") and only rendered at export. Every change
     can be undone (`Project.undo`). Edits saved by 1.x (database "kzds-highlights", the edit on
     the highlight) are converted when the demo is opened (`convert.ts`) and the old database is
-    never written, so it stays as a backup. Records are version 5 since 1.5 (a camera effect can
-    be an orbit or a follow camera). Projects saved by 1.2 (record version 2) had zoom effects and
+    never written, so it stays as a backup. Records are version 6 since 1.6 (an item can have
+    motion blur and focus effects). Projects saved by 1.2 (record version 2) had zoom effects and
     still free cameras, and those of 1.2 and 1.3 (record version 3) had speed effects in place of
     the speed line; they are brought up to date when read. A project saved by 1.4 (record version
-    4) is read as it is. Each is saved at once as version 5, so it happens once, and the record as
-    the old version wrote it is copied first to the database "kzds-projects-1.2" (a version 2
-    record), "kzds-projects-1.3" (a version 3 record) or "kzds-projects-1.4" (a version 4 record),
-    which the program never reads.
+    4) or 1.5 (record version 5) is read as it is. Each is saved at once as version 6, so it
+    happens once, and the record as the old version wrote it is copied first to the database
+    "kzds-projects-1.2" (a version 2 record), "kzds-projects-1.3" (a version 3 record),
+    "kzds-projects-1.4" (a version 4 record) or "kzds-projects-1.5" (a version 5 record), which the
+    program never reads.
 - Export to MP4 (H.264 + AAC) in the page: `src/clips/plan.ts` turns a render job (the movie's items)
   into output frames, `src/clips/compositor.ts` draws them (also the
   preview in the main view), WebCodecs encodes, `src/clips/mp4/` writes the MP4 and streams it to
@@ -135,6 +136,8 @@ src/clips/      render and export engine
   src/clips/campath.ts    camera paths and field of view keys: the camera at a demo time
   src/clips/moves.ts      ready-made camera moves: the orbit and follow cameras at a demo time
   src/clips/speed.ts      the speed line: the speed at a demo time, demo time <-> video time
+  src/clips/blur.ts       motion blur and depth of field: the pictures a frame is averaged from
+  src/clips/focus.ts      depth of field: the focus at a demo time, the lens
   src/clips/mp4/          MP4 writer, WebCodecs encoders, upload to /api/export/file/*
 tools/          node scripts (parse-demo.ts, detect-highlights.ts, map checks, make-icon.py)
 test/           unit tests (*.test.ts, run with npm test) and browser test pages (served by Vite at /test/...)
@@ -379,6 +382,109 @@ item comes out as long as it was to within a millisecond. Where the old plan can
 way (the ramps of two overlapping effects crossing each other) the line repeats the old steps one
 by one, with many points but exactly the old speed at every moment.
 
+## Motion blur and depth of field
+
+Two effects of a movie item, both made the same way: a frame that has one is not one picture of
+the demo but the average of several (the samples), each drawn in full by the viewer. That is what
+people do with the game itself (record at 1000 frames a second and blend down), and it is right
+for everything in the picture by construction: see-through things like smoke and glass, the
+x-ray, and the edge of a sharp thing in front of a blurred one. A blur worked out afterwards from
+a depth picture gets none of those right, and smoke least of all, since the game draws it as flat
+pictures that have no depth.
+
+- Motion blur (`{ type: 'blur', shutter }`): `shutter` is the share of the frame time the shutter
+  is open (0.5 = the 180 degree shutter of a film camera, 1 = the whole frame, 0 = off). Each
+  sample is a moment inside that time before the frame's own. The moment is counted in video time
+  (`sampleTime` in `src/clips/blur.ts`) and taken through the render plan like any video time
+  (`JobPlan.sampleLayer`), so the demo time between samples follows the speed line: at 0.25x a
+  frame blurs a quarter of the demo time it blurs at normal speed, as a camera filming the slowed
+  scene would. A sample is a whole layer of its own moment: the camera of a path or a move, the
+  field of view, the x-ray and the place of a player in focus all move with it. Samples stay
+  inside their item, and they do not reach back past a switch of camera inside the item
+  (`PlannedPiece.cameraSince`), so a cut stays a cut.
+- Depth of field (`{ type: 'focus', keys }`): a key is a demo time with what is in focus (`slot`: a
+  player, whose head the focus follows; 0: `distance` units in front of the camera) and a
+  `strength` (0 to 1). `src/clips/focus.ts` gives the focus at a demo time: on each key's target
+  at its time, pulled from one target to the next in between (a cubic at rest at both keys, even
+  in 1 / distance as on a real lens, with both targets read at the frame's own time), the strength
+  eased through the keys like a field of view. Unlike a field of view effect a focus effect keeps
+  the span it was given: its first key holds from its start and its last to its end, so "on this
+  player, then pull to that one" is two keys. The planner looks the players up through the same
+  `MoveWorld` as the camera moves and hands the viewer the targets as places (`FocusSpec`); the
+  viewer, which knows where the camera really is, takes the depth of the target along the way the
+  camera looks as the focus distance (`focusDepth`), so the target is sharp wherever it is in the
+  picture.
+- The lens: each sample is drawn from a point of a disc around the camera, and its picture is
+  sheared so that the plane at the focus distance does not move (`lensShift`, applied in
+  `Viewer.applyLens`: the camera moves along its own right and up, and the projection's third
+  column takes the shear). Averaged, a thing at the focus distance is sharp and a thing at depth z
+  is spread over a circle of radius lens * |1/z - 1/focus| times the focal length. The disc's
+  radius (`lensRadius`) is the one that blurs far things by 2 % of the picture height at full
+  strength, whatever the focus distance and the field of view, but never more than 8 units
+  (`LENS_MAX`). That limit is a quarter of a player's width: a wider lens sees round a player in
+  front of the focus, who then fades away instead of going soft. So with the focus far away the
+  background blurs less than with a near focus, as with a real camera. Next to a wall a sample's
+  camera stops 5 units in front of it (`lensRoom`, a trace through the map), so no sample looks
+  out of a wall.
+- The weapon in hand is not put through the lens. A real lens would smear a thing 20 units from it
+  over half the picture, and in first person the weapon is the one thing that has to stay
+  readable; it is drawn from the middle of the lens in every sample and stays sharp. It does get
+  motion blur, from its own animation. The HUD gets neither: the samples are averaged first and
+  the HUD is drawn once on the result.
+
+The samples (`blurSamples`): the shutter time is cut into as many steps as there are samples and
+each is used once, so with the shutter fully open the samples of neighbouring frames follow each
+other evenly; the lens points are a sunflower, moved so that its middle is the middle of the
+lens. Every frame uses the same ones, so nothing shimmers. They are drawn in an order (moments in
+bit-reversed order, lens points from the middle outwards) in which any first few cover both the
+shutter time and the lens.
+
+How many: the Export screen's "Blur quality" is the count for a frame with depth of field (16, 32
+or 64; `RenderJob.output.samples`), because the lens has to be covered whatever is in the picture.
+A frame with motion blur alone takes as many as the picture moves while the shutter is open, one
+per two pixels at 720 lines, at least 8 and at most the count (`motionSamples`; the compositor
+compares the camera at both ends of the shutter time, through a scope too). Most frames of a clip
+hardly move, so this is what keeps an export with motion blur fast. Frames with neither effect
+are drawn once, as always.
+
+The viewer does the averaging (`ViewerApi.blend`, `src/render/viewer.ts`): each sample is drawn
+onto the canvas as any frame, copied into a texture and added to a 32 bit float texture; the sum
+divided by the count is drawn back onto the canvas. A sum in floats gives every sample its full
+weight however many there are, which mixing 8 bit pictures one over the other does not. The
+samples are mixed as the picture's own values (gamma space), as frame blending of recorded frames
+does. `RenderOptions.frameTime` tells the viewer how long a frame of the video is, so a muzzle
+flash (which the game shows for one drawn frame) lasts one frame of the video however many
+samples that frame is made of. Samples that differ only in their point of the lens (depth of
+field without motion blur) show the same scene: after the first the viewer leaves the scene as it
+is and only moves the camera.
+
+Three ways to draw (`BlendMode` in `src/clips/compositor.ts`): an export draws every sample of
+every frame; playback draws one picture per frame without either effect, because it has to keep
+up; the paused preview draws that one picture when a frame is first shown (so scrubbing costs
+what it did) and then adds samples for 24 ms per screen refresh, showing the average as it grows,
+until all are in. It then holds the finished picture and only redraws the HUD on it. A seek is a
+new frame and an edit a new source, so both start it again. The paused frame ends as exactly the
+picture the export makes, at the size of the view. The fly camera's view has neither effect.
+
+What it costs, measured on the development PC (10 seconds of 1280x720 at 60 frames a second, one
+first person clip with a lot of movement; a 1920x1080 export took the same time, the work is in
+filling the scene, not in the pixels):
+
+| | Fast (16) | Good (32) | Best (64) |
+|---|---|---|---|
+| No motion blur or focus | 3 s | 3 s | 3 s |
+| Motion blur 50 % | 13 s | 18 s | 20 s |
+| Motion blur 100 % | | 25 s | |
+| Focus | | 26 s | |
+| Motion blur 50 % and focus | 26 s | 40 s | 91 s |
+
+On the Edit screen both are range effects with a lane each. Motion blur has one slider (Amount).
+A focus effect shows a diamond per key; G or "Add focus key" puts a key at the playhead with the
+target and strength the focus has there, a double click on the Focus lane does the same at the
+mouse, and the key's settings pick the player or the distance and the strength. A new focus
+effect starts on the player killed first in its range (on the clip's own player under a path or
+a move camera), at a fixed distance when nobody was killed.
+
 ## Other players between updates
 
 What the game's client adds when it draws another player, and where the Studio does the same.
@@ -498,6 +604,22 @@ material sound of every bullet that lands (`EV_HLDM_PlayTextureSound`: concrete 
 `player/pl_step1-2`, wood `debris/wood1-3`, ...) and a ricochet for every second one on average,
 the bounces of shells and broken pieces (`CL_TempEntPlaySound`), and the `weapons/explode3-5`
 bang of `TE_EXPLOSION`. The flesh sound is played only when blood was sent near the bullet's end.
+
+The recorder's own sounds the demo holds no sound for (`src/audio/ownsounds.ts`, also added while
+preloading). The weapon in hand: event 5004 of the weapon model's sequences, placed from the
+demo's weapon animation frames as `R_StudioClientEvents` does it (frame / fps after the animation
+started, dropped when another animation took over first or the weapon is not drawn). The weapon
+menu of the HUD: the tones of `WeaponsResource::SelectSlot` and `CHudAmmo::Think`, replayed from
+the demo's command frames (`slotN`, `+attack`, `cancelselect`) with the weapons carried (client
+data `weapons`), the text menus that take the number keys (`ShowMenu`) and the viewer's
+`hud_fastswitch`. Radio: every `SendAudio` message as the line or file it names.
+
+The map's sounds (`svc_spawnstaticsound`, ambient_generic) are ordinary entries of the sound
+list; the ones that came while the map loaded start with the demo. A file with a loop point
+plays until the server stops it, so `GameAudio` keeps the stretch each loop plays and joins it
+in progress when playback or an export starts in the middle. Channel rule (`silences` in
+`catalog.ts`): a new sound replaces the one on its entity and channel, except on `CHAN_AUTO` and
+`CHAN_STATIC`; a stop ends only the file it names.
 
 Random rolls are hashed from the event's index, never `Math.random`, so a frame is the same
 every time. Not drawn: the flashlight (`EF_DIMLIGHT`), `TE_ELIGHT`, decals lit by dynamic lights,

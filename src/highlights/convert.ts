@@ -474,7 +474,7 @@ function isRaw(d: DraftItem[], start: number, end: number): boolean {
  */
 export function convertOldRecord(old: OldSavedHighlights, detected: Highlight[], min: number, max: number): SavedProject {
   const out: SavedProject = {
-    version: 5,
+    version: 6,
     fileName: old.fileName,
     endTime: old.endTime,
     trims: {},

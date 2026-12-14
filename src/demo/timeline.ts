@@ -654,6 +654,23 @@ export class Timeline implements DemoTimeline {
   get progressBars(): readonly ProgressBarEvent[] { return this.data.hudExtra?.progressBars ?? NO_EVENTS; }
   get damages(): readonly DamageEvent[] { return this.data.hudExtra?.damages ?? NO_EVENTS; }
   get hints(): readonly HudHintEvent[] { return this.data.hudExtra?.hints ?? NO_EVENTS; }
+  get audioMessages(): readonly AudioMessageEvent[] { return this.data.hudExtra?.audioMessages ?? NO_EVENTS; }
+  get weaponMenu(): WeaponMenuData | undefined { return this.data.hudExtra?.weaponMenu; }
+
+  private ownAnims: { time: number; sequence: number }[] | null = null;
+  get ownWeaponAnims(): readonly { time: number; sequence: number }[] {
+    if (!this.ownAnims) {
+      const wa = this.data.weaponAnim;
+      this.ownAnims = Array.from(wa.t, (time, i) => ({ time, sequence: wa.seq[i] }));
+    }
+    return this.ownAnims;
+  }
+
+  recorderViewAt(time: number): PovState | null {
+    if (this.n === 0) return null;
+    const { f, f1, a } = this.frameAt(time);
+    return this.povAt(time, f, f1, a);
+  }
   get scoreboardSpans(): readonly { from: number; to: number }[] { return this.data.hudExtra?.scoreboardSpans ?? NO_EVENTS; }
   get spectatorUpdates(): readonly SpectatorUpdateEvent[] { return this.data.hudExtra?.spectatorUpdates ?? NO_EVENTS; }
 
@@ -705,4 +722,6 @@ type TextMessageEvent = import('../contract/types.ts').TextMessageEvent;
 type ProgressBarEvent = import('../contract/types.ts').ProgressBarEvent;
 type DamageEvent = import('../contract/types.ts').DamageEvent;
 type HudHintEvent = import('../contract/types.ts').HudHintEvent;
+type AudioMessageEvent = import('../contract/types.ts').AudioMessageEvent;
+type WeaponMenuData = import('../contract/types.ts').WeaponMenuData;
 type SpectatorUpdateEvent = import('../contract/types.ts').SpectatorUpdateEvent;

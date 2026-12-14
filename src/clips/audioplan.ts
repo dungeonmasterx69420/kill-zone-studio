@@ -17,16 +17,16 @@ import type { RenderJob } from '../highlights/types.ts';
 import type { JobPlan, PlannedPiece } from './plan.ts';
 
 /** Where the listener is for a camera at a demo time: the player's eyes (exact demo camera for
- *  the recorder) in first person, the camera itself for a free camera. */
+ *  the recorder) in first person, the camera itself for a free camera. The recorder's camera is
+ *  the one the game drew, so after his death the listener goes with it to the team mate he
+ *  watches instead of staying at his body. */
 export function listenerFor(tl: DemoTimeline | null, camera: CameraSpec, demoTime: number): Listener {
   if (camera.mode === 'free') return { origin: [...camera.origin], angles: [...camera.angles], slot: null };
   if (!tl) return { origin: [0, 0, 0], angles: [0, 0, 0], slot: null };
   const slot = camera.slot;
   const own = camera.mode === 'pov' ? slot : null;
-  if (slot === tl.info.recorderSlot) {
-    const pov = tl.sample(demoTime).pov;
-    if (pov && pov.viewEntity === slot) return { origin: pov.origin, angles: pov.angles, slot: own };
-  }
+  const pov = tl.recorderViewAt ? tl.recorderViewAt(demoTime) : tl.sample(demoTime).pov;
+  if (pov && (slot === tl.info.recorderSlot || slot === pov.viewEntity)) return { origin: pov.origin, angles: pov.angles, slot: own };
   const p = tl.playerAt(slot, demoTime);
   if (!p) return { origin: [0, 0, 0], angles: [0, 0, 0], slot: own };
   const eye: Vec3 = [p.origin[0], p.origin[1], p.origin[2] + (p.ducking ? 12 : 17)];

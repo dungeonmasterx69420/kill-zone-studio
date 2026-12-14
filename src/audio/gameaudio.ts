@@ -3,6 +3,10 @@
 // Sources, merged into one list in demo time (see catalog.ts):
 //  - tl.sounds: svc_sound from the server (footsteps of others, hits, deaths, reloads, bomb beeps, ...)
 //    and the recorder's own client-side sounds (local = true);
+//  - the map's own sounds (svc_spawnstaticsound: crickets, wind, machines), which loop until the
+//    server stops them and so are joined in progress wherever playback starts;
+//  - the sounds inside the animations of the recorder's weapon in hand, the sounds of the HUD's
+//    weapon menu and every radio call the recorder heard (ownsounds.ts);
 //  - tl.shots: weapon fire, which the client plays itself from the event scripts;
 //  - the radio lines the server sends with SendAudio (round start / end, bomb planted / defused);
 //  - what the client makes on its own from the map (worldsounds.ts): bullets landing, ricochets,
@@ -11,12 +15,19 @@
 // Mixing follows the GoldSrc engine (SND_Spatialize): volume falls linearly to 0 at
 // 1000 / attenuation units, left/right gains are (1 - dist) * (1 -/+ dot(listener right, direction)),
 // sounds of the listener's own entity play centred at full volume, a new sound on the same
-// entity + channel (channel != 0) cuts the previous one, SND_STOP stops it.
+// entity + channel cuts the previous one (not on CHAN_AUTO and CHAN_STATIC, which take any free
+// channel), SND_STOP stops the sound file it names.
 import type { GameFS } from '../core/gamefs.ts';
 import { angleVectors } from '../core/goldsrc.ts';
 import type { AudioRenderPlan, AudioSegment, GameAudioApi, Listener, MapModel } from '../contract/modules.ts';
 import type { DemoTimeline, SoundEvent, Vec3 } from '../contract/types.ts';
-import { CHAN_WEAPON, fireSamples, fireSound, parseSentences, radioEvents, recorderSilenced, SOUND_NOMINAL_CLIP_DIST, type PlannedSound } from './catalog.ts';
+import {
+  CHAN_AUTO, CHAN_STATIC, CHAN_WEAPON, fireSamples, fireSound, loopPhase, parseSentences, radioEvents, recorderSilenced, silences,
+  SOUND_NOMINAL_CLIP_DIST, type PlannedSound,
+} from './catalog.ts';
+import { radioSounds, viewModelNames, viewModelSounds, weaponMenuSounds, type AnimSequence } from './ownsounds.ts';
+import { readCvars } from '../hud/formats.ts';
+import { parseMdl } from '../formats/mdl.ts';
 import { decodeWav } from './wav.ts';
 import { worldSounds } from './worldsounds.ts';
 import { TextureTypes } from '../render/bullets.ts';
@@ -31,6 +42,8 @@ const MAX_LOOP = 20;
 const PRE_ROLL = 0.6;
 /** Export: at a cut between clips, sounds still ringing fade out over this time. */
 const CUT_FADE = 0.2;
+/** Export: a sound's audibility at its start is taken from the listener this long before it (one frame of a demo). */
+const START_FRAME = 0.012;
 /** Automation step for moving sources / listener and slow motion in exports. */
 const AUTOMATION_STEP = 1 / 50;
 /**
@@ -114,6 +127,18 @@ function lowerBound(a: Float64Array, t: number): number {
   return lo;
 }
 
+/**
+ * S_StartDynamicSound: a sound that cannot be heard at the moment it starts (both ears under one
+ * step of the engine's 0..255 volume) is never played, also when the listener comes closer while
+ * it would still ring. The map's own sounds and everything else on CHAN_STATIC are kept: the
+ * engine goes on placing those.
+ */
+function unheardAtStart(ev: PlannedSound, left: number, right: number): boolean {
+  if (ev.channel === CHAN_STATIC || ev.ambient) return false;
+  const step = 1 / 255;
+  return left * ev.volume < step && right * ev.volume < step;
+}
+
 function normalizeSample(s: string): string {
   let n = s.replace(/\\/g, '/').trim();
   if (n.startsWith('!')) return n.toUpperCase();
@@ -139,6 +164,8 @@ export class GameAudio implements GameAudioApi {
   private cursor = 0;
   private lastTime: number | null = null;
   private preloaded: Promise<void> | null = null;
+  /** The map's looping sounds and the demo time each one is stopped (known once the files are read). */
+  private loops: { ev: PlannedSound; until: number }[] = [];
   /** Numbers from the last renderOffline (for tests and the export log). */
   lastStats: OfflineStats | null = null;
 
@@ -161,10 +188,18 @@ export class GameAudio implements GameAudioApi {
       if (!s.sample) continue;
       const sample = normalizeSample(s.sample);
       if (sample.startsWith('radio/') || sample.startsWith('!MRAD')) hasRadio = true;
-      out.push({
+      let stop = s.stop;
+      if (s.ambient && !stop) {
+        // a change to a map sound that is playing: turning it down to nothing is a stop, the rest is left out
+        if (s.changeVolume && s.volume <= 0) stop = true;
+        else if (s.changeVolume || s.changePitch || s.volume <= 0) continue;
+      }
+      const ev: PlannedSound = {
         time: s.time, entity: s.entity, channel: s.channel, sample, volume: s.volume, attenuation: s.attenuation,
-        pitch: s.pitch || 100, origin: s.origin, stop: s.stop, local: s.local, global: false, source: 'svc_sound',
-      });
+        pitch: s.pitch || 100, origin: s.origin, stop, local: s.local, global: false, source: s.ambient ? 'ambient' : 'svc_sound',
+      };
+      if (s.ambient) ev.ambient = true;
+      out.push(ev);
     }
     // weapon fire from the shots, unless the demo already carries that fire sound
     const fire = new Set(fireSamples(new Set(tl.shots.map((s) => s.weapon))));
@@ -188,14 +223,17 @@ export class GameAudio implements GameAudioApi {
         pitch: f.pitch, origin: shot.origin, stop: false, local: false, global: false, source: 'shot',
       });
     }
-    if (!hasRadio) out.push(...radioEvents(tl));
+    // radio: the calls the demo holds; a demo without any gets the lines every round has
+    const radio = radioSounds(tl);
+    if (radio.length) out.push(...radio);
+    else if (!hasRadio) out.push(...radioEvents(tl));
     out.sort((a, b) => a.time - b.time);
     return out;
   }
 
   /** Counts per source, for logs and tests. */
   summary(): Record<string, number> {
-    const c: Record<string, number> = { svc_sound: 0, shot: 0, radio: 0, world: 0, samples: 0, loaded: 0 };
+    const c: Record<string, number> = { svc_sound: 0, shot: 0, radio: 0, world: 0, viewmodel: 0, hud: 0, ambient: 0, samples: 0, loaded: 0 };
     for (const e of this.events) c[e.source]++;
     c.samples = this.buffers.size;
     for (const b of this.buffers.values()) if (b) c.loaded++;
@@ -214,13 +252,19 @@ export class GameAudio implements GameAudioApi {
     try {
       const materials = await this.fs.readText('sound/materials.txt');
       const world = await worldSounds(this.tl, this.map, new TextureTypes(materials), (f) => onProgress?.(f * 0.1));
-      if (world.length) {
-        this.stopAll();
-        this.events = [...this.events, ...world].sort((a, b) => a.time - b.time);
-        this.times = Float64Array.from(this.events, (e) => e.time);
-      }
+      this.addEvents(world);
     } catch (err) {
       console.warn('[audio] impact and bounce sounds left out:', (err as Error).message);
+    }
+    try {
+      this.addEvents(await this.weaponInHandSounds());
+    } catch (err) {
+      console.warn('[audio] sounds of the weapon in hand left out:', (err as Error).message);
+    }
+    try {
+      this.addEvents(weaponMenuSounds(this.tl, await this.fastSwitch()));
+    } catch (err) {
+      console.warn('[audio] sounds of the weapon menu left out:', (err as Error).message);
     }
     const names = new Set<string>();
     for (const e of this.events) if (!e.stop) names.add(e.sample);
@@ -242,6 +286,49 @@ export class GameAudio implements GameAudioApi {
     await Promise.all(Array.from({ length: 8 }, worker));
     const missing = list.filter((n) => !this.buffers.get(n));
     if (missing.length) console.warn(`[audio] ${missing.length} of ${list.length} sounds not found or unreadable:`, missing.slice(0, 20).join(', '));
+    this.loops = this.findLoops();
+  }
+
+  private addEvents(more: PlannedSound[]): void {
+    if (!more.length) return;
+    this.stopAll();
+    this.events = [...this.events, ...more].sort((a, b) => a.time - b.time);
+    this.times = Float64Array.from(this.events, (e) => e.time);
+  }
+
+  /** The viewer's hud_fastswitch (autoexec.cfg, config.cfg, userconfig.cfg; the game starts with 0). */
+  private async fastSwitch(): Promise<boolean> {
+    const fs = this.fs;
+    const texts = await Promise.all(['autoexec.cfg', 'config.cfg', 'userconfig.cfg'].map((f) => (fs.readTextIfExists ? fs.readTextIfExists(f) : fs.readText(f).catch(() => null))));
+    const v = Number(readCvars(texts).get('hud_fastswitch'));
+    return Number.isFinite(v) && v !== 0;
+  }
+
+  /** The sounds inside the animations of the recorder's weapon in hand, from the weapon models. */
+  private async weaponInHandSounds(): Promise<PlannedSound[]> {
+    const models = new Map<string, readonly AnimSequence[]>();
+    await Promise.all(viewModelNames(this.tl).map(async (name) => {
+      const bytes = await this.fs.read(name);
+      if (!bytes) return;
+      try { models.set(name, parseMdl(bytes).sequences); } catch { /* not a model file this reader knows */ }
+    }));
+    return viewModelSounds(this.tl, models);
+  }
+
+  /** The map's sounds that loop, each with the demo time the server stops it (Infinity = never). */
+  private findLoops(): { ev: PlannedSound; until: number }[] {
+    const out: { ev: PlannedSound; until: number }[] = [];
+    const ev = this.events;
+    for (let i = 0; i < ev.length; i++) {
+      const e = ev[i];
+      if (!e.ambient || e.stop || !this.loopStarts.has(e.sample) || !this.buffers.get(e.sample)) continue;
+      let until = Infinity;
+      for (let j = i + 1; j < ev.length; j++) {
+        if (ev[j].stop && silences(ev[j], e)) { until = ev[j].time; break; }
+      }
+      out.push({ ev: e, until });
+    }
+    return out;
   }
 
   private async loadSample(name: string): Promise<AudioBuffer | null> {
@@ -400,6 +487,10 @@ export class GameAudio implements GameAudioApi {
     if (jumped) {
       if (last !== null) this.stopVoices(ctx.currentTime);
       this.cursor = lowerBound(this.times, time - 0.02);
+      // the map's looping sounds that began earlier are joined where they are by now
+      for (const l of this.loops) {
+        if (l.ev.time < time - 0.02 && l.until > time) this.startVoice(ctx, g, l.ev, ctx.currentTime, rate, listener, time, (time - l.ev.time) * (l.ev.pitch / 100));
+      }
     }
     this.lastTime = time;
     const horizon = time + LOOKAHEAD * rate;
@@ -409,26 +500,7 @@ export class GameAudio implements GameAudioApi {
       if (ev.time < time - 0.1) continue; // never start sounds that are already over
       const when = now + Math.max(0, (ev.time - time) / rate);
       this.cutChannel(ev, when);
-      if (ev.stop) continue;
-      const buf = this.buffers.get(ev.sample);
-      if (!buf) continue;
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.playbackRate.value = (ev.pitch / 100) * rate;
-      const loopStart = this.loopStarts.get(ev.sample);
-      if (loopStart !== undefined) { src.loop = true; src.loopStart = loopStart; src.loopEnd = buf.duration; }
-      const gl = ctx.createGain(), gr = ctx.createGain();
-      const [l, r] = this.gains(ev, listener, ev.time);
-      gl.gain.value = l * ev.volume;
-      gr.gain.value = r * ev.volume;
-      src.connect(gl); src.connect(gr);
-      gl.connect(g.merger, 0, 0);
-      gr.connect(g.merger, 0, 1);
-      const voice: LiveVoice = { ev, src, gl, gr, ended: false };
-      src.onended = () => { voice.ended = true; gl.disconnect(); gr.disconnect(); };
-      src.start(when);
-      if (src.loop) src.stop(when + MAX_LOOP);
-      this.voices.push(voice);
+      if (!ev.stop) this.startVoice(ctx, g, ev, when, rate, listener, ev.time, 0);
     }
     // follow moving sources and the turning listener
     this.voices = this.voices.filter((v) => !v.ended);
@@ -440,12 +512,37 @@ export class GameAudio implements GameAudioApi {
     }
   }
 
-  /** Engine channel rule: a sound on entity + channel (not CHAN_AUTO) replaces the one playing there. */
+  /** Start one sound of the live preview at context time `when`, `into` seconds into its file. */
+  private startVoice(ctx: AudioContext, g: Graph, ev: PlannedSound, when: number, rate: number, listener: Listener, demoTime: number, into: number): void {
+    const buf = this.buffers.get(ev.sample);
+    if (!buf) return;
+    const loopStart = this.loopStarts.get(ev.sample);
+    if (loopStart === undefined && into >= buf.duration) return;
+    const [l, r] = this.gains(ev, listener, demoTime);
+    if (into === 0 && unheardAtStart(ev, l, r)) return;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = (ev.pitch / 100) * rate;
+    if (loopStart !== undefined) { src.loop = true; src.loopStart = loopStart; src.loopEnd = buf.duration; }
+    const gl = ctx.createGain(), gr = ctx.createGain();
+    gl.gain.value = l * ev.volume;
+    gr.gain.value = r * ev.volume;
+    src.connect(gl); src.connect(gr);
+    gl.connect(g.merger, 0, 0);
+    gr.connect(g.merger, 0, 1);
+    const voice: LiveVoice = { ev, src, gl, gr, ended: false };
+    src.onended = () => { voice.ended = true; gl.disconnect(); gr.disconnect(); };
+    src.start(when, loopStart !== undefined ? loopPhase(into, loopStart, buf.duration) : Math.max(0, into));
+    // a looping sound nothing stops ends by itself; the map's own loops play on
+    if (src.loop && !ev.ambient) src.stop(when + MAX_LOOP);
+    this.voices.push(voice);
+  }
+
+  /** The engine's channel rule for the live preview (see silences). */
   private cutChannel(ev: PlannedSound, when: number): void {
-    if (ev.channel === 0 && !ev.stop) return;
+    if (!ev.stop && (ev.channel === CHAN_AUTO || ev.channel === CHAN_STATIC)) return;
     for (const v of this.voices) {
-      if (v.ended || v.ev.entity !== ev.entity || v.ev.channel !== ev.channel || v.ev.local !== ev.local) continue;
-      if (ev.stop && ev.sample && !ev.sample.startsWith('!') && v.ev.sample !== ev.sample && ev.channel === 0) continue;
+      if (v.ended || !silences(ev, v.ev)) continue;
       try { v.src.stop(when); } catch { /* already stopped */ }
     }
   }
@@ -637,56 +734,63 @@ export class GameAudio implements GameAudioApi {
 
     const active: OffVoice[] = [];
     let mixed = 0, skipped = 0;
+    const plan = (ev: PlannedSound, s: AudioSegment, d0: number): void => {
+      const pre = ev.time < d0;
+      const u = pre ? s.outStart : this.invert(s, ev.time);
+      if (u >= total) return;
+      // channel rule
+      if (ev.stop || (ev.channel !== CHAN_AUTO && ev.channel !== CHAN_STATIC)) {
+        for (const v of active) if (v.end > u && silences(ev, v.ev)) this.cutVoice(v, u, 0.005);
+      }
+      if (ev.stop) return;
+      const buf = this.buffers.get(ev.sample);
+      if (!buf) { skipped++; return; }
+      const loopStart = this.loopStarts.get(ev.sample);
+      const pitch = ev.pitch / 100;
+      const into = pre ? (d0 - ev.time) * pitch : 0;     // seconds of the sound played before the run
+      if (into >= buf.duration && loopStart === undefined) return;
+      if (!pre) {
+        // judged from where the listener was a frame earlier: the engine starts a sound before it
+        // draws the frame the sound arrived in
+        const before = Math.max(runStart, u - START_FRAME);
+        const [l0, r0] = this.gains(ev, listenerAt(before), demoAt(before));
+        if (unheardAtStart(ev, l0, r0)) return;
+      }
+      let pos = into;
+      // walk through the sound in output time: playback speed follows slow motion, gains follow the listener
+      const limit = Math.min(total, loopStart !== undefined && !ev.ambient ? u + MAX_LOOP : total);
+      const times: number[] = [], rates: number[] = [], left: number[] = [], right: number[] = [];
+      let t = u;
+      for (;;) {
+        const speed = speedAt(t);
+        const muted = speed > 2;
+        const r = Math.max(0.05, pitch * Math.min(speed, 2));
+        const demoT = demoAt(t);
+        const [l, rr] = muted ? [0, 0] : this.gains(ev, listenerAt(t), demoT);
+        const k = ev.volume * gainAt(t);
+        times.push(t); rates.push(r); left.push(l * k); right.push(rr * k);
+        pos += r * AUTOMATION_STEP;
+        t += AUTOMATION_STEP;
+        if ((loopStart === undefined && pos >= buf.duration + AUTOMATION_STEP) || t >= limit) break;
+      }
+      // a sound of the map that stays out of earshot for the whole run needs no nodes
+      if (ev.ambient && !left.some((x) => x > 0) && !right.some((x) => x > 0)) return;
+      const v: OffVoice = {
+        ev, buf, loopStart, start: u,
+        offset: loopStart !== undefined ? loopPhase(into, loopStart, buf.duration) : Math.min(into, buf.duration),
+        end: Math.min(t + 0.05, limit), times, rates, left, right, cuts: [], killed: false,
+      };
+      active.push(v);
+      out.push(v);
+      mixed++;
+    };
     for (const s of run) {
       const d0 = s.demoAt(s.outStart), d1 = s.demoAt(s.outEnd);
-      const lo = s === run[0] ? d0 - PRE_ROLL : d0;
-      let i = lowerBound(this.times, lo);
-      for (; i < this.events.length && this.times[i] < d1; i++) {
-        const ev = this.events[i];
-        const pre = ev.time < d0;
-        const u = pre ? s.outStart : this.invert(s, ev.time);
-        if (u >= total) continue;
-        // channel rule
-        if (ev.channel !== 0 || ev.stop) {
-          for (const v of active) {
-            if (v.end > u && v.ev.entity === ev.entity && v.ev.channel === ev.channel && v.ev.local === ev.local) {
-              this.cutVoice(v, u, 0.005);
-            }
-          }
-        }
-        if (ev.stop) continue;
-        const buf = this.buffers.get(ev.sample);
-        if (!buf) { skipped++; continue; }
-        const loopStart = this.loopStarts.get(ev.sample);
-        const pitch = ev.pitch / 100;
-        let pos = pre ? (d0 - ev.time) * pitch : 0;     // seconds into the buffer
-        if (pos >= buf.duration && loopStart === undefined) continue;
-        // walk through the sound in output time: playback speed follows slow motion, gains follow the listener
-        const limit = Math.min(total, loopStart !== undefined ? u + MAX_LOOP : total);
-        const times: number[] = [], rates: number[] = [], left: number[] = [], right: number[] = [];
-        let t = u;
-        for (;;) {
-          const speed = speedAt(t);
-          const muted = speed > 2;
-          const r = Math.max(0.05, pitch * Math.min(speed, 2));
-          const demoT = demoAt(t);
-          const [l, rr] = muted ? [0, 0] : this.gains(ev, listenerAt(t), demoT);
-          const k = ev.volume * gainAt(t);
-          times.push(t); rates.push(r); left.push(l * k); right.push(rr * k);
-          pos += r * AUTOMATION_STEP;
-          t += AUTOMATION_STEP;
-          if ((loopStart === undefined && pos >= buf.duration + AUTOMATION_STEP) || t >= limit) break;
-        }
-        const startOffset = pre ? Math.min((d0 - ev.time) * pitch, buf.duration) : 0;
-        const v: OffVoice = {
-          ev, buf, loopStart, start: u,
-          offset: loopStart !== undefined && startOffset >= buf.duration ? loopStart : startOffset,
-          end: Math.min(t + 0.05, limit), times, rates, left, right, cuts: [], killed: false,
-        };
-        active.push(v);
-        out.push(v);
-        mixed++;
-      }
+      const first = s === run[0];
+      // the map's looping sounds that began before the run are joined where they are by then
+      if (first) for (const l of this.loops) if (l.ev.time < d0 - PRE_ROLL && l.until > d0) plan(l.ev, s, d0);
+      let i = lowerBound(this.times, first ? d0 - PRE_ROLL : d0);
+      for (; i < this.events.length && this.times[i] < d1; i++) plan(this.events[i], s, d0);
     }
     // a cut to another clip: what still rings fades out instead of running over the next clip
     for (const v of active) if (v.end > runEnd) this.cutVoice(v, runEnd, CUT_FADE);

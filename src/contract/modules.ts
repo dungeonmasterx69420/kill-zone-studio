@@ -1,6 +1,7 @@
 // Interfaces between modules. Each module's real class/functions must satisfy these.
 // Only the orchestrator edits this file; ask for changes in your final report.
 import type * as THREE from 'three';
+import type { FocusSpec } from '../clips/focus.ts';
 import type { GameFS } from '../core/gamefs.ts';
 import type { DemoTimeline, Snapshot, Team, Vec3 } from './types.ts';
 
@@ -114,6 +115,33 @@ export interface RenderOptions {
    *  demo does not hold (every player of an HLTV demo). Default true; a fade the demo holds is
    *  always shown. */
   flashWhiteout?: boolean;
+  /** Demo seconds one frame of the video covers: what the game shows for one drawn frame (a
+   *  muzzle flash) stays that long. Missing: the demo time since the frame drawn before this one.
+   *  The pictures a blurred frame is averaged from are a fraction of a frame apart and in no
+   *  order, so they say it. */
+  frameTime?: number;
+  /** Depth of field: draw this picture from the point (x, y) of the lens disc (inside the unit
+   *  circle), with the focus where `focus` says (src/clips/focus.ts). Averaging such pictures
+   *  over the disc gives the depth of field. The first person weapon is drawn from the middle of
+   *  the lens every time, so it stays sharp. */
+  lens?: { x: number; y: number; focus: FocusSpec };
+}
+
+/**
+ * Averaging several pictures into one (motion blur, depth of field; see src/clips/blur.ts). There
+ * are two averages (slots 0 and 1) so that both clips of a transition can be worked on in turns.
+ * An average lives until the viewer is resized; `epoch` moves when that happens.
+ */
+export interface ViewerBlend {
+  readonly epoch: number;
+  /** Start a new average in a slot: what was added to it is dropped. */
+  begin(slot: number): void;
+  /** Draw a picture as render() does and add it to the slot's average. */
+  add(slot: number, snap: Snapshot, camera: CameraSpec, opts: RenderOptions): CameraResult;
+  /** How many pictures the slot's average holds. */
+  count(slot: number): number;
+  /** Put the slot's average on the canvas. */
+  show(slot: number): void;
 }
 
 export interface CameraResult {
@@ -134,6 +162,9 @@ export interface ViewerApi {
   render(snap: Snapshot, camera: CameraSpec, opts: RenderOptions): CameraResult;
   /** Screen position (CSS pixels of the canvas) of a world point for the last rendered frame, null if behind. */
   project(point: Vec3): { x: number; y: number } | null;
+  /** Averaging pictures; missing or null when the viewer (or the graphics card) cannot do it, and
+   *  frames then come out without motion blur and depth of field. */
+  readonly blend?: ViewerBlend | null;
   dispose(): void;
 }
 

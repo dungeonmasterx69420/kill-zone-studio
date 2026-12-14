@@ -539,7 +539,7 @@ test('the demo as the moves read it: after a death the head sinks to the body, w
 
 // ------------------------------------------------------------------ saved records
 
-test('saved records: a 1.4 record loads unchanged, goes to its backup, and is version 5 from then on', () => {
+test('saved records: a 1.4 record loads unchanged, goes to its backup, and is today\'s version from then on', () => {
   const xray: HighlightEffect = { id: 'x', type: 'xray', start: 101, end: 103, strength: 0.8, look: 'flash' };
   const path: HighlightEffect = { id: 'p', type: 'camera', mode: 'path', slot: 3, start: 104, end: 106, keys: [
     { id: 'k1', time: 104, origin: [1, 2, 3], angles: [4, 5, 0], fov: 90 }, { id: 'k2', time: 106, origin: [7, 8, 9], angles: [0, 50, 0], fov: 70 },
@@ -558,8 +558,8 @@ test('saved records: a 1.4 record loads unchanged, goes to its backup, and is ve
   const before = JSON.stringify(raw);
   const p = checkProject(raw)!;
   assert.equal(JSON.stringify(raw), before, 'the record as 1.4 wrote it is not touched');
-  assert.deepEqual(p, { ...raw, version: 5 }, 'everything in it is as it was');
-  assert.equal(needsUpgrade(raw), true, 'it is saved again as version 5');
+  assert.deepEqual(p, { ...raw, version: 6 }, 'everything in it is as it was');
+  assert.equal(needsUpgrade(raw), true, 'it is saved again in today\'s version');
   assert.equal(backupDbFor(raw), 'kzds-projects-1.4');
   // saved again: nothing left to do
   const saved = JSON.parse(JSON.stringify(p));
@@ -570,7 +570,7 @@ test('saved records: a 1.4 record loads unchanged, goes to its backup, and is ve
   assert.equal(backupDbFor({ ...raw, version: 3 }), 'kzds-projects-1.3');
   assert.equal(backupDbFor({ ...raw, version: 2 }), 'kzds-projects-1.2');
   assert.equal(needsUpgrade({ version: 4 }), false, 'not a project at all');
-  assert.equal(checkProject({ ...raw, version: 6 }), null, 'a record of a later version is left alone');
+  assert.equal(checkProject({ ...raw, version: 7 }), null, 'a record of a later version is left alone');
 });
 
 test('saved records: orbit and follow cameras come back as they were saved', () => {
@@ -588,14 +588,16 @@ test('saved records: orbit and follow cameras come back as they were saved', () 
   // and in the sidecar of an exported demo, shifted to the new demo's times
   const part = { clip: hl(), items: [{ start: 100, end: 110, effects: [orbit, follow] }] };
   const s = makeSidecar(part, 'match.dem', demoRangeOf(part.items), 99);
-  assert.equal(s.version, 5);
+  assert.equal(s.version, 6);
   const read = readSidecar(JSON.parse(JSON.stringify(s)))!;
   const [o, f] = read.items[0].effects as EffectOf<'camera'>[];
   assert.deepEqual([o.mode, o.slot, o.start, o.end, o.move], ['orbit', 3, 2, 5, orbit.move]);
   assert.deepEqual([f.mode, f.slot, f.start, f.end, f.move], ['follow', 7, 6, 9, follow.move]);
-  // a sidecar written by 1.4 is read as it is
-  const old = readSidecar({ ...JSON.parse(JSON.stringify(s)), version: 4 })!;
-  assert.deepEqual(old.items, read.items);
+  // a sidecar written by 1.4 or 1.5 is read as it is
+  for (const version of [4, 5]) {
+    const old = readSidecar({ ...JSON.parse(JSON.stringify(s)), version })!;
+    assert.deepEqual(old.items, read.items);
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -5,19 +5,22 @@
 import type { Screen, StudioApp } from '../app/app.ts';
 import type { CameraSpec } from '../contract/modules.ts';
 import type { DemoTimeline, Vec3 } from '../contract/types.ts';
+import { BLUR_SAMPLES_CHOICES, clampShutter } from '../clips/blur.ts';
 import { clampFov, FOV_NORMAL } from '../clips/campath.ts';
+import { clampFocusDistance, clampStrength } from '../clips/focus.ts';
 import { appMoveWorld, createJobSource, type JobSource, type LookFrom } from '../clips/compositor.ts';
 import type { MoveWorld } from '../clips/moves.ts';
 import { planJob, type JobPlan, type LayerSpec, type PlannedPiece } from '../clips/plan.ts';
 import { outputLength } from '../clips/speed.ts';
+import { angleVectors } from '../core/goldsrc.ts';
 import { convertOldRecord } from './convert.ts';
 import { detectHighlights } from './detect.ts';
 import { demoParts, partFromSidecar, rawPart, readSidecar, type DemoPart, type DemoSidecar } from './demoexport.ts';
 import {
-  addClip, addMarker, cameraBehind, cameraKey, cloneEffect, fitKeys, followRoughCut, fovKey, highlightName, inMovie, isEditedItem, isKeyed,
-  isPath, itemsOfClip, jobForClip, jobForItems, keyAt, keysOf, makeEffect, makeMove, manualHighlight, MIN_PIECE, moveItem, moveKey, moveToPath,
-  newFov, newPath, putCameraKey, putFovKey, removeClip, removeEffect, removeItem, removeKey, removeMarker, resetClip, round3, splitItem, trimClip,
-  trimItem, validEffect, type CameraMoveKind, type CameraPose,
+  addClip, addMarker, cameraBehind, cameraKey, cloneEffect, fitKeys, focusKey, focusValuesAt, followRoughCut, fovKey, highlightName, inMovie,
+  isEditedItem, isFocus, isKeyed, isPath, itemsOfClip, jobForClip, jobForItems, keyAt, keysOf, makeEffect, makeMove, manualHighlight, MIN_PIECE,
+  moveItem, moveKey, moveToPath, newFocus, newFov, newPath, putCameraKey, putFocusKey, putFovKey, removeClip, removeEffect, removeItem, removeKey,
+  removeMarker, resetClip, round3, splitItem, trimClip, trimItem, validEffect, type CameraMoveKind, type CameraPose, type FocusAimValues,
 } from './edit.ts';
 import {
   addPoint, checkSpeedLine, cloneSpeedLine, emptyLine, keepLength, pointAt, removePoint, scalePoints, slowStretch, SLOW_FACTOR,
@@ -25,8 +28,8 @@ import {
 import { flushProjectSaves, loadOldRecord, loadProject, onFlushProjectSaves, saveProject, type SavedProject } from './store.ts';
 import {
   DEFAULT_OUTPUT, TRANSITION_ORDER,
-  type CameraKey, type DraftItem, type EffectOf, type EffectType, type FovKey, type Highlight, type HighlightEffect, type KeyedEffect,
-  type Movie, type MovieItem, type MovieMarker, type RenderJob, type SpeedLine, type SpeedPoint, type StitchTransition,
+  type CameraKey, type DraftItem, type EffectKey, type EffectOf, type EffectType, type FocusKey, type FovKey, type Highlight, type HighlightEffect,
+  type KeyedEffect, type Movie, type MovieItem, type MovieMarker, type RenderJob, type SpeedLine, type SpeedPoint, type StitchTransition,
 } from './types.ts';
 
 /** Clips where the player was in the demo less than this share of the time are hidden until the
@@ -47,7 +50,7 @@ export type ExportTarget = { kind: 'movie' } | { kind: 'clip'; id: string };
 export type EditSelection =
   | { kind: 'item'; id: string }
   | { kind: 'effect'; item: string; id: string }
-  /** One key of a camera path or a field of view effect (`effect` is the effect's id). */
+  /** One key of a camera path, a field of view effect or a focus effect (`effect` is the effect's id). */
   | { kind: 'key'; item: string; effect: string; key: string }
   /** One point of an item's speed line. */
   | { kind: 'speed'; item: string; point: string }
@@ -360,7 +363,7 @@ export class Project {
     const speedOf = (p: { speed?: SpeedLine }): { speed?: SpeedLine } => (p.speed ? { speed: cloneSpeedLine(p.speed) } : {});
     const draft = (p: DraftItem): DraftItem => ({ start: p.start, end: p.end, effects: p.effects.map(cloneEffect), ...speedOf(p) });
     return {
-      version: 5,
+      version: 6,
       fileName: d.fileName,
       endTime: d.endTime,
       trims,
@@ -679,7 +682,7 @@ export class Project {
   }
 
   /** The key picked on the timeline, in the 3D view or in the tools. */
-  selectedKey(): { item: MovieItem; effect: KeyedEffect; key: CameraKey | FovKey } | null {
+  selectedKey(): { item: MovieItem; effect: KeyedEffect; key: EffectKey } | null {
     const s = this.sel;
     if (s?.kind !== 'key') return null;
     const item = this.item(s.item);
@@ -859,6 +862,9 @@ export class Project {
       const h = this.byId(s.item.clipId);
       if (!h) continue;
       const effect = makeEffect(type, h, s.start, s.end, tl, freeCam);
+      // a camera that looks at the scene from outside (a path, an orbit) is most often on the
+      // clip's own player: a new focus starts on that player then
+      if (effect.type === 'focus' && this.pieceOf(s.item.id)?.cameraAt(Math.max(s.start, s.item.start)).mode === 'free') effect.keys[0].slot = h.slot;
       s.item.effects.push(effect);
       first ??= { item: s.item, effect };
     }
@@ -1059,8 +1065,87 @@ export class Project {
     return key;
   }
 
+  /**
+   * A focus key at the playhead, on what the focus is on there and with the strength it has there
+   * (so the key itself changes nothing until it is set). On a key of the effect it picks that
+   * key. The first key of an item makes its effect: a focus from the key to the end of the item.
+   */
+  addFocusKey(): FocusKey | null {
+    const at = this.itemAt(this.outTime());
+    const h = at ? this.byId(at.item.clipId) : null;
+    if (!this.demo || !at || !h || this.exporting) return null;
+    const t = round3(at.demo);
+    let e = this.keyTarget(at.item, t, isFocus);
+    const there = e ? keyAt(e, t) as FocusKey | null : null;
+    let key: FocusKey;
+    if (there) key = there;
+    else if (e) key = putFocusKey(e, t, focusValuesAt(e, t));
+    else {
+      const start = Math.min(t, at.item.end - MIN_PIECE);
+      const made = makeEffect('focus', h, start, at.item.end, this.app.timeline) as EffectOf<'focus'>;
+      key = focusKey(t, made.keys[0]);
+      e = newFocus(start, at.item.end, key);
+      at.item.effects.push(e);
+    }
+    this.sel = { kind: 'key', item: at.item.id, effect: e!.id, key: key.id };
+    if (there) { this.emit(); return key; }
+    this.touch();
+    this.commit();
+    return key;
+  }
+
+  /** Set what a focus key is on or its strength (a slider: the caller commits when it is let go). */
+  setFocusKey(itemId: string, effectId: string, keyId: string, v: Partial<FocusAimValues>): boolean {
+    const hit = this.findKey(itemId, effectId, keyId);
+    if (!hit || !isFocus(hit.effect)) return false;
+    const key = hit.key as FocusKey;
+    const next: FocusAimValues = {
+      slot: v.slot !== undefined ? (v.slot > 0 ? Math.round(v.slot) : 0) : key.slot,
+      distance: v.distance !== undefined ? Math.round(clampFocusDistance(v.distance)) : key.distance,
+      strength: v.strength !== undefined ? Math.round(clampStrength(v.strength) * 100) / 100 : key.strength,
+    };
+    if (next.slot === key.slot && next.distance === key.distance && next.strength === key.strength) return false;
+    Object.assign(key, next);
+    this.touch();
+    return true;
+  }
+
+  /**
+   * How far the head of a player is in front of the movie's camera at a demo time of an item
+   * (units along the way the camera looks), null when the demo knows nothing of the player or the
+   * camera is the player's own eyes. The focus tools show it, and a key that goes from a player
+   * to a fixed distance starts there.
+   */
+  focusDistanceOf(itemId: string, slot: number, demo: number): number | null {
+    const piece = this.pieceOf(itemId);
+    const head = slot > 0 ? this.world.headAt(slot, demo) : null;
+    if (!piece || !head) return null;
+    const cam = piece.cameraAt(demo);
+    let origin: Vec3 | null = null, angles: Vec3 | null = null;
+    if (cam.mode === 'free') { origin = cam.origin; angles = cam.angles; }
+    else if (cam.mode === 'pov' && cam.slot !== slot) {
+      const p = this.app.timeline?.playerAt(cam.slot, demo);
+      origin = this.world.headAt(cam.slot, demo);
+      angles = p ? p.viewAngles : null;
+    }
+    if (!origin || !angles) return null;
+    const fwd = angleVectors(angles).forward;
+    const d = (head[0] - origin[0]) * fwd[0] + (head[1] - origin[1]) * fwd[1] + (head[2] - origin[2]) * fwd[2];
+    return d > 0 ? d : null;
+  }
+
+  /** Set a motion blur effect's shutter (a slider: the caller commits when it is let go). */
+  setShutter(itemId: string, effectId: string, shutter: number): boolean {
+    const e = this.item(itemId)?.effects.find((x) => x.id === effectId);
+    const value = Math.round(clampShutter(shutter) * 100) / 100;
+    if (!e || e.type !== 'blur' || e.shutter === value) return false;
+    e.shutter = value;
+    this.touch();
+    return true;
+  }
+
   /** The effect and key of these ids, when they are there. */
-  private findKey(itemId: string, effectId: string, keyId: string): { item: MovieItem; effect: KeyedEffect; key: CameraKey | FovKey } | null {
+  private findKey(itemId: string, effectId: string, keyId: string): { item: MovieItem; effect: KeyedEffect; key: EffectKey } | null {
     const item = this.item(itemId);
     const effect = item?.effects.find((e) => e.id === effectId);
     const key = keysOf(effect).find((k) => k.id === keyId);
@@ -1091,7 +1176,7 @@ export class Project {
   setKeyFov(itemId: string, effectId: string, keyId: string, fov: number): boolean {
     const hit = this.findKey(itemId, effectId, keyId);
     const value = round3(clampFov(fov));
-    if (!hit || hit.key.fov === value) return false;
+    if (!hit || !('fov' in hit.key) || hit.key.fov === value) return false;
     hit.key.fov = value;
     this.touch();
     return true;
@@ -1486,7 +1571,10 @@ export class Project {
       if (hit && clip) at = { id: clip.id, demo: hit.demo };
     }
     // only the Edit screen can look at its movie from the fly camera
-    const src = createJobSource(job, this.app, this.screen === 'edit' ? { lookFrom: () => this.lookFrom() } : {});
+    // playing, frames are drawn once each; paused, a frame with motion blur or depth of field is
+    // worked up to the picture an export makes
+    const blend = () => (this.app.state.playing ? 'off' as const : 'refine' as const);
+    const src = createJobSource(job, this.app, this.screen === 'edit' ? { lookFrom: () => this.lookFrom(), blend } : { blend });
     let start = from ?? 0;
     if (at) {
       const i = job.clips.findIndex((c) => c.id === at!.id);
@@ -1566,7 +1654,8 @@ function loadOutput(): RenderJob['output'] {
   try {
     const v = JSON.parse(localStorage.getItem(OUTPUT_KEY) ?? 'null') as Partial<RenderJob['output']> | null;
     if (v && [1920, 1280, 1440].includes(v.width ?? 0) && [1080, 720].includes(v.height ?? 0) && (v.fps === 30 || v.fps === 60)) {
-      return { ...DEFAULT_OUTPUT, width: v.width!, height: v.height!, fps: v.fps };
+      const samples = (BLUR_SAMPLES_CHOICES as readonly number[]).includes(v.samples ?? 0) ? { samples: v.samples } : {};
+      return { ...DEFAULT_OUTPUT, width: v.width!, height: v.height!, fps: v.fps, ...samples };
     }
   } catch { /* use the default */ }
   return { ...DEFAULT_OUTPUT };

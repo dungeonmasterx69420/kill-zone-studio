@@ -1,7 +1,8 @@
 // The right column of the Export screen: what is exported (the movie, or one clip sent here from
-// the Clips screen), the format, size and frame rate, and the Export button.
+// the Clips screen), the format, size, frame rate and blur quality, and the Export button.
 import './export.css';
 import type { StudioApp } from '../app/app.ts';
+import { BLUR_SAMPLES_CHOICES, clampSamples } from '../clips/blur.ts';
 import { clearEl, el, fmtLength, vgButton, vgGroup, vgSelect } from '../clips/dom.ts';
 import { demoRangeOf, type DemoPart } from '../highlights/demoexport.ts';
 import { highlightName, itemLength, roundText } from '../highlights/edit.ts';
@@ -12,6 +13,10 @@ import type { Highlight } from '../highlights/types.ts';
 const SIZES: [string, string][] = [['1920x1080', '1920 x 1080'], ['1280x720', '1280 x 720'], ['1440x1080', '1440 x 1080 (4:3)']];
 const FPS: [string, string][] = [['60', '60 fps'], ['30', '30 fps']];
 const FORMATS: [ExportFormat, string][] = [['mp4', 'MP4'], ['dem', 'Demo file (.dem)']];
+const BLUR_LABEL = ['Fast', 'Good', 'Best'];
+const BLUR_QUALITY: [string, string][] = BLUR_SAMPLES_CHOICES.map((n, i) => [String(n), `${BLUR_LABEL[i]} (${n} pictures a frame)`]);
+const BLUR_TITLE = 'How many pictures of the demo each frame with motion blur or focus is averaged from. '
+  + 'More is smoother and takes longer to export. Frames without those effects take as long as ever.';
 const DEMO_NOTE = 'A demo holds raw game data, so effects, speed changes, camera paths and transitions are not included.';
 const CUTS_NOTE = 'This clip has cuts inside it. A demo cannot skip time, so it plays from the first kept moment to the last.';
 const CUTS_NOTE_MANY = 'Some clips have cuts inside them. A demo cannot skip time, so each plays from its first kept moment to its last.';
@@ -95,12 +100,14 @@ export class ExportPanel {
       p.setOutput({ width: w, height: h });
     });
     const fps = vgSelect(FPS, String(o.fps), (v) => p.setOutput({ fps: Number(v) }));
-    format.disabled = size.disabled = fps.disabled = p.exporting;
+    const blur = vgSelect(BLUR_QUALITY, String(clampSamples(o.samples)), (v) => p.setOutput({ samples: Number(v) }), BLUR_TITLE);
+    format.disabled = size.disabled = fps.disabled = blur.disabled = p.exporting;
     const note = (text: string) => el('div.vg-label-dim.hl-note', null, text);
     this.body.append(vgGroup('Format and quality',
       this.field('Format', format),
       dem ? null : this.field('Size', size),
       dem ? null : this.field('Frame rate', fps),
+      dem ? null : this.field('Blur quality', blur),
       dem ? note(DEMO_NOTE) : null,
       cuts ? note(parts.length > 1 ? CUTS_NOTE_MANY : CUTS_NOTE) : null,
       dem && movie && parts.length > 1 ? note(ZIP_NOTE) : null,

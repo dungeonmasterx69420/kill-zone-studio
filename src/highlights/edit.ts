@@ -4,14 +4,16 @@
 // The speed line of an item has its own file (./speedline.ts).
 // Pure functions (no DOM), so the tests run them in Node.
 import type { DemoTimeline, Vec3 } from '../contract/types.ts';
+import { clampShutter, SHUTTER_DEFAULT } from '../clips/blur.ts';
 import { clampFov, FOV_NORMAL } from '../clips/campath.ts';
+import { clampFocusDistance, clampStrength, FOCUS_DEFAULTS, makeFocusCurve } from '../clips/focus.ts';
 import { bakeMove, isMoveMode, MOVE_DEFAULTS, moveSettings, moveSpec, pushInKeys, PUSH_IN, type MoveMode, type MoveWorld } from '../clips/moves.ts';
 import { coverageOf } from '../demo/analysis.ts';
 import { cloneSpeedLine, hasSpeed, splitSpeedLine } from './speedline.ts';
 import {
   TRANSITION_SECONDS,
-  type CameraKey, type DraftItem, type EffectOf, type EffectType, type FovKey, type Highlight, type HighlightEffect, type HighlightKill,
-  type KeyedEffect, type Movie, type MovieItem, type MovieMarker, type RenderClip, type RenderJob, type StitchTransition,
+  type CameraKey, type DraftItem, type EffectKey, type EffectOf, type EffectType, type FocusKey, type FovKey, type Highlight, type HighlightEffect,
+  type HighlightKill, type KeyedEffect, type Movie, type MovieItem, type MovieMarker, type RenderClip, type RenderJob, type StitchTransition,
 } from './types.ts';
 
 /** Shortest clip, item and effect (demo seconds). */
@@ -246,13 +248,15 @@ export function removeMarker(movie: Movie, id: string): boolean {
 
 // ---------------------------------------------------------------- effects
 
-export const EFFECT_ORDER: EffectType[] = ['camera', 'fov', 'xray', 'hud'];
+export const EFFECT_ORDER: EffectType[] = ['camera', 'fov', 'blur', 'focus', 'xray', 'hud'];
 
 export const EFFECT_LABEL: Record<EffectType, string> = {
   xray: 'X-ray',
   fov: 'Field of view',
   hud: 'HUD',
   camera: 'Camera',
+  blur: 'Motion blur',
+  focus: 'Focus',
 };
 
 export const EFFECT_TITLE: Record<EffectType, string> = {
@@ -260,6 +264,8 @@ export const EFFECT_TITLE: Record<EffectType, string> = {
   fov: 'Zoom the first person view in and out with field of view keys',
   hud: 'Show or hide the HUD, kill feed and crosshair',
   camera: 'First person of another player, victim view, a camera path, an orbit or a follow camera',
+  blur: 'Motion blur as a camera makes it: fast turns and moving things smear, the HUD stays sharp',
+  focus: 'Depth of field: a player or a distance is in focus, what is nearer or farther blurs',
 };
 
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -273,10 +279,16 @@ function validFovKey(k: FovKey): boolean {
   return !!k && typeof k === 'object' && typeof k.id === 'string' && num(k.time) && num(k.fov);
 }
 
+function validFocusKey(k: FocusKey): boolean {
+  return !!k && typeof k === 'object' && typeof k.id === 'string' && num(k.time) && num(k.slot) && num(k.distance) && num(k.strength);
+}
+
 export function validEffect(e: HighlightEffect): boolean {
   if (!e || typeof e !== 'object' || typeof e.id !== 'string' || !(Number.isFinite(e.start) && Number.isFinite(e.end) && e.end > e.start)) return false;
   if (!(EFFECT_ORDER as string[]).includes(e.type)) return false;
   if (e.type === 'fov') return Array.isArray(e.keys) && e.keys.length > 0 && e.keys.every(validFovKey);
+  if (e.type === 'focus') return Array.isArray(e.keys) && e.keys.length > 0 && e.keys.every(validFocusKey);
+  if (e.type === 'blur') return num(e.shutter);
   if (e.type === 'camera') {
     if (e.mode === 'path') return Array.isArray(e.keys) && e.keys.length > 0 && e.keys.every(validCameraKey);
     // an orbit or a follow camera: its settings are read through moveSettings, which mends them
@@ -290,6 +302,7 @@ export function validEffect(e: HighlightEffect): boolean {
 export function cloneEffect<E extends HighlightEffect>(e: E): E {
   const out = { ...e };
   if (out.type === 'fov') out.keys = out.keys.map((k) => ({ ...k }));
+  else if (out.type === 'focus') out.keys = out.keys.map((k) => ({ ...k }));
   else if (out.type === 'camera' && out.keys) out.keys = out.keys.map((k) => ({ ...k, origin: [...k.origin] as Vec3, angles: [...k.angles] as Vec3 }));
   if (out.type === 'camera' && out.move) out.move = { ...out.move };
   return out;
@@ -325,6 +338,38 @@ export function fovKey(time: number, fov: number): FovKey {
   return { id: newId('fk-'), time: round3(time), fov: round3(clampFov(fov)) };
 }
 
+/** What a focus key is on: a player (slot above 0) or a fixed distance, and how much the rest blurs. */
+export type FocusAimValues = Pick<FocusKey, 'slot' | 'distance' | 'strength'>;
+
+export function focusKey(time: number, v: FocusAimValues): FocusKey {
+  return {
+    id: newId('ok-'),
+    time: round3(time),
+    slot: v.slot > 0 ? Math.round(v.slot) : 0,
+    distance: Math.round(clampFocusDistance(v.distance)),
+    strength: Math.round(clampStrength(v.strength) * 100) / 100,
+  };
+}
+
+/** A new focus effect with one key: that focus over [start, end]. */
+export function newFocus(start: number, end: number, key: FocusKey): EffectOf<'focus'> {
+  const e: EffectOf<'focus'> = { id: newId('fx-'), start: round3(start), end: round3(Math.max(end, start + MIN_PIECE)), type: 'focus', keys: [key] };
+  fitKeys(e);
+  return e;
+}
+
+/**
+ * What the focus of an effect is on at demo time t, as the values of a key: the target it is on
+ * (during a pull, the one it is nearer to) and the strength there. A key put at t with these
+ * changes as little as a key can.
+ */
+export function focusValuesAt(e: EffectOf<'focus'>, t: number): FocusAimValues {
+  const state = makeFocusCurve(e.keys)?.at(t);
+  if (!state) return { slot: 0, ...FOCUS_DEFAULTS };
+  const aim = state.aims.reduce((a, b) => (b.weight > a.weight ? b : a));
+  return { slot: aim.slot, distance: aim.distance, strength: state.strength };
+}
+
 /** A new camera path with one key: a still camera over [start, end]. */
 export function newPath(slot: number, start: number, end: number, key: CameraKey): EffectOf<'camera'> & { mode: 'path'; keys: CameraKey[] } {
   const e = { id: newId('fx-'), start: round3(start), end: round3(Math.max(end, start + MIN_PIECE)), type: 'camera' as const, mode: 'path' as const, slot, keys: [key] };
@@ -358,6 +403,14 @@ export function makeEffect(type: EffectType, h: Highlight, start: number, end: n
       return { ...base, type, keys };
     }
     case 'hud': return { ...base, type, hud: false, killFeed: false, crosshair: false };
+    case 'blur': return { ...base, type, shutter: SHUTTER_DEFAULT };
+    case 'focus': {
+      // on the player killed first in the range, else on the last one killed before it; without
+      // a kill at a fixed distance
+      const inRange = h.kills.find((k) => k.time >= start && k.time <= end + 0.5);
+      const victim = inRange?.victim ?? [...h.kills].reverse().find((k) => k.time < start)?.victim ?? 0;
+      return { ...base, type, keys: [focusKey(base.start, { slot: victim, ...FOCUS_DEFAULTS })] };
+    }
     case 'camera': {
       // the victim of the first kill in the range, else the last victim before it
       const inRange = h.kills.find((k) => k.time >= start && k.time <= end + 0.5);
@@ -472,11 +525,16 @@ export function moveToPath(e: HighlightEffect, world: MoveWorld): e is EffectOf<
   return true;
 }
 
-// ---------------------------------------------------------------- keys of camera paths and field of view effects
+// ---------------------------------------------------------------- keys of camera paths, field of view and focus effects
 
-/** The effect has keys in use: a field of view effect, or a camera effect that is a path. */
+/** The effect has keys in use: a field of view effect, a focus effect, or a camera effect that is
+ *  a path. */
 export function isKeyed(e: HighlightEffect | null | undefined): e is KeyedEffect {
-  return !!e && (e.type === 'fov' || (e.type === 'camera' && e.mode === 'path' && Array.isArray(e.keys)));
+  return !!e && (e.type === 'fov' || e.type === 'focus' || (e.type === 'camera' && e.mode === 'path' && Array.isArray(e.keys)));
+}
+
+export function isFocus(e: HighlightEffect | null | undefined): e is EffectOf<'focus'> {
+  return !!e && e.type === 'focus';
 }
 
 export function isPath(e: HighlightEffect | null | undefined): e is EffectOf<'camera'> & { mode: 'path'; keys: CameraKey[] } {
@@ -484,7 +542,7 @@ export function isPath(e: HighlightEffect | null | undefined): e is EffectOf<'ca
 }
 
 /** The keys of an effect in time order ([] for an effect without keys). */
-export function keysOf(e: HighlightEffect | null | undefined): (CameraKey | FovKey)[] {
+export function keysOf(e: HighlightEffect | null | undefined): EffectKey[] {
   return isKeyed(e) ? e.keys : [];
 }
 
@@ -492,10 +550,20 @@ export function keysOf(e: HighlightEffect | null | undefined): (CameraKey | FovK
  * Put a keyed effect in order after its keys changed: the keys by time, and its span. With two or
  * more keys the span runs from the first key to the last; with one key the span stays and the key
  * is kept inside it.
+ *
+ * A focus effect is different: it keeps the span it was given, with its keys inside, and holds its
+ * first key from the start and its last key to the end (so "on this player, then pull to that
+ * one" takes two keys, not four). Its span only grows, to take in a key put outside it.
  */
 export function fitKeys(e: KeyedEffect): void {
-  const keys: (CameraKey | FovKey)[] = e.keys;
+  const keys: EffectKey[] = e.keys;
   keys.sort((a, b) => a.time - b.time);
+  if (e.type === 'focus') {
+    if (!keys.length) return;
+    e.start = Math.min(e.start, keys[0].time);
+    e.end = round3(Math.max(e.end, keys[keys.length - 1].time, e.start + MIN_KEY_GAP));
+    return;
+  }
   if (keys.length >= 2) {
     e.start = keys[0].time;
     e.end = round3(Math.max(keys[keys.length - 1].time, e.start + MIN_KEY_GAP));
@@ -515,8 +583,8 @@ function nearKey<K extends { time: number }>(keys: K[], t: number): K | null {
 }
 
 /** The key of an effect at demo time t: the one the playhead is on. */
-export function keyAt(e: KeyedEffect, t: number): CameraKey | FovKey | null {
-  return nearKey<CameraKey | FovKey>(e.keys, t);
+export function keyAt(e: KeyedEffect, t: number): EffectKey | null {
+  return nearKey<EffectKey>(e.keys, t);
 }
 
 /**
@@ -550,18 +618,34 @@ export function putFovKey(e: EffectOf<'fov'>, t: number, fov: number): FovKey {
   return made;
 }
 
+/** Put a focus key at demo time t: a key already there gets the values, else a new one. */
+export function putFocusKey(e: EffectOf<'focus'>, t: number, v: FocusAimValues): FocusKey {
+  const made = focusKey(t, v);
+  const old = nearKey(e.keys, made.time);
+  if (old) {
+    old.slot = made.slot;
+    old.distance = made.distance;
+    old.strength = made.strength;
+    return old;
+  }
+  e.keys.push(made);
+  fitKeys(e);
+  return made;
+}
+
 /**
  * Move a key to demo time t. It cannot pass its neighbours (MIN_KEY_GAP stays between them) and
  * stays inside [min, max]. Returns whether it moved.
  */
 export function moveKey(e: KeyedEffect, keyId: string, t: number, min: number, max: number): boolean {
-  const keys: (CameraKey | FovKey)[] = e.keys;
+  const keys: EffectKey[] = e.keys;
   const i = keys.findIndex((k) => k.id === keyId);
   if (i < 0) return false;
-  // a single key holds over the effect's span and stays inside it
-  const only = keys.length === 1;
-  const lo = Math.max(min, only ? e.start : i > 0 ? keys[i - 1].time + MIN_KEY_GAP : -Infinity);
-  const hi = Math.min(max, only ? e.end : i + 1 < keys.length ? keys[i + 1].time - MIN_KEY_GAP : Infinity);
+  // a single key holds over the effect's span and stays inside it; so does every key of a focus
+  // effect
+  const inside = keys.length === 1 || e.type === 'focus';
+  const lo = Math.max(min, i > 0 ? keys[i - 1].time + MIN_KEY_GAP : inside ? e.start : -Infinity);
+  const hi = Math.min(max, i + 1 < keys.length ? keys[i + 1].time - MIN_KEY_GAP : inside ? e.end : Infinity);
   if (hi < lo) return false;
   const to = round3(Math.min(hi, Math.max(lo, t)));
   if (to === keys[i].time) return false;
@@ -573,7 +657,7 @@ export function moveKey(e: KeyedEffect, keyId: string, t: number, min: number, m
 /** Take a key out. Returns false when the effect has no such key. An effect left without keys
  *  has nothing to show: the caller removes it. */
 export function removeKey(e: KeyedEffect, keyId: string): boolean {
-  const keys: (CameraKey | FovKey)[] = e.keys;
+  const keys: EffectKey[] = e.keys;
   const i = keys.findIndex((k) => k.id === keyId);
   if (i < 0) return false;
   // down to one key: it holds over the span the keys had
@@ -605,15 +689,17 @@ export function moveEffect(e: HighlightEffect, start: number, min: number, max: 
 /**
  * Change one edge of an effect, keeping at least MIN_PIECE. The edge of a path or a field of view
  * effect with two or more keys is its first or last key: that key moves, as far as its neighbour.
+ * The edge of a focus effect moves by itself and stops at the effect's first or last key.
  */
 export function resizeEffect(e: HighlightEffect, edge: 'start' | 'end', t: number, min: number, max: number): void {
-  if (isKeyed(e) && e.keys.length >= 2) {
+  if (isKeyed(e) && e.type !== 'focus' && e.keys.length >= 2) {
     const k = edge === 'start' ? e.keys[0] : e.keys[e.keys.length - 1];
     moveKey(e, k.id, t, min, max);
     return;
   }
-  if (edge === 'start') e.start = round3(Math.min(Math.max(t, min), e.end - MIN_PIECE));
-  else e.end = round3(Math.max(Math.min(t, max), e.start + MIN_PIECE));
+  const focus = isFocus(e) && e.keys.length ? e.keys : null;
+  if (edge === 'start') e.start = round3(Math.min(Math.max(t, min), e.end - MIN_PIECE, focus ? focus[0].time : Infinity));
+  else e.end = round3(Math.max(Math.min(t, max), e.start + MIN_PIECE, focus ? focus[focus.length - 1].time : -Infinity));
   if (isKeyed(e)) fitKeys(e);
 }
 
@@ -639,12 +725,22 @@ export function effectSummary(e: HighlightEffect, playerName: (slot: number) => 
       const on = [e.hud && 'HUD', e.killFeed && 'kill feed', e.crosshair && 'crosshair'].filter(Boolean);
       return on.length === 3 ? 'All shown' : on.length ? `Only ${on.join(', ')}` : 'All hidden';
     }
+    case 'blur': return `${Math.round(clampShutter(e.shutter) * 100)}%`;
+    case 'focus': {
+      const on = [...new Set(e.keys.map((k) => focusAimText(k, playerName)))];
+      return e.keys.length === 1 ? `${on[0]}, ${Math.round(e.keys[0].strength * 100)}%` : `${count(e.keys.length)}, ${on.length === 1 ? on[0] : `${on.length} targets`}`;
+    }
     case 'camera':
       if (e.mode === 'path') return (e.keys?.length ?? 0) === 1 ? 'Still camera' : `Path, ${count(e.keys?.length ?? 0)}`;
       if (e.mode === 'orbit') return `Orbit: ${playerName(e.slot)}, ${Math.round(Math.abs(moveSettings('orbit', e.move).turn))}\u00b0`;
       if (e.mode === 'follow') return `Follow: ${playerName(e.slot)}`;
       return `${e.mode === 'victim' ? 'Victim' : 'First person'}: ${playerName(e.slot)}`;
   }
+}
+
+/** What a focus key is on: the player's name, or "400 units". */
+export function focusAimText(k: Pick<FocusKey, 'slot' | 'distance'>, playerName: (slot: number) => string): string {
+  return k.slot > 0 ? playerName(k.slot) : `${Math.round(k.distance)} units`;
 }
 
 export function fmtSpeed(s: number): string {

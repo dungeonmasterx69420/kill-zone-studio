@@ -11,8 +11,9 @@
 // sideways = reorder; a marker flag = pick it; effect lanes: drag a bar to move it, its edges to
 // resize; a drag on empty space picks a range for new effects. Wheel zooms around the cursor,
 // shift + wheel pans.
-// A camera path and a field of view effect show a diamond per key on their bar: click one to pick
-// it (the playhead goes there), drag it to move it in time as far as its neighbours.
+// A camera path, a field of view effect and a focus effect show a diamond per key on their bar:
+// click one to pick it (the playhead goes there), drag it to move it in time as far as its
+// neighbours. A double click on the focus lane puts a focus key there.
 // The speed lane shows each clip's speed line (slow is low, fast is high, on a scale where half
 // and double speed are the same distance from normal) with a square per point: drag a point up
 // and down for its speed and sideways for its time (Shift keeps to one direction; it stops at its
@@ -23,15 +24,15 @@
 // S split, M marker, Delete removes what is picked, arrows step a frame, shift + arrows jump to
 // the next mark, up / down to the next clip edge, Home / End, Escape clears the picks. F turns the
 // fly camera on and off, C puts a camera key at the playhead (fly camera on, movie paused), V a
-// field of view key (fly camera off), R a speed point. While the fly camera is on, W A S D Q E
-// move it, so Q, W and S do not trim or split until it is off again.
+// field of view key (fly camera off), G a focus key, R a speed point. While the fly camera is on,
+// W A S D Q E move it, so Q, W and S do not trim or split until it is off again.
 import './timeline.css';
 import type { StudioApp } from '../app/app.ts';
 import { isTyping } from '../app/cameracontrol.ts';
 import { el, vgButton } from '../clips/dom.ts';
 import type { PlannedPiece } from '../clips/plan.ts';
 import { outputLength, SPEED_MAX, SPEED_MIN } from '../clips/speed.ts';
-import { EFFECT_LABEL, EFFECT_ORDER, effectSummary, fmtFov, fmtSpeed, isKeyed, keysOf, moveEffect, resizeEffect, roundText } from '../highlights/edit.ts';
+import { EFFECT_LABEL, effectSummary, fmtFov, fmtSpeed, focusAimText, isKeyed, keysOf, moveEffect, resizeEffect, roundText } from '../highlights/edit.ts';
 import type { Project, SpeedEdit, TimelineMark } from '../highlights/project.ts';
 import { addPoint, cloneSpeedLine, easeRoom, movePoint, roundSpeed, scalePoints, setPointEase, setPointSpeed } from '../highlights/speedline.ts';
 import { TRANSITION_LABEL, type EffectType, type HighlightEffect, type MovieItem } from '../highlights/types.ts';
@@ -51,7 +52,7 @@ const SPEED_PAD = 5;
 
 /** The lanes under the clips, from the top: one per effect type, and the speed line. */
 type Lane = EffectType | 'speed';
-const LANES: Lane[] = ['camera', 'fov', 'speed', 'xray', 'hud'];
+const LANES: Lane[] = ['camera', 'fov', 'focus', 'blur', 'speed', 'xray', 'hud'];
 const laneHeight = (lane: Lane): number => (lane === 'speed' ? SPEED_H : LANE_H);
 const HEIGHT = LANES_Y + LANES.reduce((n, lane) => n + laneHeight(lane) + LANE_GAP, 0) + 2;
 const HANDLE_W = 5;
@@ -78,10 +79,12 @@ const EFFECT_COLOR: Record<EffectType, string> = {
   fov: 'rgb(190,140,60)',
   hud: 'rgb(110,160,110)',
   camera: 'rgb(190,90,90)',
+  blur: 'rgb(150,132,170)',
+  focus: 'rgb(70,160,150)',
 };
 
 /** The lanes' names: the effect's label where it fits beside the lane. */
-const LANE_LABEL: Record<Lane, string> = { ...EFFECT_LABEL, fov: 'FOV', speed: 'Speed' };
+const LANE_LABEL: Record<Lane, string> = { ...EFFECT_LABEL, fov: 'FOV', blur: 'Blur', speed: 'Speed' };
 /** How near the mouse has to be to a key's diamond to take it (pixels). */
 const KEY_PX = 5;
 /** How near the mouse has to be to a speed point, a handle or the speed line (pixels). */
@@ -429,13 +432,17 @@ export class MovieTimeline {
     return `${EFFECT_LABEL[e.type]}: ${effectSummary(e, (slot) => tl?.nameAt(slot, e.start) || `player ${slot}`)}`;
   }
 
-  /** "Camera key 2 of 5" / "Field of view key 1 of 4: 60" */
+  /** "Camera key 2 of 5" / "Field of view key 1 of 4: 60" / "Focus key 1 of 2: rook, 50%" */
   private keyText(e: HighlightEffect, keyId: string): string {
     const keys = keysOf(e);
-    const i = keys.findIndex((k) => k.id === keyId);
-    if (i < 0) return '';
-    const which = `key ${i + 1} of ${keys.length}`;
-    return e.type === 'fov' ? `Field of view ${which}: ${fmtFov(keys[i].fov)}` : `Camera ${which}`;
+    const k = keys.find((x) => x.id === keyId);
+    if (!k) return '';
+    const which = `key ${keys.indexOf(k) + 1} of ${keys.length}`;
+    if ('strength' in k) {
+      const tl = this.app.timeline;
+      return `Focus ${which}: ${focusAimText(k, (slot) => tl?.nameAt(slot, k.time) || `player ${slot}`)}, ${Math.round(k.strength * 100)}%`;
+    }
+    return e.type === 'fov' ? `Field of view ${which}: ${fmtFov(k.fov)}` : `Camera ${which}`;
   }
 
   /** "Speed point 2 of 4: 0.25x" */
@@ -503,8 +510,19 @@ export class MovieTimeline {
     c.addEventListener('dblclick', (ev) => {
       if (this.empty || this.project.exporting) return;
       const { x, y } = this.pos(ev);
-      if (x < LABEL_W - 2 || !this.inSpeedLane(y)) return;
+      if (x < LABEL_W - 2) return;
       const L = this.layout();
+      // the focus lane: a focus key at that moment (the click before it took the playhead there)
+      const focusY = this.laneY('focus');
+      if (y >= focusY && y <= focusY + LANE_H) {
+        if (this.keyAt(L, x, y) || !this.cellAt(L, x)) return;
+        this.app.pause();
+        this.project.seekOut(clamp(this.tOf(x), 0, L.len));
+        this.project.addFocusKey();
+        ev.preventDefault();
+        return;
+      }
+      if (!this.inSpeedLane(y)) return;
       const cell = this.cellAt(L, x);
       if (!cell || this.speedPointAt(L, x, y)) return;
       const demo = this.demoAt(cell.item.id, x);
@@ -747,6 +765,8 @@ export class MovieTimeline {
         } else if (hit) {
           cursor = hit.mode === 'move' ? 'grab' : 'col-resize';
           title = this.effectText(hit.bar.effect);
+        } else if (y >= this.laneY('focus') && y <= this.laneY('focus') + LANE_H && this.cellAt(L, x)) {
+          title = 'Double click puts a focus key here';
         }
       }
     }
@@ -1148,11 +1168,12 @@ export class MovieTimeline {
     // the fly camera is on: W A S D Q E move it (the camera control listens for them)
     if (p.fly && k.length === 1 && 'wasdqe'.includes(k)) return false;
     // a held key repeats: only the frame steps and the jumps go on, the rest act once
-    if (ev.repeat && k.length === 1 && k !== ',' && k !== '.') return 'jkliowqmsfcvr'.includes(k);
+    if (ev.repeat && k.length === 1 && k !== ',' && k !== '.') return 'jkliowqmsfcvgr'.includes(k);
     switch (k) {
       case 'f': p.setFly(!p.fly); return true;
       case 'c': p.addCameraKey(); return true;
       case 'v': if (!p.fly) p.addFovKey(); return true;
+      case 'g': p.addFocusKey(); return true;
       case 'r': p.addSpeedPoint(); return true;
       case 'j': app.shuttle(-1); return true;
       case 'k': app.shuttle(0); return true;

@@ -35,9 +35,18 @@
 // as a free camera, so nothing of the first person view (weapon, crosshair) is drawn with it and
 // the player's own body is. A plan made without a MoveWorld has the same lengths and times, and
 // shows the clip's first person where a move would be.
+//
+// Motion blur and depth of field are not pictures of their own: a frame that has one is the
+// average of several pictures of the demo (src/clips/blur.ts). The plan says how each frame is to
+// be blurred (LayerSpec.shutter, LayerSpec.focus) and gives the layer of each of those pictures
+// (JobPlan.sampleLayer): a sample is a video time a little before the frame's, and its demo time
+// comes from the same speed line as everything else, so slow motion blurs less of the demo per
+// frame. A focus on a player is looked up in the demo through the same MoveWorld as the moves.
 import type { CameraSpec } from '../contract/modules.ts';
 import type { HighlightEffect, RenderClip, RenderJob, StitchTransition, XrayLook, EffectOf } from '../highlights/types.ts';
+import { clampShutter } from './blur.ts';
 import { FOV_NORMAL, makeFovCurve, makePath, type CameraPath, type FovCurve } from './campath.ts';
+import { makeFocusCurve, resolveFocus, type FocusCurve, type FocusSpec } from './focus.ts';
 import { movePose, moveSpec, type MoveSpec, type MoveWorld } from './moves.ts';
 import { demoAtSegments, outAtSegments, segmentAtOut, segmentSpeedAt, speedSegments, type SpeedSegment } from './speed.ts';
 
@@ -83,6 +92,9 @@ export interface HudWindow { demoStart: number; demoEnd: number; hud: HudParts }
  *  those are worked out per demo time. */
 export interface CameraWindow { demoStart: number; demoEnd: number; camera: CameraSpec | null; path?: CameraPath; move?: MoveSpec }
 export interface FovWindow { demoStart: number; demoEnd: number; curve: FovCurve }
+/** A motion blur effect: the share of the frame time the shutter is open. */
+export interface BlurWindow { demoStart: number; demoEnd: number; shutter: number }
+export interface FocusWindow { demoStart: number; demoEnd: number; curve: FocusCurve }
 
 export interface PlannedPiece {
   /** Index in plan.pieces. */
@@ -106,6 +118,8 @@ export interface PlannedPiece {
   huds: HudWindow[];
   cameras: CameraWindow[];
   fovs: FovWindow[];
+  blurs: BlurWindow[];
+  focuses: FocusWindow[];
   /** Map local output seconds -> demo time. */
   demoAt(local: number): number;
   /** Map demo time -> local output seconds (first output time showing that demo time). */
@@ -118,6 +132,16 @@ export interface PlannedPiece {
   fovAt(demo: number): number;
   /** HUD parts at a demo time of this clip (before the first person rule for the crosshair). */
   hudAt(demo: number): HudParts;
+  /** Motion blur at a demo time of this clip: the share of the frame time the shutter is open
+   *  (0 without an effect). */
+  shutterAt(demo: number): number;
+  /** Depth of field at a demo time of this clip, with the players in focus looked up in the demo
+   *  at that time; null without an effect or at strength 0. */
+  focusAt(demo: number): FocusSpec | null;
+  /** The demo time since which the camera on at `demo` has been on without a break: the clip's
+   *  start, or where a camera effect last took over or let go. The samples of a blurred frame do
+   *  not reach back past it, so a switch of camera inside a clip stays a clean cut. */
+  cameraSince(demo: number): number;
 }
 
 export interface LayerSpec {
@@ -147,6 +171,10 @@ export interface LayerSpec {
   hudSlot: number;
   /** HUD parts drawn on this layer (crosshair already off when not first person) */
   hud: HudParts;
+  /** motion blur: the share of the frame time the shutter is open, 0 = none */
+  shutter: number;
+  /** depth of field for this frame, null = everything sharp */
+  focus: FocusSpec | null;
 }
 
 export interface TransitionSpec {
@@ -178,6 +206,13 @@ export interface JobPlan {
   demoAt(t: number): { clip: number; demo: number } | null;
   /** First output time showing demo time `demo` of clip `clip` (clamped to that clip). */
   outAt(clip: number, demo: number): number;
+  /**
+   * One of the pictures a blurred frame is averaged from: the layer `of` (a layer of the frame)
+   * as it is at output time `t`, a moment shortly before the frame's (sampleTime in ./blur.ts).
+   * The time stays inside the layer's piece, and its demo time does not go back past the last
+   * switch of camera (PlannedPiece.cameraSince).
+   */
+  sampleLayer(of: LayerSpec, t: number): LayerSpec;
 }
 
 // ---------------------------------------------------------------- tuning
@@ -291,6 +326,8 @@ function makePiece(clip: RenderClip, clipIndex: number, world: MoveWorld | null)
   const huds: HudWindow[] = [];
   const cameras: CameraWindow[] = [];
   const fovs: FovWindow[] = [];
+  const blurs: BlurWindow[] = [];
+  const focuses: FocusWindow[] = [];
 
   /** Demo span clipped to the clip; null if empty. */
   const demoSpan = (e: { start: number; end: number }): { a: number; b: number } | null => {
@@ -323,6 +360,14 @@ function makePiece(clip: RenderClip, clipIndex: number, world: MoveWorld | null)
     } else if (e.type === 'hud') {
       const s = demoSpan(e);
       if (s) huds.push({ demoStart: s.a, demoEnd: s.b, hud: { status: !!e.hud, killFeed: !!e.killFeed, crosshair: !!e.crosshair } });
+    } else if (e.type === 'blur') {
+      const s = demoSpan(e);
+      if (s) blurs.push({ demoStart: s.a, demoEnd: s.b, shutter: clampShutter(e.shutter) });
+    } else if (e.type === 'focus') {
+      // a focus effect keeps its own span: its first key holds from the start, its last to the end
+      const curve = makeFocusCurve(e.keys);
+      const s = curve ? demoSpan(e) : null;
+      if (s && curve) focuses.push({ demoStart: s.a, demoEnd: s.b, curve });
     } else if (e.type === 'camera' && e.mode === 'path') {
       const path = makePath(e.keys);
       const s = path ? demoSpan(keyedSpan(e, path, path.keys.length)) : null;
@@ -354,8 +399,25 @@ function makePiece(clip: RenderClip, clipIndex: number, world: MoveWorld | null)
     }
     return w.camera ?? baseCamera;
   };
+  const cameraSince = (d: number): number => {
+    const on = lastCovering(cameras, d);
+    const at = on ? cameras.indexOf(on) : -1;
+    let since = on ? on.demoStart : clip.demoStart;
+    // a camera that was on top of this one until it ended
+    for (let i = at + 1; i < cameras.length; i++) {
+      const end = cameras[i].demoEnd;
+      if (end <= d && end > since) since = end;
+    }
+    return since;
+  };
+  const focusAt = (d: number): FocusSpec | null => {
+    const w = lastCovering(focuses, d);
+    const state = w?.curve.at(d);
+    if (!state || !(state.strength > 0)) return null;
+    return resolveFocus(state, (slot) => world?.headAt(slot, d) ?? null);
+  };
   return {
-    clipIndex, clip, duration, segments, killDemo, killOut, xray, huds, cameras, fovs,
+    clipIndex, clip, duration, segments, killDemo, killOut, xray, huds, cameras, fovs, blurs, focuses,
     demoAt: (local) => demoAtSegs(segments, local, clip.demoStart),
     outAt: (demo) => outAtSegs(segments, demo),
     speedAt: (local) => {
@@ -366,6 +428,9 @@ function makePiece(clip: RenderClip, clipIndex: number, world: MoveWorld | null)
     cameraAt,
     fovAt: (d) => lastCovering(fovs, d)?.curve.at(d) ?? FOV_NORMAL,
     hudAt: (d) => lastCovering(huds, d)?.hud ?? { ...BASE_HUD },
+    shutterAt: (d) => lastCovering(blurs, d)?.shutter ?? 0,
+    focusAt,
+    cameraSince,
   };
 }
 
@@ -405,9 +470,10 @@ export function planJob(job: RenderJob, world: MoveWorld | null = null): JobPlan
 
   const duration = pieces.length ? pieces[pieces.length - 1].outEnd : 0;
 
-  function layerFor(p: PlannedPiece, t: number): LayerSpec {
+  /** `notBefore`: the earliest demo time the layer may show (a sample of a blurred frame). */
+  function layerFor(p: PlannedPiece, t: number, notBefore = -Infinity): LayerSpec {
     const local = t - p.outStart;
-    const demoTime = p.demoAt(local);
+    const demoTime = Math.max(p.demoAt(local), notBefore);
     let xrayStrength = 0, xrayGlow = 0;
     // later in the list wins
     for (let i = p.xray.length - 1; i >= 0; i--) {
@@ -437,7 +503,16 @@ export function planJob(job: RenderJob, world: MoveWorld | null = null): JobPlan
       firstPerson,
       hudSlot: p.clip.slot,
       hud: { status: hud.status, killFeed: hud.killFeed, crosshair: hud.crosshair && firstPerson },
+      shutter: p.shutterAt(demoTime),
+      focus: p.focusAt(demoTime),
     };
+  }
+
+  function sampleLayer(of: LayerSpec, tIn: number): LayerSpec {
+    const p = pieces[of.piece];
+    if (!p) return of;
+    const t = Math.min(p.outEnd, Math.max(p.outStart, finite(tIn) ? tIn : p.outStart));
+    return layerFor(p, t, p.cameraSince(of.demoTime));
   }
 
   /** Index of the last piece that starts at or before t. */
@@ -508,6 +583,6 @@ export function planJob(job: RenderJob, world: MoveWorld | null = null): JobPlan
     return Math.min(p.outEnd, p.outStart + p.outAt(d));
   }
 
-  return { duration, pieces, at, demoAt, outAt };
+  return { duration, pieces, at, demoAt, outAt, sampleLayer };
 }
 

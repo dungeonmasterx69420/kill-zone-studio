@@ -94,12 +94,31 @@ export interface FovKey {
 }
 
 /**
+ * One key of a focus effect: what is sharp at a demo time, and how much the rest blurs. With
+ * `slot` set the focus is on that player's head and follows it; without, it sits `distance` units
+ * in front of the camera.
+ */
+export interface FocusKey {
+  /** "ok-<random>", unique inside its effect. */
+  id: string;
+  time: number;
+  /** The player in focus; 0 = no player, the focus is at `distance`. */
+  slot: number;
+  /** Units from the camera to what is in focus. Used without a player, and where the demo knows
+   *  nothing of the player. */
+  distance: number;
+  /** 0..1 how much things nearer and farther than the focus blur (0 = everything sharp). */
+  strength: number;
+}
+
+/**
  * An effect of a movie item over the demo span [start, end]. Where two effects of the same type
  * overlap, the one later in the list wins. Speed is not an effect: an item has one speed line.
  *
- * An effect with keys (a camera path, a field of view effect) with two or more keys spans from its
- * first key to its last, and start / end follow the keys. With one key it holds that key's value
- * over the span it was given.
+ * A camera path or a field of view effect with two or more keys spans from its first key to its
+ * last, and start / end follow the keys. With one key it holds that key's value over the span it
+ * was given. A focus effect keeps the span it was given whatever its keys: it holds its first key
+ * from the start and its last key to the end.
  */
 export type HighlightEffect = { id: string; start: number; end: number } & (
   /** See players through walls. strength 0..1; flash pops in bright and fades, steady stays on. */
@@ -116,10 +135,21 @@ export type HighlightEffect = { id: string; start: number; end: number } & (
    *  a still camera when there is one key; orbit: a camera that circles `slot`; follow: a camera
    *  behind `slot` (both set by `move`, see src/clips/moves.ts). */
   | { type: 'camera'; mode: CameraMode; slot: number; keys?: CameraKey[]; move?: CameraMove }
+  /** Motion blur: every frame of the video is the average of moments of the demo spread over the
+   *  time the shutter is open. shutter 0..1 is the share of the frame time it is open (0.5 = the
+   *  180 degree shutter of a film camera, 1 = the whole frame). The HUD is not blurred. */
+  | { type: 'blur'; shutter: number }
+  /** Depth of field: what is in focus stays sharp, things nearer and farther blur as through a
+   *  lens. The focus is eased from key to key (see src/clips/focus.ts), on the first key before
+   *  it and on the last after it; the weapon in hand stays sharp. */
+  | { type: 'focus'; keys: FocusKey[] }
 );
 
 /** An effect that has keys. */
-export type KeyedEffect = EffectOf<'fov'> | (EffectOf<'camera'> & { mode: 'path'; keys: CameraKey[] });
+export type KeyedEffect = EffectOf<'fov'> | EffectOf<'focus'> | (EffectOf<'camera'> & { mode: 'path'; keys: CameraKey[] });
+
+/** A key of any effect that has keys. */
+export type EffectKey = CameraKey | FovKey | FocusKey;
 
 export type EffectOf<T extends EffectType> = Extract<HighlightEffect, { type: T }>;
 
@@ -239,7 +269,9 @@ export interface RenderJob {
   name: string;
   demoPath: string;
   clips: RenderClip[];
-  output: { width: number; height: number; fps: number; crf: number };
+  /** `samples`: how many pictures of the demo each frame with motion blur or depth of field is
+   *  averaged from (missing: BLUR_SAMPLES_DEFAULT in src/clips/blur.ts). */
+  output: { width: number; height: number; fps: number; crf: number; samples?: number };
 }
 
 export const DEFAULT_OUTPUT: RenderJob['output'] = { width: 1920, height: 1080, fps: 60, crf: 18 };

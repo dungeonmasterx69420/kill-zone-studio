@@ -26,7 +26,28 @@ export interface PlannedSound {
   local: boolean;
   /** Not positional: radio, announcer (played centred at full volume for everyone). */
   global: boolean;
-  source: 'svc_sound' | 'shot' | 'radio' | 'world';
+  source: 'svc_sound' | 'shot' | 'radio' | 'world' | 'viewmodel' | 'hud' | 'ambient';
+  /** A sound of the map itself: when its file loops it plays until the server stops it. */
+  ambient?: boolean;
+}
+
+/**
+ * Whether a new sound event silences one that is playing (S_StartDynamicSound, S_StartStaticSound,
+ * S_AlterChannel). A stop names the sound file it ends (any sentence, for a sentence). Otherwise a
+ * new sound takes over its entity's channel, except on CHAN_AUTO and CHAN_STATIC: those play
+ * next to whatever is there.
+ */
+export function silences(ev: PlannedSound, playing: PlannedSound): boolean {
+  if (playing.entity !== ev.entity || playing.channel !== ev.channel || playing.local !== ev.local) return false;
+  if (ev.stop) return ev.sample.startsWith('!') ? playing.sample.startsWith('!') : playing.sample === ev.sample;
+  return ev.channel !== CHAN_AUTO && ev.channel !== CHAN_STATIC;
+}
+
+/** Where in a looping sound playback is after `into` seconds of it (the loop runs from loopStart to the end). */
+export function loopPhase(into: number, loopStart: number, duration: number): number {
+  if (into < duration) return Math.max(0, into);
+  const span = duration - loopStart;
+  return span > 1e-4 ? loopStart + ((into - loopStart) % span) : loopStart;
 }
 
 interface FireSound { samples: string[]; attenuation: number; volume?: number }

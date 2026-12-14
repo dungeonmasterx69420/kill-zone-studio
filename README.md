@@ -35,6 +35,8 @@ their HLTV demos for you.
   reorder them (the rest closes up by itself), add x-ray, slow motion and speed ramps, HUD on or
   off, field of view keys to zoom, another player's view or a camera path you fly and key yourself,
   ready-made camera moves (orbit, follow from behind, push in on a kill, the victim's view),
+  motion blur as a camera makes it (every frame averaged from many moments of the demo) and real
+  depth of field with focus on a player or a distance and keyed focus pulls,
   and pick a transition between clips. **Export**
   makes the video. Edits are saved per demo, can be undone, and are only rendered when you export.
 
@@ -85,7 +87,8 @@ the privacy policy are in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
    (**Delete**): everything after it closes up. Add effects to the picked clip or to a range you
    drag on the timeline, and pick the transition into each clip on the right. Kills, deaths and
    bomb moments are marked on the timeline.
-4. **Export.** Pick the format, size and frame rate and click the export button. Videos go to
+4. **Export.** Pick the format, size and frame rate (and, for motion blur and focus, the blur
+   quality) and click the export button. Videos go to
    `Videos\Kill-Zone Demo Studio` (change it in Settings).
 
 **Back to the demo**, next to the three screen buttons, returns to watching the demo from any
@@ -126,6 +129,7 @@ On the Edit screen:
 | F | Fly camera on / off (WASD and mouse drag, Q / E down / up, Shift for faster) |
 | C | Add a camera key at the playhead (fly camera on) |
 | V | Add a field of view key at the playhead (fly camera off) |
+| G | Add a focus key at the playhead |
 | Delete | Remove the picked clip, effect, key or marker and close the gap |
 | Esc | Clear the picks |
 

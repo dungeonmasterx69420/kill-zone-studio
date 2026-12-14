@@ -3,7 +3,7 @@
 // key, the watched player's health reports, the scoreboard's title and latency column.
 // Built once from the raw demo by buildHudExtra(); the Timeline hands it out.
 import type {
-  DamageEvent, HudHintEvent, ProgressBarEvent, SpectatorUpdateEvent, TextMessageEvent,
+  AudioMessageEvent, DamageEvent, HudHintEvent, ProgressBarEvent, SpectatorUpdateEvent, TextMessageEvent, WeaponMenuData,
 } from '../contract/types.ts';
 import type { GameMsg, RawDemo } from './parser.ts';
 import type { Series } from './data.ts';
@@ -14,6 +14,8 @@ export interface HudExtraData {
   progressBars: ProgressBarEvent[];
   damages: DamageEvent[];
   hints: HudHintEvent[];
+  audioMessages: AudioMessageEvent[];
+  weaponMenu: WeaponMenuData;
   scoreboardSpans: { from: number; to: number }[];
   spectatorUpdates: SpectatorUpdateEvent[];
   /** ServerName messages in time order (the scoreboard's title). */
@@ -74,8 +76,16 @@ export function buildHudExtra(raw: RawDemo, msgs: readonly GameMsg[], t0: number
   const hints: HudHintEvent[] = [];
   const spectatorUpdates: SpectatorUpdateEvent[] = [];
   const serverNames: { time: number; name: string }[] = [];
+  const audioMessages: AudioMessageEvent[] = [];
+  const textMenus: { time: number; slots: number; seconds: number }[] = [];
   for (const m of msgs) {
     switch (m.k) {
+      case 'showmenu':
+        if (Number.isFinite(m.t)) textMenus.push({ time: m.t, slots: m.slots, seconds: m.seconds });
+        break;
+      case 'sendaudio':
+        if (Number.isFinite(m.t) && m.code) audioMessages.push({ time: m.t, sender: m.sender, sound: m.code, pitch: m.pitch });
+        break;
       case 'textmsg': {
         if (m.dest === PRINT_CENTER || m.dest === PRINT_TALK) {
           if (m.text.length) textMessages.push({ time: m.t, place: m.dest === PRINT_CENTER ? 'center' : 'chat', args: m.text.slice(), slot: 0 });
@@ -128,7 +138,13 @@ export function buildHudExtra(raw: RawDemo, msgs: readonly GameMsg[], t0: number
   const roster: HudExtraData['roster'] = [];
   for (let s = 1; s < seats.length; s++) if (seats[s]?.length) roster.push({ slot: s, changes: seats[s] });
   return {
-    textMessages, progressBars, damages, hints,
+    textMessages, progressBars, damages, hints, audioMessages,
+    weaponMenu: {
+      keys: raw.menuKeys ?? [],
+      textMenus,
+      carried: (raw.ownWeaponBits ?? []).map(([time, bits]) => ({ time, bits })),
+      weapons: raw.hud.weaponList.map((w) => ({ id: w.id, slot: w.slot, position: w.pos })),
+    },
     scoreboardSpans: scoreboardSpans(raw.scoreKeys ?? [], tEnd),
     spectatorUpdates, serverNames, pings, roster,
   };

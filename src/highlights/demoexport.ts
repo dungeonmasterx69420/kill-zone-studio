@@ -59,10 +59,11 @@ type SidecarClip = Pick<Highlight, 'id' | 'kind' | 'badges' | 'slot' | 'playerNa
 /** What is written next to an exported demo. Every time in `clip` and `items` is a time of the NEW
  *  demo. Version 3 since 1.3: effects may be camera paths and field of view keys. Version 4 since
  *  1.4: an item has a speed line in place of speed effects. Version 5 since 1.5: a camera effect
- *  may be an orbit or a follow camera. */
+ *  may be an orbit or a follow camera. Version 6 since 1.6: an item may have motion blur and
+ *  focus effects. */
 export interface DemoSidecar {
   format: typeof SIDECAR_FORMAT;
-  version: 5;
+  version: 6;
   /** File name of the demo it was cut from. */
   sourceDemo: string;
   /** The range taken from the source demo (source times). */
@@ -85,7 +86,7 @@ export function makeSidecar(part: DemoPart, sourceDemo: string, range: DemoRange
   const h = part.clip;
   return {
     format: SIDECAR_FORMAT,
-    version: 5,
+    version: 6,
     sourceDemo,
     sourceRange: [range.start, range.end],
     offset,
@@ -109,7 +110,7 @@ const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinit
 
 /** A sidecar read from JSON, or null when it is not one of ours or is damaged. Sidecars written by
  *  1.x (the edit on the highlight), by 1.2 (zooms, still free cameras) and by 1.3 (speed effects)
- *  come back in today's shape; one written by 1.4 is in it already. */
+ *  come back in today's shape; one written by 1.4 or 1.5 is in it already. */
 export function readSidecar(json: unknown): DemoSidecar | null {
   if (!json || typeof json !== 'object') return null;
   const s = json as Partial<Omit<DemoSidecar, 'version'>> & { version?: number; highlight?: SidecarClip & Partial<OldEdit> };
@@ -122,12 +123,12 @@ export function readSidecar(json: unknown): DemoSidecar | null {
   } else if ((s.version === 2 || s.version === 3) && Array.isArray(items)) {
     const old = s.version === 2;
     items = items.map((p) => (p && typeof p === 'object' && num(p.start) && num(p.end) ? (old ? upgradeItem(p) : speedToLine(p)) : p));
-  } else if (s.version !== 4 && s.version !== 5) return null;
+  } else if (s.version !== 4 && s.version !== 5 && s.version !== 6) return null;
   if (!clip || typeof clip !== 'object' || !Array.isArray(items)) return null;
   if (!num(clip.start) || !num(clip.end) || !(clip.end > clip.start) || !num(clip.slot) || !Array.isArray(clip.kills)) return null;
   return {
     format: SIDECAR_FORMAT,
-    version: 5,
+    version: 6,
     sourceDemo: String(s.sourceDemo ?? ''),
     sourceRange: Array.isArray(s.sourceRange) && num(s.sourceRange[0]) && num(s.sourceRange[1]) ? [s.sourceRange[0], s.sourceRange[1]] : [clip.start, clip.end],
     offset: num(s.offset) ? s.offset : 0,

@@ -196,6 +196,11 @@ export interface SoundEvent {
   origin: Vec3 | null;      // null for the recorder's own local sounds (play non-positional)
   stop: boolean;            // SND_STOP
   local: boolean;           // from the demo's own "sound" frames (recorder's client-side sounds)
+  /** A sound of the map itself (ambient_generic). The ones that came while the map loaded have the demo's start time. */
+  ambient?: boolean;
+  /** Ambient only: changes the volume / the pitch of the sound that is playing instead of starting one. */
+  changeVolume?: boolean;
+  changePitch?: boolean;
 }
 
 export interface EffectEvent {
@@ -326,6 +331,14 @@ export interface DemoTimeline {
   readonly progressBars?: readonly ProgressBarEvent[];
   /** Damage the recorder took, with where it came from (the Damage message). */
   readonly damages?: readonly DamageEvent[];
+  /** Sounds the server told the recorder's game to play (SendAudio): every radio call it heard. */
+  readonly audioMessages?: readonly AudioMessageEvent[];
+  /** What the weapon menu of the recorder's HUD went by: its keys, the text menus, the weapons carried. */
+  readonly weaponMenu?: WeaponMenuData;
+  /** Every start of an animation of the recorder's weapon in hand, in time order. */
+  readonly ownWeaponAnims?: readonly { time: number; sequence: number }[];
+  /** The recorder's own view at a time (weapon in hand, field of view, watching someone), null in HLTV demos. */
+  recorderViewAt?(time: number): PovState | null;
   /** Hint lines of the game ("Press DUCK for Spectator Menu": the HudTextArgs message). */
   readonly hints?: readonly HudHintEvent[];
   /** Stretches the recorder held the scoreboard open (+showscores / -showscores in the demo). */
@@ -346,6 +359,30 @@ export interface DemoTimeline {
   /** Health and money of a player as the game's scoreboard had them (HealthInfo / Account messages):
    *  null when never sent or hidden from the recorder. */
   scoreboardInfoAt?(slot: number, time: number): { health: number | null; money: number | null };
+}
+
+/** Everything the weapon menu of the recorder's HUD reacts to (it makes sounds, see src/audio/ownsounds.ts). */
+export interface WeaponMenuData {
+  /** The recorder's key commands in time order: "slot1" .. "slot10", "+attack", "cancelselect", "invnext", "invprev". */
+  keys: readonly { time: number; command: string }[];
+  /** Text menus of the server (ShowMenu): while one is up it takes the number keys. `slots` has a bit
+   *  per number key it accepts (0 closes the menu), `seconds` how long it stays (0 or less = until answered). */
+  textMenus: readonly { time: number; slots: number; seconds: number }[];
+  /** The weapons the recorder carried, a bit per weapon id, each time it changed. */
+  carried: readonly { time: number; bits: number }[];
+  /** Where each weapon sits in the menu: its row (slot, 0 = the first number key) and its place in the row. */
+  weapons: readonly { id: number; slot: number; position: number }[];
+}
+
+/** SendAudio: the game plays `sound` for the recorder, not placed in the world. A text starting with
+ *  "%!" names a line of sound/sentences.txt ("%!MRAD_FIREINHOLE"), anything else is a sound file. */
+export interface AudioMessageEvent {
+  time: number;
+  /** The player who made the call (their dot flashes on the radar), 0 when nobody. */
+  sender: number;
+  sound: string;
+  /** 100 = as recorded. */
+  pitch: number;
 }
 
 /** A line printed by the game's TextMsg message. `args` is the message and up to four arguments as

@@ -61,7 +61,7 @@ test('the ticked highlights become the movie in order, with pieces, effects and 
     transitions: { 'b>a': 'fade', 'a>gone': 'glitch' },
   });
   const p = convertOldRecord(old, [a, b, c], 0, 900);
-  assert.equal(p.version, 5);
+  assert.equal(p.version, 6);
   assert.equal(p.convertedFrom, 1);
   assert.deepEqual(p.trims, { a: { start: 96, end: 106 } }, 'only a range that differs from the detected one is a rough cut');
   assert.deepEqual(p.movie.items.map((it) => [it.clipId, it.start, it.end, it.transitionIn, it.effects.map((e) => e.id)]), [
@@ -234,7 +234,7 @@ test('a project saved by 1.2 is read as one of today, once; the saved record is 
   assert.equal(needsUpgrade(raw), true);
   const p = checkProject(raw)!;
   assert.equal(JSON.stringify(raw), before, 'the record as 1.2 wrote it is not touched (it goes to the backup)');
-  assert.equal(p.version, 5);
+  assert.equal(p.version, 6);
   assert.equal(p.movie.items[0].effects.length, 1, 'the speed effect is not an effect any more');
   const [z] = p.movie.items[0].effects;
   assert.ok(z.type === 'fov');
@@ -243,7 +243,7 @@ test('a project saved by 1.2 is read as one of today, once; the saved record is 
   assert.deepEqual(p.movie.items[1].effects, raw.movie.items[1].effects);
   const f = p.drafts.c[0].effects[0];
   assert.ok(f.type === 'camera' && f.mode === 'path' && f.keys?.length === 1);
-  // saved again it is version 5: nothing left to convert, and reading it changes nothing
+  // saved again it is today's version: nothing left to convert, and reading it changes nothing
   const saved = JSON.parse(JSON.stringify(p));
   assert.equal(needsUpgrade(saved), false);
   assert.deepEqual(checkProject(saved), p);
