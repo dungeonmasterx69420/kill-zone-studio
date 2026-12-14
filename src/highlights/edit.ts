@@ -5,12 +5,13 @@
 // Pure functions (no DOM), so the tests run them in Node.
 import type { DemoTimeline, Vec3 } from '../contract/types.ts';
 import { clampFov, FOV_NORMAL } from '../clips/campath.ts';
+import { bakeMove, isMoveMode, MOVE_DEFAULTS, moveSettings, moveSpec, pushInKeys, PUSH_IN, type MoveMode, type MoveWorld } from '../clips/moves.ts';
 import { coverageOf } from '../demo/analysis.ts';
 import { cloneSpeedLine, hasSpeed, splitSpeedLine } from './speedline.ts';
 import {
   TRANSITION_SECONDS,
-  type CameraKey, type DraftItem, type EffectOf, type EffectType, type FovKey, type Highlight, type HighlightEffect, type KeyedEffect,
-  type Movie, type MovieItem, type MovieMarker, type RenderClip, type RenderJob, type StitchTransition,
+  type CameraKey, type DraftItem, type EffectOf, type EffectType, type FovKey, type Highlight, type HighlightEffect, type HighlightKill,
+  type KeyedEffect, type Movie, type MovieItem, type MovieMarker, type RenderClip, type RenderJob, type StitchTransition,
 } from './types.ts';
 
 /** Shortest clip, item and effect (demo seconds). */
@@ -258,7 +259,7 @@ export const EFFECT_TITLE: Record<EffectType, string> = {
   xray: 'See players through walls',
   fov: 'Zoom the first person view in and out with field of view keys',
   hud: 'Show or hide the HUD, kill feed and crosshair',
-  camera: 'First person of another player, victim view or a camera path',
+  camera: 'First person of another player, victim view, a camera path, an orbit or a follow camera',
 };
 
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -278,6 +279,8 @@ export function validEffect(e: HighlightEffect): boolean {
   if (e.type === 'fov') return Array.isArray(e.keys) && e.keys.length > 0 && e.keys.every(validFovKey);
   if (e.type === 'camera') {
     if (e.mode === 'path') return Array.isArray(e.keys) && e.keys.length > 0 && e.keys.every(validCameraKey);
+    // an orbit or a follow camera: its settings are read through moveSettings, which mends them
+    if (isMoveMode(e.mode)) return num(e.slot) && (e.move === undefined || (!!e.move && typeof e.move === 'object' && !Array.isArray(e.move)));
     return e.mode === 'pov' || e.mode === 'victim';
   }
   return true;
@@ -288,6 +291,7 @@ export function cloneEffect<E extends HighlightEffect>(e: E): E {
   const out = { ...e };
   if (out.type === 'fov') out.keys = out.keys.map((k) => ({ ...k }));
   else if (out.type === 'camera' && out.keys) out.keys = out.keys.map((k) => ({ ...k, origin: [...k.origin] as Vec3, angles: [...k.angles] as Vec3 }));
+  if (out.type === 'camera' && out.move) out.move = { ...out.move };
   return out;
 }
 
@@ -363,6 +367,109 @@ export function makeEffect(type: EffectType, h: Highlight, start: number, end: n
       return { ...base, type, mode: 'path', slot: h.slot, keys: [cameraKey(base.start, pose)] };
     }
   }
+}
+
+// ---------------------------------------------------------------- ready-made camera moves
+
+/** The camera moves the Edit screen offers, in that order. */
+export type CameraMoveKind = 'orbit' | 'follow' | 'push' | 'victim';
+
+export const MOVE_ORDER: CameraMoveKind[] = ['orbit', 'follow', 'push', 'victim'];
+
+export const MOVE_LABEL: Record<CameraMoveKind, string> = {
+  orbit: 'Orbit',
+  follow: 'Follow from behind',
+  push: 'Push in on a kill',
+  victim: 'Victim\'s view',
+};
+
+export const MOVE_TITLE: Record<CameraMoveKind, string> = {
+  orbit: 'The camera circles the player and keeps looking at them, from the playhead for 3 seconds or to the end of the clip',
+  follow: 'The camera stays behind and above the player and looks the way they look, from the playhead for 3 seconds or to the end of the clip',
+  push: 'The first person view closes in on the kill nearest the playhead and opens up again after it: three field of view keys you can change',
+  victim: 'The kill nearest the playhead seen through the eyes of the player who is killed',
+};
+
+/** Seconds a new orbit or follow camera lasts (less when the item ends sooner). */
+export const NEW_MOVE_SECONDS = 3;
+/** A new victim's view starts `lead` seconds before the kill and ends `tail` seconds after it. */
+export const VICTIM_VIEW = { lead: 2, tail: 0.3 };
+
+/** The kill of the clip's player nearest demo time t, of those inside the item; null without one. */
+export function nearestKill(h: Highlight, item: Pick<MovieItem, 'start' | 'end'>, t: number): HighlightKill | null {
+  let best: HighlightKill | null = null;
+  for (const k of h.kills) {
+    if (k.time < item.start || k.time > item.end) continue;
+    if (!best || Math.abs(k.time - t) < Math.abs(best.time - t)) best = k;
+  }
+  return best;
+}
+
+/** A new orbit or follow camera on `slot` over [start, end], with the settings a move starts with. */
+export function newMove(mode: MoveMode, slot: number, start: number, end: number): EffectOf<'camera'> {
+  const d = MOVE_DEFAULTS[mode];
+  // a follow camera has nothing to turn: it keeps only what it uses
+  const move = mode === 'orbit' ? { ...d } : { distance: d.distance, height: d.height };
+  return { id: newId('fx-'), start: round3(start), end: round3(Math.max(end, start + MIN_PIECE)), type: 'camera', mode, slot, move };
+}
+
+/**
+ * A ready-made camera move for an item, with the playhead at demo time t:
+ *
+ *   - orbit, follow: that camera on the clip's player, from the playhead for NEW_MOVE_SECONDS or
+ *     to the end of the item;
+ *   - push: a field of view effect whose keys close in on the item's kill nearest the playhead
+ *     (pushInKeys); without a kill in the item it closes in on the playhead;
+ *   - victim: the first person of the player killed in that kill, from VICTIM_VIEW.lead seconds
+ *     before it to VICTIM_VIEW.tail after it; null without a kill in the item.
+ */
+export function makeMove(kind: CameraMoveKind, h: Highlight, item: Pick<MovieItem, 'start' | 'end'>, t: number): HighlightEffect | null {
+  const at = Math.min(item.end, Math.max(item.start, t));
+  const kill = nearestKill(h, item, at);
+  switch (kind) {
+    case 'orbit':
+    case 'follow': {
+      const start = Math.max(item.start, Math.min(at, item.end - MIN_PIECE));
+      return newMove(kind, h.slot, start, Math.min(item.end, start + NEW_MOVE_SECONDS));
+    }
+    case 'push': {
+      const moment = kill?.time ?? at;
+      const keys = pushInKeys(moment, item.start, item.end).map((k) => fovKey(k.time, k.fov));
+      const start = Math.max(item.start, moment - PUSH_IN.lead);
+      const e: EffectOf<'fov'> = { id: newId('fx-'), start: round3(start), end: round3(Math.max(Math.min(item.end, moment + PUSH_IN.tail), start + MIN_PIECE)), type: 'fov', keys };
+      fitKeys(e);
+      return e;
+    }
+    case 'victim': {
+      if (!kill) return null;
+      const start = Math.max(item.start, Math.min(kill.time - VICTIM_VIEW.lead, item.end - MIN_PIECE));
+      const end = Math.max(Math.min(item.end, kill.time + VICTIM_VIEW.tail), start + MIN_PIECE);
+      return { id: newId('fx-'), start: round3(start), end: round3(end), type: 'camera', mode: 'victim', slot: kill.victim };
+    }
+  }
+}
+
+/** The effect is an orbit or a follow camera. */
+export function isMove(e: HighlightEffect | null | undefined): e is EffectOf<'camera'> & { mode: MoveMode } {
+  return !!e && e.type === 'camera' && isMoveMode(e.mode);
+}
+
+/**
+ * Turn an orbit or a follow camera into a camera path, in place: a key wherever bakeMove puts one,
+ * with the camera the move has at that moment (walls and all), so the path starts out as the same
+ * flight and can then be changed key by key. False when the demo knows nothing of the player.
+ */
+export function moveToPath(e: HighlightEffect, world: MoveWorld): e is EffectOf<'camera'> & { mode: 'path'; keys: CameraKey[] } {
+  const spec = isMove(e) ? moveSpec(e) : null;
+  if (!isMove(e) || !spec) return false;
+  const keys = bakeMove(world, spec).map((k) => cameraKey(k.time, k));
+  if (!keys.length) return false;
+  const path = e as EffectOf<'camera'>;
+  path.mode = 'path';
+  path.keys = keys;
+  delete path.move;
+  if (isKeyed(path)) fitKeys(path);
+  return true;
 }
 
 // ---------------------------------------------------------------- keys of camera paths and field of view effects
@@ -534,6 +641,8 @@ export function effectSummary(e: HighlightEffect, playerName: (slot: number) => 
     }
     case 'camera':
       if (e.mode === 'path') return (e.keys?.length ?? 0) === 1 ? 'Still camera' : `Path, ${count(e.keys?.length ?? 0)}`;
+      if (e.mode === 'orbit') return `Orbit: ${playerName(e.slot)}, ${Math.round(Math.abs(moveSettings('orbit', e.move).turn))}\u00b0`;
+      if (e.mode === 'follow') return `Follow: ${playerName(e.slot)}`;
       return `${e.mode === 'victim' ? 'Victim' : 'First person'}: ${playerName(e.slot)}`;
   }
 }

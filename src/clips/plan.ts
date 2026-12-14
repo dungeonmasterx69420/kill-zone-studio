@@ -19,17 +19,26 @@
 // mixed together.
 //
 // The other effects cover the output time of their demo span (the part inside the clip): x-ray
-// (strength and look), hud (which HUD parts show), camera (whose eyes, or a camera path) and field
-// of view. Where two effects of the same type overlap, the later one in the list wins.
+// (strength and look), hud (which HUD parts show), camera (whose eyes, a camera path, or a ready-made
+// move: an orbit or a follow camera) and field of view. Where two effects of the same type overlap,
+// the later one in the list wins.
 //
 // A camera path and a field of view effect are worked out per frame from the frame's demo time
 // (src/clips/campath.ts), so they follow the speed line and are the same in the preview and the
 // export. A path gives a free camera with its own field of view. A field of view effect changes
 // the first person view only; there it multiplies with the fov the demo has (a scope), so a
 // scoped shot stays scoped and gets closer still. It does nothing while a path camera is on.
+//
+// An orbit or a follow camera (src/clips/moves.ts) is worked out per frame too, from where its
+// player is at the frame's demo time. That needs the demo and the map, which the planner does not
+// have: whoever draws or mixes from the plan hands them in as a MoveWorld. Like a path it comes out
+// as a free camera, so nothing of the first person view (weapon, crosshair) is drawn with it and
+// the player's own body is. A plan made without a MoveWorld has the same lengths and times, and
+// shows the clip's first person where a move would be.
 import type { CameraSpec } from '../contract/modules.ts';
 import type { HighlightEffect, RenderClip, RenderJob, StitchTransition, XrayLook, EffectOf } from '../highlights/types.ts';
 import { FOV_NORMAL, makeFovCurve, makePath, type CameraPath, type FovCurve } from './campath.ts';
+import { movePose, moveSpec, type MoveSpec, type MoveWorld } from './moves.ts';
 import { demoAtSegments, outAtSegments, segmentAtOut, segmentSpeedAt, speedSegments, type SpeedSegment } from './speed.ts';
 
 export type { SpeedSegment } from './speed.ts';
@@ -70,8 +79,9 @@ export interface XrayWindow extends EffectWindow {
 
 /** A hud, camera or field of view effect as a demo span (inside the clip). */
 export interface HudWindow { demoStart: number; demoEnd: number; hud: HudParts }
-/** `camera` is whose eyes; a path camera has `path` instead and is worked out per demo time. */
-export interface CameraWindow { demoStart: number; demoEnd: number; camera: CameraSpec | null; path?: CameraPath }
+/** `camera` is whose eyes; a path camera has `path` instead and an orbit or follow camera `move`:
+ *  those are worked out per demo time. */
+export interface CameraWindow { demoStart: number; demoEnd: number; camera: CameraSpec | null; path?: CameraPath; move?: MoveSpec }
 export interface FovWindow { demoStart: number; demoEnd: number; curve: FovCurve }
 
 export interface PlannedPiece {
@@ -101,7 +111,8 @@ export interface PlannedPiece {
   /** Map demo time -> local output seconds (first output time showing that demo time). */
   outAt(demo: number): number;
   speedAt(local: number): number;
-  /** Camera in use at a demo time of this clip (a path camera: a free camera at its place then). */
+  /** Camera in use at a demo time of this clip (a path, orbit or follow camera: a free camera at
+   *  its place then). */
   cameraAt(demo: number): CameraSpec;
   /** Field of view of the first person view at a demo time of this clip (90 without an effect). */
   fovAt(demo: number): number;
@@ -271,7 +282,7 @@ function keyedSpan(e: HighlightEffect, curve: { start: number; end: number }, ke
   return keys >= 2 ? { start: curve.start, end: curve.end } : { start: e.start, end: e.end };
 }
 
-function makePiece(clip: RenderClip, clipIndex: number): Omit<PlannedPiece, 'index' | 'outStart' | 'outEnd' | 'transitionIn'> {
+function makePiece(clip: RenderClip, clipIndex: number, world: MoveWorld | null): Omit<PlannedPiece, 'index' | 'outStart' | 'outEnd' | 'transitionIn'> {
   const segments = buildSegments(clip);
   const duration = segments.length ? segments[segments.length - 1].outEnd : 0;
   const killDemo = (clip.killTimes ?? []).filter((k) => k >= clip.demoStart && k <= clip.demoEnd).sort((a, b) => a - b);
@@ -316,6 +327,11 @@ function makePiece(clip: RenderClip, clipIndex: number): Omit<PlannedPiece, 'ind
       const path = makePath(e.keys);
       const s = path ? demoSpan(keyedSpan(e, path, path.keys.length)) : null;
       if (s && path) cameras.push({ demoStart: s.a, demoEnd: s.b, camera: null, path });
+    } else if (e.type === 'camera' && (e.mode === 'orbit' || e.mode === 'follow')) {
+      // the move keeps the effect's whole span, so an orbit cut by the clip keeps its angles
+      const s = demoSpan(e);
+      const move = s ? moveSpec(e) : null;
+      if (s && move) cameras.push({ demoStart: s.a, demoEnd: s.b, camera: null, move });
     } else if (e.type === 'camera') {
       const s = demoSpan(e);
       const camera = s ? cameraOf(e) : null;
@@ -330,6 +346,11 @@ function makePiece(clip: RenderClip, clipIndex: number): Omit<PlannedPiece, 'ind
     if (w.path) {
       const pose = w.path.at(d);
       return { mode: 'free', origin: pose.origin, angles: pose.angles, fov: pose.fov };
+    }
+    if (w.move) {
+      // without the demo, or when it knows nothing of the player: the clip's first person
+      const pose = world ? movePose(world, w.move, d) : null;
+      return pose ? { mode: 'free', origin: pose.origin, angles: pose.angles, fov: pose.fov } : baseCamera;
     }
     return w.camera ?? baseCamera;
   };
@@ -356,12 +377,14 @@ function lastCovering<W extends { demoStart: number; demoEnd: number }>(list: W[
 
 // ---------------------------------------------------------------- planner
 
-export function planJob(job: RenderJob): JobPlan {
+/** `world` is what the orbit and follow cameras of the job are worked out from (see the top of
+ *  this file); layouts that never ask for a camera can leave it out. */
+export function planJob(job: RenderJob, world: MoveWorld | null = null): JobPlan {
   const D = PLAN_DEFAULTS;
   const pieces: PlannedPiece[] = [];
   job.clips.forEach((clip, clipIndex) => {
     if (!finite(clip.demoStart) || !finite(clip.demoEnd) || !(clip.demoEnd > clip.demoStart)) return;
-    const draft = makePiece(clip, clipIndex);
+    const draft = makePiece(clip, clipIndex, world);
     if (!(draft.duration > 0)) return;
     const prev = pieces[pieces.length - 1] ?? null;
     let type: StitchTransition = prev ? clip.transitionIn?.type ?? 'cut' : 'cut';

@@ -8,22 +8,25 @@
 // ./convert.ts) and never written or deleted, so the old edits stay on disk as a backup and an
 // older version of the program still finds them.
 //
-// Records are version 4 since 1.4 (an item has a speed line in place of speed effects). Older
-// records are brought up to date when they are read (./convert.ts):
+// Records are version 5 since 1.5 (a camera effect can be an orbit or a follow camera, which 1.4
+// does not know). Older records are brought up to date when they are read (./convert.ts):
 //
+//   - version 4 (1.4): nothing to change, the record is read as it is;
 //   - version 3 (1.3): the speed effects of every item become its speed line (speedToLine);
 //   - version 2 (1.2): that, and zooms become field of view keys and still free cameras become
 //     one-key paths (upgradeItem).
 //
-// When that changes anything, the record as the old version wrote it is first copied into a
-// backup database: "kzds-projects-1.3" for a version 3 record, "kzds-projects-1.2" for a version
-// 2 record. Each is written once per demo and never read by the program: the old data stays on
-// disk as a backup. The record itself is saved as version 4 right away, so this happens once.
+// Before a record of an older version is replaced, the record as that version wrote it is copied
+// into a backup database: "kzds-projects-1.4" for a version 4 record (always: 1.4 cannot read what
+// replaces it), "kzds-projects-1.3" for a version 3 record and "kzds-projects-1.2" for a version 2
+// record (when reading them changes anything). Each is written once per demo and never read by
+// the program: the old data stays on disk as a backup. The record itself is saved as version 5
+// right away, so this happens once.
 import type { DraftItem, Highlight, Movie } from './types.ts';
 import { hasOldEffects, hasOldSpeed, speedToLine, upgradeItem, type OldSavedHighlights } from './convert.ts';
 
 export interface SavedProject {
-  version: 4;
+  version: 5;
   /** The demo (a record is only used for the same file name and length). */
   fileName: string;
   endTime: number;
@@ -46,9 +49,9 @@ export function projectIsEmpty(p: SavedProject): boolean {
 
 const DB_NAME = 'kzds-projects';
 const OLD_DB_NAME = 'kzds-highlights';
-/** Records of 1.2 (version 2) and of 1.3 (version 3) as they were before they were brought up to
- *  date. Write only. */
-const BACKUP_DB_NAMES: Record<number, string> = { 2: 'kzds-projects-1.2', 3: 'kzds-projects-1.3' };
+/** Records of 1.2 (version 2), 1.3 (version 3) and 1.4 (version 4) as they were before they were
+ *  brought up to date. Write only. */
+const BACKUP_DB_NAMES: Record<number, string> = { 2: 'kzds-projects-1.2', 3: 'kzds-projects-1.3', 4: 'kzds-projects-1.4' };
 const STORE = 'demos';
 
 const dbs = new Map<string, Promise<IDBDatabase | null>>();
@@ -140,9 +143,9 @@ export function saveProject(demoKey: string, rec: SavedProject): Promise<void> {
 
 /**
  * The project saved for a demo, or null. Fields are checked; bad ones come back empty.
- * `upgraded` says the record was written by 1.2 or 1.3 and had effects that were brought up to
- * date just now: the record as it was is in the backup database of that version, and the caller
- * saves the new one.
+ * `upgraded` says the record was written by an earlier version and was brought up to date just
+ * now (a 1.4 record, or a 1.2 or 1.3 record with effects that changed): the record as it was is
+ * in the backup database of that version, and the caller saves the new one.
  */
 export async function loadProject(demoKey: string): Promise<{ project: SavedProject; upgraded: boolean } | null> {
   const raw = await getRecord(DB_NAME, demoKey);
@@ -165,9 +168,12 @@ function effectHolders(raw: unknown): { start: number; end: number; effects?: un
   return [...items, ...drafts].filter(obj) as { start: number; end: number; effects?: unknown }[];
 }
 
-/** A raw record is from 1.2 or 1.3 and has something reading it changes: a speed effect, or in a
- *  1.2 record a zoom or a still free camera. */
+/** A raw record has to be saved again in today's version: it is from 1.4 (its content stays as
+ *  it is, but 1.4 could not read an orbit or a follow camera added to it), or it is from 1.2 or
+ *  1.3 and has something reading it changes: a speed effect, or in a 1.2 record a zoom or a still
+ *  free camera. */
 export function needsUpgrade(raw: unknown): boolean {
+  if (obj(raw) && raw.version === 4 && typeof raw.fileName === 'string') return true;
   if (!obj(raw) || (raw.version !== 2 && raw.version !== 3)) return false;
   const old = raw.version === 2;
   return effectHolders(raw).some((it) => hasOldSpeed(it.effects) || (old && hasOldEffects(it.effects)));
@@ -179,10 +185,11 @@ export function backupDbFor(raw: unknown): string | null {
 }
 
 /** A raw record as a project of today, or null when it is not one. Records of 1.2 (version 2)
- *  and 1.3 (version 3) get their effects brought up to date; the raw record is not changed. */
+ *  and 1.3 (version 3) get their effects brought up to date, a record of 1.4 (version 4) is taken
+ *  as it is; the raw record is not changed. */
 export function checkProject(raw: unknown): SavedProject | null {
   const v = raw as (Partial<Omit<SavedProject, 'version'>> & { version?: unknown }) | null;
-  if (!v || typeof v !== 'object' || (v.version !== 2 && v.version !== 3 && v.version !== 4) || typeof v.fileName !== 'string') return null;
+  if (!v || typeof v !== 'object' || (v.version !== 2 && v.version !== 3 && v.version !== 4 && v.version !== 5) || typeof v.fileName !== 'string') return null;
   const version = v.version;
   const fresh = <T extends { start: number; end: number; effects?: unknown }>(it: T): T => (
     !obj(it) ? it : version === 2 ? upgradeItem(it) : version === 3 ? speedToLine(it) : it);
@@ -191,7 +198,7 @@ export function checkProject(raw: unknown): SavedProject | null {
     for (const [id, list] of Object.entries(v.drafts)) drafts[id] = Array.isArray(list) ? list.map(fresh) : list;
   }
   return {
-    version: 4,
+    version: 5,
     fileName: v.fileName,
     endTime: typeof v.endTime === 'number' ? v.endTime : 0,
     trims: obj(v.trims) ? v.trims as SavedProject['trims'] : {},

@@ -2,6 +2,10 @@
 // time (so it follows the clip's speed) and to the listener (the camera in use at that moment).
 // No DOM, runs in Node. The video carries the game sound only.
 //
+// The listener comes from the plan's own camera, so it is where the picture is taken from: for an
+// orbit or a follow camera that takes the plan the pictures are drawn from (one made with a
+// MoveWorld, see ./plan.ts), where those cameras are free cameras at their place.
+//
 // A clip's sound is one segment at full gain, plus one segment at equal power (0.71) for each
 // transition it shares with a neighbour. The offline mixer joins segments into runs only when a
 // segment continues the run it started last, so a crossfade is ONE segment per clip (stepped gain

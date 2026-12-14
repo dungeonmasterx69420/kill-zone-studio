@@ -20,6 +20,8 @@ import type { BillboardItem, SpriteAtlas, SpriteCache } from './sprites.ts';
 import { DecalBatch, DecalLibrary, SprayLogos } from './decals.ts';
 import type { DecalDraw, DecalTexture } from './decals.ts';
 import { hashRand as rand, TextureTypes, WEAPON_SHOTS } from './bullets.ts';
+import { bloodColours, bloodDrops, dropAt, sprayScale } from './blood.ts';
+import type { BloodDrop } from './blood.ts';
 import type { BulletImpact } from './bullets.ts';
 import { breakPieces, shellAt, ShellRenderer } from './shells.ts';
 import type { ShellFlight } from './shells.ts';
@@ -318,8 +320,6 @@ interface DecalSpan {
   /** Some mark sits on a moving brush entity. */
   dynamic: boolean;
 }
-
-interface BloodDrop { p0: Vec3; v0: Vec3; land: number; at: Vec3; die: number; scale: number; frame: number; roll: number }
 
 /** Render effect "constant glow": a glow that does not fade with distance. */
 const FX_NO_DISSIPATION = 14;
@@ -859,57 +859,29 @@ export class EffectsRenderer {
   }
 
   /**
-   * TE_BLOODSPRITE (R_BloodSprite): the spray sprite plays once in a quarter second, and 14 drops fly
-   * out and a little up, fall at half gravity and stay where they land for 1 to 3 seconds. Both take the
-   * colour of the engine palette entry that was sent.
+   * TE_BLOODSPRITE (R_BloodSprite): the spray sprite plays once in a quarter second and the drops
+   * fly out from the hit. Counts, speeds, sizes and colours are the engine's (blood.ts).
    */
   private bloodSprite(e: EffectEvent, id: number, age: number): void {
     const d = e.data ?? {};
     const size = Number(d.scale) || 4;
-    const color = this.paletteColor(Number(d.color ?? 247));
+    const colours = bloodColours(Number(d.color ?? 247), id);
     const spray = this.sprites.get(String(d.sprite || 'sprites/bloodspray.spr'));
     if (spray && age < 0.25) {
-      const lo = size / 35, hi = size / 25;
       this.batch(spray, 'alpha').add({
-        center: e.origin, scale: lo + rand(id, 1) * (hi - lo), frame: age * spray.frames.length * 4, roll: rand(id, 2) * 360,
-        color, alpha: 1, orient: 'parallel',
+        center: e.origin, scale: sprayScale(size, id), frame: age * spray.frames.length * 4, roll: 0,
+        color: this.paletteColor(colours.spray), alpha: 1, orient: 'parallel',
       });
     }
     const drop = this.sprites.get(String(d.drop || 'sprites/blood.spr'));
-    if (!drop || age >= 3) return;
+    if (!drop || age >= 2) return;
     let drops = this.bloodDrops.get(id);
-    if (!drops) {
-      drops = [];
-      for (let k = 0; k < 14; k++) {
-        const s = k * 9 + 10;
-        const p0: Vec3 = [e.origin[0] + (rand(id, s) - 0.5) * size, e.origin[1] + (rand(id, s + 1) - 0.5) * size, e.origin[2]];
-        const sp = (8 + rand(id, s + 2) * 12) * size;
-        // out sideways at up to 0.8 of the speed, up at 4 to 16 times the size: the drops rise a little and
-        // are down again in about a third of a second (the game's picture after the player is hit)
-        const v0: Vec3 = [(rand(id, s + 3) * 1.6 - 0.8) * sp, (rand(id, s + 4) * 1.6 - 0.8) * sp, (4 + rand(id, s + 5) * 12) * size];
-        const die = 1 + rand(id, s + 6) * 2;
-        // where it lands: follow the arc in short steps until the world is in the way
-        let land = Infinity;
-        let at: Vec3 = p0;
-        if (this.map) {
-          let prev = p0;
-          for (let t = 0.1; t < die + 0.1; t += 0.1) {
-            const cur: Vec3 = [p0[0] + v0[0] * t, p0[1] + v0[1] * t, p0[2] + v0[2] * t - 200 * t * t];
-            const tr = this.map.traceLine(prev, cur);
-            if (tr.fraction < 1) { land = t - 0.1 + 0.1 * tr.fraction; at = tr.endPos; break; }
-            prev = cur;
-          }
-        }
-        const lo = size / 35, hi = size / 25;
-        drops.push({ p0, v0, land, at, die, scale: lo + rand(id, s + 7) * (hi - lo), frame: Math.floor(rand(id, s + 8) * drop.frames.length), roll: rand(id, s + 9) * 360 });
-      }
-      this.bloodDrops.set(id, drops);
-    }
+    if (!drops) this.bloodDrops.set(id, (drops = bloodDrops(id, e.origin, size, drop.frames.length, this.map)));
+    const color = this.paletteColor(colours.drops);
     const b = this.batch(drop, 'alpha');
     for (const o of drops) {
-      if (age >= o.die) continue;
-      const center: Vec3 = age >= o.land ? o.at : [o.p0[0] + o.v0[0] * age, o.p0[1] + o.v0[1] * age, o.p0[2] + o.v0[2] * age - 200 * age * age];
-      b.add({ center, scale: o.scale, frame: o.frame, roll: o.roll, color, alpha: 1, orient: 'parallel' });
+      const center = dropAt(o, age);
+      if (center) b.add({ center, scale: o.scale, frame: o.frame, roll: 0, color, alpha: 1, orient: 'parallel' });
     }
   }
 

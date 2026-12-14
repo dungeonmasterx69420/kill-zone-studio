@@ -279,10 +279,11 @@ export class Viewer implements ViewerApi {
     r.render(this.vmScene, this.vmCamera);
     // The screen fade of the player whose eyes the camera shows: the recorded one when the camera is
     // the recorder's screen (his own eyes or the player he watches in eye), else the flashbang
-    // whiteout worked out from the grenades.
+    // whiteout worked out from the grenades (the game itself shows none there, so it can be off).
     const pov = snap.pov;
     const recorded = !!pov && pov.viewEntity === plan.slot;
-    if (this.tl && spec.mode === 'pov' && plan.slot !== null && (recorded || plan.firstPerson !== null)) {
+    const fades = recorded || opts.flashWhiteout !== false;
+    if (this.tl && fades && spec.mode === 'pov' && plan.slot !== null && (recorded || plan.firstPerson !== null)) {
       const fade = screenFadeAt(recorded ? this.tl.screenFades : this.effects.flashFades(plan.slot), time);
       if (fade) {
         const m = this.fadeMaterial;

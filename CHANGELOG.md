@@ -4,6 +4,43 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Ready-made camera moves on the Edit screen, under "Camera moves" next to the fly camera. One
+  click adds the move at the playhead, with no keys to set:
+  - "Orbit": the camera circles the player and keeps looking at them. Distance, height, how many
+    degrees it turns, where it starts and which way round are sliders in its settings.
+  - "Follow from behind": the camera stays behind and above the player and looks the way they
+    look. Quick flicks of the player turn it over half a second instead of whipping it round.
+  - "Push in on a kill": the first person view closes in on the kill nearest the playhead and
+    opens up again after it. It is an ordinary field of view effect with three keys, so it can be
+    changed like any other.
+  - "Victim's view": the kill nearest the playhead through the eyes of the player who is killed.
+- Orbit and follow go with the player as they move, can be put on the clip's player or on a player
+  killed in the clip, and stay out of walls: next to one the camera moves in front of it. Like a
+  camera path they show the player's own body, without the weapon in hand and the crosshair.
+- "Turn into a camera path" in the settings of an orbit or a follow camera makes it a camera path
+  that flies the same way, with a key about every 0.4 seconds, to change by hand.
+- A Whiteout box next to the Scoreboard box. An HLTV demo does not hold what a player saw when a
+  flashbang went off, so the game shows no whiteout there; the Studio works one out from the
+  grenade. With the box off the picture stays as the game shows it. It is on unless you switch it
+  off, and it works in the view and in exported videos. A whiteout the demo does hold (your own
+  recordings) is always shown.
+
+### Changed
+
+- Edits are saved in a new version, because 1.4 does not know the orbit and follow cameras. An
+  edit made in 1.4 opens unchanged, and the data as 1.4 saved it is left on the PC as a backup.
+
+### Fixed
+
+- Blood from a hit looks like the game's. A hit used to throw 14 small drops that stayed close to
+  it. It now throws as many as the game does (more for a harder hit), they fly out as fast and as
+  wide, are the game's size, one shade darker than the spray, and are gone after 1 to 2 seconds. A
+  drop that reaches a wall falls down along it and stays on the floor.
+
 ## [1.4.0] - 2026-12-13
 
 ### Added

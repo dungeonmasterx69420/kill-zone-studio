@@ -53,7 +53,24 @@ export interface Highlight {
 
 export type EffectType = HighlightEffect['type'];
 export type XrayLook = 'flash' | 'steady';
-export type CameraMode = 'pov' | 'victim' | 'path';
+export type CameraMode = 'pov' | 'victim' | 'path' | 'orbit' | 'follow';
+
+/**
+ * The settings of an orbit or a follow camera (src/clips/moves.ts). A setting that is missing has
+ * its default (MOVE_DEFAULTS there).
+ */
+export interface CameraMove {
+  /** Units from the player's head to the camera, measured along the ground. */
+  distance?: number;
+  /** Units the camera is above the player's head (under it when negative). */
+  height?: number;
+  /** Orbit: where on the circle the camera starts, in degrees from behind the player as the
+   *  player faces when the effect starts (90 = at the player's right, 180 = in front). */
+  startAngle?: number;
+  /** Orbit: degrees the camera turns round the player over the span; positive is
+   *  counter-clockwise seen from above, negative clockwise. */
+  turn?: number;
+}
 
 /** One key of a camera path: where the camera is at a demo time. */
 export interface CameraKey {
@@ -96,8 +113,9 @@ export type HighlightEffect = { id: string; start: number; end: number } & (
   | { type: 'hud'; hud: boolean; killFeed: boolean; crosshair: boolean }
   /** Camera during the span. pov: first person of `slot`; victim: first person of `slot`, a player
    *  the clip's player killed; path: a camera that flies through `keys` (see src/clips/campath.ts),
-   *  a still camera when there is one key. */
-  | { type: 'camera'; mode: CameraMode; slot: number; keys?: CameraKey[] }
+   *  a still camera when there is one key; orbit: a camera that circles `slot`; follow: a camera
+   *  behind `slot` (both set by `move`, see src/clips/moves.ts). */
+  | { type: 'camera'; mode: CameraMode; slot: number; keys?: CameraKey[]; move?: CameraMove }
 );
 
 /** An effect that has keys. */

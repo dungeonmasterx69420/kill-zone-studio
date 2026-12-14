@@ -1,16 +1,18 @@
 // The right column of the Edit screen: the movie's clips in order (drag to reorder, the transition
 // between each pair), the camera tools (the fly camera, a camera key or a field of view key at the
-// playhead) and the tools of the clip picked on the timeline: add effects, its speed line, the
+// playhead, and the ready-made camera moves: orbit, follow from behind, push in on a kill, the
+// victim's view) and the tools of the clip picked on the timeline: add effects, its speed line, the
 // settings of the picked effect with its keys or of the picked speed point, take the clip off the
 // movie.
 import './tools.css';
 import type { StudioApp } from '../app/app.ts';
 import { FOV_MAX, FOV_MIN, FOV_NORMAL } from '../clips/campath.ts';
 import { clearEl, el, fmtLength, vgButton, vgCheck, vgGroup, vgSelect } from '../clips/dom.ts';
+import { BAKE_STEP, isMoveMode, MOVE_DEFAULTS, MOVE_LIMITS, moveSettings, type MoveMode } from '../clips/moves.ts';
 import { SPEED_MAX, SPEED_MIN } from '../clips/speed.ts';
 import {
-  cameraBehind, cameraKey, EFFECT_LABEL, EFFECT_ORDER, EFFECT_TITLE, effectSummary, fitKeys, fmtFov, fmtSpeed, isKeyed, itemLength,
-  roundText, victimsOf,
+  cameraBehind, cameraKey, EFFECT_LABEL, EFFECT_ORDER, EFFECT_TITLE, effectSummary, fitKeys, fmtFov, fmtSpeed, isKeyed, isMove, itemLength,
+  MOVE_LABEL, MOVE_ORDER, MOVE_TITLE, nearestKill, roundText, victimsOf, type CameraMoveKind,
 } from '../highlights/edit.ts';
 import type { Project, SpeedEdit } from '../highlights/project.ts';
 import { easeRoom, roundSpeed, setPointEase, setPointSpeed, speedSummary } from '../highlights/speedline.ts';
@@ -21,7 +23,12 @@ import {
 } from '../highlights/types.ts';
 import { nameOfSlot } from '../ui/players.ts';
 
-const CAMERA_LABEL: Record<CameraMode, string> = { pov: 'First person', victim: 'Victim POV', path: 'Camera path' };
+const CAMERA_LABEL: Record<CameraMode, string> = {
+  pov: 'First person', victim: 'Victim POV', path: 'Camera path', orbit: MOVE_LABEL.orbit, follow: MOVE_LABEL.follow,
+};
+const NO_KILL_TITLE = 'There is no kill in the clip under the playhead';
+const TO_PATH_TITLE = `Make this move a camera path that flies the same way, with a key about every ${BAKE_STEP} seconds, to change it by hand`;
+const START_ANGLE_TITLE = 'Where on the circle the camera starts: 0 is behind the player, 90 at their right, 180 in front, -90 at their left';
 const FLY_TITLE = 'Look at the scene from a camera you fly (F): W A S D to move, Q and E down and up, Shift faster, drag the view to look around. '
   + 'The camera paths are drawn in the view; drag a key\'s square to move it. Play shows the movie as it will be exported. '
   + 'While the fly camera is on, the Q, W and S keys move it and do not trim or split.';
@@ -52,6 +59,8 @@ export class EditTools {
   private flyBtn: HTMLButtonElement;
   private cameraKeyBtn: HTMLButtonElement;
   private fovKeyBtn: HTMLButtonElement;
+  /** One button per ready-made camera move. */
+  private moveBtns: Record<CameraMoveKind, HTMLButtonElement>;
   private itemGroup: HTMLElement;
   private itemTitle: HTMLElement;
   /** The picked item's facts, the add buttons and its effect list. */
@@ -96,7 +105,12 @@ export class EditTools {
     this.flyBtn = vgButton('Fly camera', () => project.setFly(!project.fly), { small: true, title: FLY_TITLE });
     this.cameraKeyBtn = vgButton('Add camera key', () => { project.addCameraKey(); }, { small: true });
     this.fovKeyBtn = vgButton('Add field of view key', () => { project.addFovKey(); }, { small: true });
-    this.cameraGroup = vgGroup('Camera', el('div.hl-row', null, this.flyBtn, this.cameraKeyBtn, this.fovKeyBtn));
+    const moveBtn = (kind: CameraMoveKind) => vgButton(MOVE_LABEL[kind], () => { project.addMove(kind); }, { small: true, title: MOVE_TITLE[kind] });
+    this.moveBtns = { orbit: moveBtn('orbit'), follow: moveBtn('follow'), push: moveBtn('push'), victim: moveBtn('victim') };
+    this.cameraGroup = vgGroup('Camera',
+      el('div.hl-row', null, this.flyBtn, this.cameraKeyBtn, this.fovKeyBtn),
+      el('div.vg-label.hl-sub', null, 'Camera moves'),
+      el('div.hl-row', null, ...MOVE_ORDER.map((kind) => this.moveBtns[kind])));
     this.itemTitle = el('div.vg-group-title');
     this.itemTop = el('div');
     this.speedBox = el('div.et-speed');
@@ -146,15 +160,21 @@ export class EditTools {
     this.itemGroup.hidden = state !== 'movie' || !picked;
   }
 
-  // ------------------------------------------------------------ the camera: fly, keys at the playhead
+  // ------------------------------------------------------------ the camera: fly, keys at the playhead, moves
 
   private renderCamera(): void {
     const p = this.project;
     const playing = this.app.state.playing;
-    const key = JSON.stringify([p.fly, p.exporting, !!p.previewing(), playing]);
+    // a victim's view needs a kill in the clip under the playhead
+    const at = p.previewing() ? p.itemAt(p.outTime()) : null;
+    const clip = at ? p.clipOf(at.item) : null;
+    const hasKill = !!at && !!clip && !!nearestKill(clip, at.item, at.demo);
+    const key = JSON.stringify([p.fly, p.exporting, !!p.previewing(), playing, hasKill]);
     if (key === this.cameraKey) return;
     this.cameraKey = key;
     const off = p.exporting || !p.previewing();
+    for (const kind of MOVE_ORDER) this.moveBtns[kind].disabled = off || (kind === 'victim' && !hasKill);
+    this.moveBtns.victim.title = hasKill || off ? MOVE_TITLE.victim : NO_KILL_TITLE;
     this.flyBtn.classList.toggle('is-active', p.fly);
     this.flyBtn.disabled = off;
     this.cameraKeyBtn.disabled = off || !p.fly || playing;
@@ -598,12 +618,20 @@ export class EditTools {
     const tl = this.app.timeline!;
     const p = this.project;
     const victims = victimsOf(h);
-    const modes: [CameraMode, string][] = [['pov', CAMERA_LABEL.pov], ['victim', CAMERA_LABEL.victim], ['path', CAMERA_LABEL.path]];
+    const modes = (['pov', 'victim', 'path', 'orbit', 'follow'] as CameraMode[]).map((m) => [m, CAMERA_LABEL[m]] as [CameraMode, string]);
     const out: HTMLElement[] = [
       this.field('Camera', vgSelect<CameraMode>(modes, e.mode, (m) => {
+        // an orbit or a follow camera that has no keys yet becomes the path it flies
+        if (m === 'path' && isMove(e) && !e.keys?.length && p.moveToPath(item.id, e.id)) return;
         e.mode = m;
         if (m === 'victim') e.slot = victims[0] ?? e.slot;
         if (m === 'pov' && !e.slot) e.slot = h.slot;
+        // a move starts with its own settings and keeps the ones it has (orbit to follow and back)
+        if (isMoveMode(m)) {
+          const d = MOVE_DEFAULTS[m];
+          e.move = m === 'orbit' ? { ...d, ...e.move } : { distance: d.distance, height: d.height, ...e.move };
+          if (!e.slot) e.slot = h.slot;
+        }
         // a path starts as a still camera: where the fly camera is, else behind the player
         if (m === 'path' && !e.keys?.length) e.keys = [cameraKey(e.start, p.flyPose() ?? cameraBehind(tl, h.slot, e.start))];
         if (isKeyed(e)) fitKeys(e);
@@ -624,7 +652,48 @@ export class EditTools {
       }
     } else if (isKeyed(e)) {
       out.push(...this.keySettings(item, e));
+    } else if (isMove(e)) {
+      out.push(...this.moveSettings(item, h, e));
     }
+    return out;
+  }
+
+  /**
+   * The settings of an orbit or a follow camera: the player it is on (the clip's player or one of
+   * the players killed in it), how far away and how high it is, for an orbit how far it turns, from
+   * where and which way round, and the button that makes a camera path of it.
+   */
+  private moveSettings(item: MovieItem, h: Highlight, e: EffectOf<'camera'> & { mode: MoveMode }): HTMLElement[] {
+    const tl = this.app.timeline!;
+    const p = this.project;
+    const L = MOVE_LIMITS;
+    const now = moveSettings(e.mode, e.move);
+    const set = (change: (m: NonNullable<typeof e.move>) => void): void => { change(e.move ??= {}); };
+    const slots = [h.slot, ...victimsOf(h).filter((s) => s !== h.slot)];
+    if (!slots.includes(e.slot)) slots.push(e.slot);
+    const units = (v: number): string => String(Math.round(v));
+    const degrees = (v: number): string => `${Math.round(v)}\u00b0`;
+    const out: HTMLElement[] = [
+      this.field('Player', vgSelect(slots.map((s) => [String(s), nameOfSlot(tl, s, e.start)] as [string, string]), String(e.slot),
+        (v) => { e.slot = Number(v); this.edited(true); }, 'The player the camera is on: the clip\'s player or a player killed in the clip')),
+      this.slider('Distance', L.distance.min, L.distance.max, 2, Math.round(now.distance), units, (v) => set((m) => { m.distance = v; })),
+      this.slider('Height', L.height.min, L.height.max, 2, Math.round(now.height), units, (v) => set((m) => { m.height = v; })),
+    ];
+    if (e.mode === 'orbit') {
+      // the turn is saved with its direction as its sign: positive is counter-clockwise
+      let clockwise = now.turn < 0;
+      let size = Math.max(5, Math.round(Math.abs(now.turn)));
+      const turn = (): void => set((m) => { m.turn = clockwise ? -size : size; });
+      const startsAt = this.slider('Starts at', -180, 180, 5, Math.round(now.startAngle), degrees, (v) => set((m) => { m.startAngle = v; }));
+      startsAt.title = START_ANGLE_TITLE;
+      out.push(
+        this.slider('Degrees', 5, L.turn, 5, size, degrees, (v) => { size = v; turn(); }),
+        startsAt,
+        this.field('Direction', vgSelect<'ccw' | 'cw'>([['ccw', 'Counter-clockwise'], ['cw', 'Clockwise']], clockwise ? 'cw' : 'ccw',
+          (v) => { clockwise = v === 'cw'; turn(); this.edited(true); }, 'Which way round the camera goes, seen from above')));
+    }
+    out.push(el('div.hl-row.et-remove', null, vgButton('Turn into a camera path', () => { p.moveToPath(item.id, e.id); },
+      { small: true, title: TO_PATH_TITLE })));
     return out;
   }
 }

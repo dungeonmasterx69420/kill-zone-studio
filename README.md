@@ -34,6 +34,7 @@ their HLTV demos for you.
   keep the ones you want. **Edit** puts the kept clips on one timeline: split, trim, delete and
   reorder them (the rest closes up by itself), add x-ray, slow motion and speed ramps, HUD on or
   off, field of view keys to zoom, another player's view or a camera path you fly and key yourself,
+  ready-made camera moves (orbit, follow from behind, push in on a kill, the victim's view),
   and pick a transition between clips. **Export**
   makes the video. Edits are saved per demo, can be undone, and are only rendered when you export.
 

@@ -64,7 +64,7 @@ test('sidecar: times move to the new demo and come back as a clip with its items
   };
   const range = demoRangeOf(part.items);
   const s = makeSidecar(part, 'match.dem', range, 96.5);
-  assert.equal(s.version, 4);
+  assert.equal(s.version, 5);
   assert.equal(s.sourceDemo, 'match.dem');
   assert.deepEqual(s.sourceRange, [97, 106]);
   assert.equal(s.hasCuts, true);
@@ -152,7 +152,7 @@ test('sidecar: other JSON is not taken for one', () => {
   const part = rawPart(hl());
   const s = makeSidecar(part, 'a.dem', demoRangeOf(part.items), 90);
   assert.equal(readSidecar({ ...s, clip: { ...s.clip, end: -1 } }), null);
-  assert.equal(readSidecar({ ...s, version: 5 }), null);
+  assert.equal(readSidecar({ ...s, version: 6 }), null);
   assert.deepEqual(partFromSidecar(readSidecar({ ...s, items: [] })!, 0, 20).items.length, 1, 'no items: the clip raw');
 });
 

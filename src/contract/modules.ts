@@ -110,6 +110,10 @@ export interface RenderOptions {
   fov: number;              // CS fov at 4:3, default 90. In first person it multiplies with the demo's own fov
                             // (a scope), see combineFov in src/clips/campath.ts; a free camera's own fov replaces it
   hideSlots?: number[];
+  /** The flashbang whiteout worked out from the grenades, for a player whose own screen fade the
+   *  demo does not hold (every player of an HLTV demo). Default true; a fade the demo holds is
+   *  always shown. */
+  flashWhiteout?: boolean;
 }
 
 export interface CameraResult {
@@ -275,7 +279,7 @@ export interface ServerApiClient {
 
 // ================================================================ highlights (src/clips/)
 // The render engine takes a RenderJob (src/highlights/types.ts):
-// export function planJob(job: RenderJob): JobPlan                                     (src/clips/plan.ts)
+// export function planJob(job: RenderJob, world?: MoveWorld | null): JobPlan           (src/clips/plan.ts)
 // export function createJobSource(job, app, options?): JobSource                       (src/clips/compositor.ts)
 // export async function exportJob(job, app, onProgress, signal?, extras?): Promise<ExportResult>   (src/clips/exporter.ts)
 // export function buildAudioPlan(job, plan, tl, sampleRate?): AudioRenderPlan          (src/clips/audioplan.ts)

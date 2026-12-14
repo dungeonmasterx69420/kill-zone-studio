@@ -46,9 +46,10 @@ from them, with optional editing tools. It looks like CS 1.6's own menus (VGUI2 
     each clip's speed line; between clips, the transition into each (hard cut by default,
     crossfade, fade to black, whip pan, zoom punch, glitch). Kills, deaths and bomb moments of each
     clip's player are marked. The right column (`tools.ts`) has the order of the clips, the camera
-    tools (the fly camera, a camera key or a field of view key at the playhead), the effects of the
-    picked clip and their settings, and its speed line. Camera paths are drawn in the 3D view
-    (`pathview.ts`); see "Camera paths and field of view" and "The speed line" below.
+    tools (the fly camera, a camera key or a field of view key at the playhead, and the ready-made
+    camera moves), the effects of the picked clip and their settings, and its speed line. Camera
+    paths are drawn in the 3D view (`pathview.ts`); see "Camera paths and field of view",
+    "Ready-made camera moves" and "The speed line" below.
   - Export (`src/export/`): what is exported (the movie, or one clip by itself), format, size,
     frame rate and the export.
   - Data (`types.ts`): a `Highlight` is a clip with its rough cut; a `MovieItem` is a continuous
@@ -57,12 +58,14 @@ from them, with optional editing tools. It looks like CS 1.6's own menus (VGUI2 
     in IndexedDB (`store.ts`, database "kzds-projects") and only rendered at export. Every change
     can be undone (`Project.undo`). Edits saved by 1.x (database "kzds-highlights", the edit on
     the highlight) are converted when the demo is opened (`convert.ts`) and the old database is
-    never written, so it stays as a backup. Records are version 4 since 1.4. Projects saved by
-    1.2 (record version 2) had zoom effects and still free cameras, and those of 1.2 and 1.3
-    (record version 3) had speed effects in place of the speed line; they are brought up to date
-    when read (saved at once as version 4, so it happens once), and the record as the old version
-    wrote it is copied first to the database "kzds-projects-1.2" (a version 2 record) or
-    "kzds-projects-1.3" (a version 3 record), which the program never reads.
+    never written, so it stays as a backup. Records are version 5 since 1.5 (a camera effect can
+    be an orbit or a follow camera). Projects saved by 1.2 (record version 2) had zoom effects and
+    still free cameras, and those of 1.2 and 1.3 (record version 3) had speed effects in place of
+    the speed line; they are brought up to date when read. A project saved by 1.4 (record version
+    4) is read as it is. Each is saved at once as version 5, so it happens once, and the record as
+    the old version wrote it is copied first to the database "kzds-projects-1.2" (a version 2
+    record), "kzds-projects-1.3" (a version 3 record) or "kzds-projects-1.4" (a version 4 record),
+    which the program never reads.
 - Export to MP4 (H.264 + AAC) in the page: `src/clips/plan.ts` turns a render job (the movie's items)
   into output frames, `src/clips/compositor.ts` draws them (also the
   preview in the main view), WebCodecs encodes, `src/clips/mp4/` writes the MP4 and streams it to
@@ -130,6 +133,7 @@ src/edit/       the Edit screen: movie timeline and tools
 src/export/     the Export screen
 src/clips/      render and export engine
   src/clips/campath.ts    camera paths and field of view keys: the camera at a demo time
+  src/clips/moves.ts      ready-made camera moves: the orbit and follow cameras at a demo time
   src/clips/speed.ts      the speed line: the speed at a demo time, demo time <-> video time
   src/clips/mp4/          MP4 writer, WebCodecs encoders, upload to /api/export/file/*
 tools/          node scripts (parse-demo.ts, detect-highlights.ts, map checks, make-icon.py)
@@ -252,6 +256,51 @@ so neither an export nor the path camera's own picture can show the paths. "Add 
 stores the fly camera at the playhead, replacing a key that is there (`MIN_KEY_GAP`); the first
 key of an item makes its path, later ones join the picked path, else the one the playhead is in,
 else the nearest. Picking a key puts the playhead on it and the fly camera in it.
+
+## Ready-made camera moves
+
+The Edit screen's "Camera moves" add a camera move at the playhead in one click
+(`Project.addMove`, `makeMove` in `src/highlights/edit.ts`). Two of them are camera modes of their
+own, set by `move` on the camera effect (`CameraMove`: `distance`, `height`, and for an orbit
+`startAngle` and `turn`), on the player in `slot`: the clip's player or a player killed in it.
+
+- Orbit (`orbit`): the camera circles the player `distance` units from the head along the ground
+  and `height` units above it, and looks at the head. Angle 0 is behind the player as the player
+  faces when the effect starts, 90 at the player's right, 180 in front; the camera starts at
+  `startAngle` and turns `turn` degrees over the effect's span at an even speed, counter-clockwise
+  seen from above when `turn` is positive. New: 110 units away, 20 up, half a turn from behind.
+- Follow from behind (`follow`): the camera is `distance` units behind the head and `height` above
+  it and looks the way the player looks, at a point 10 units over the head. Its direction is the
+  player's yaw averaged over the half second before the frame (`smoothYaw`: 65 readings, the
+  middle of the window counting most), so a flick turns the camera over half a second. New: 90
+  units behind, 24 up.
+- Push in on a kill: an ordinary field of view effect with three keys around the item's kill
+  nearest the playhead (`pushInKeys`: 90 a second and a half before the kill, 60 at the kill, 90
+  again 0.6 seconds after it). Without a kill in the item it closes in on the playhead.
+- Victim's view: a `victim` camera effect on the player killed in that kill, from 2 seconds before
+  the kill to 0.3 seconds after it.
+
+`src/clips/moves.ts` works the orbit and follow cameras out as pure functions of demo time: the
+place comes from where the player's head is at that time, and nothing is kept from one frame to
+the next, so scrubbing and an export that renders frames in any order get the same camera. What
+they need from the demo and the map comes in as a `MoveWorld` (`moveWorld` in
+`src/render/camera.ts`): the head is the eye point of that player's first person view, and after
+a death it sinks to the body over half a second. Both cameras stay out of walls: a line is traced
+through the map from the head to the place the camera wants, and when it hits, the camera stops 8
+units in front of what it hit (`pullIn`). Next to a wall that brings the camera close to the
+player.
+
+The planner (`planJob(job, world)`) resolves a move per frame into a free camera, as it does a
+path, so everything after it (the viewer, the HUD rule for cameras that are not first person, the
+listener of the sound) treats both alike: no weapon in hand, no crosshair, and the player's own
+body is drawn. A plan made without a `MoveWorld` (layouts) has the same times and shows the
+clip's first person in place of a move.
+
+"Turn into a camera path" (`moveToPath`) puts a key about every 0.4 seconds along the move (and at
+least one per 90 degrees of an orbit) with the camera the move has there, and makes the effect a
+`path`. The path is on the move's camera at every key and eases in and out at its two ends; where
+the wall pull-in changes the camera's distance at once, the path runs smoothly between the two
+keys instead.
 
 ## The speed line
 
@@ -434,7 +483,15 @@ Flashbang whiteout: the recorded `ScreenFade` is used when the camera is the rec
 For every other view (all of an HLTV demo), `src/render/flashblind.ts` works the fade out the way
 the server does (`RadiusFlash`: 1500 units, line of sight, facing or not, stacking). On
 a real de_inferno client demo it gives the five recorded fades within 1 % (durations 4.10 / 5.64 / 11.24 s
-against 4.05 / 5.58 / 11.16 recorded).
+against 4.05 / 5.58 / 11.16 recorded). The game shows no whiteout where the demo holds none, so
+the worked-out one can be switched off (`RenderOptions.flashWhiteout`, the Whiteout box).
+
+Blood of a hit (`TE_BLOODSPRITE`): `src/render/blood.ts` follows the engine's `R_BloodSprite`.
+One roll of 1 to 3 is added to the palette colour sent; the spray takes that entry and the drops
+the one before it. The drops: the sent size plus two rolls of 1 to 8 of them, from the hit at
+-96 to 95 units a second sideways and -32 to 95 up, half gravity, size / 25 to size / 15 large,
+1 to 2 seconds. A drop loses all its speed where it touches the world: it stays on a floor and
+falls straight down from a wall. Both sprites face the camera without roll.
 
 Client-made sounds (`src/audio/worldsounds.ts`, added to the sound list while preloading): the
 material sound of every bullet that lands (`EV_HLDM_PlayTextureSound`: concrete uses

@@ -1,7 +1,8 @@
 // Job compositor: draws output time t of a RenderJob.
 //
 // For each clip on screen: the viewer renders the demo at the planned demo time from the layer's
-// camera (the clip player's first person, a camera effect's player, or a path camera) with the
+// camera (the clip player's first person, a camera effect's player, a path camera, or an orbit or
+// follow camera worked out from where its player is in the demo at that time) with the
 // layer's x-ray and field of view, the frame is copied into a per-layer canvas, and the CS 1.6 HUD
 // of the clip's player is drawn on top (the field of view changes the 3D picture only, so the kill
 // feed and ammo stay as they are). During a transition the two layers are mixed by it. Nothing
@@ -17,7 +18,9 @@
 import type { AppContext, CameraResult, CameraSpec, FrameSource, HudOptions } from '../contract/modules.ts';
 import type { RenderJob, StitchTransition } from '../highlights/types.ts';
 import { deadRecorder } from '../core/goldsrc.ts';
+import { moveWorld } from '../render/camera.ts';
 import { FOV_NORMAL } from './campath.ts';
+import type { MoveWorld } from './moves.ts';
 import { clamp01, easeOutCubic, planJob, smoothstep, type FrameSpec, type JobPlan, type LayerSpec } from './plan.ts';
 
 export interface JobSource extends FrameSource {
@@ -111,8 +114,29 @@ function layersShown(type: StitchTransition, p: number): [boolean, boolean] {
 
 // ---------------------------------------------------------------- the source
 
+/**
+ * The demo and the map of the app as the orbit and follow cameras read them. It looks at what the
+ * app has open when it is asked, so a plan made before the map is in works once it is.
+ */
+export function appMoveWorld(app: Pick<AppContext, 'timeline' | 'map'>): MoveWorld {
+  let tl: AppContext['timeline'] = null, map: AppContext['map'] = null, world: MoveWorld | null = null;
+  const now = (): MoveWorld | null => {
+    if (app.timeline !== tl || app.map !== map) {
+      tl = app.timeline;
+      map = app.map;
+      world = tl ? moveWorld(tl, map) : null;
+    }
+    return world;
+  };
+  return {
+    headAt: (slot, time) => now()?.headAt(slot, time) ?? null,
+    yawAt: (slot, time) => now()?.yawAt(slot, time) ?? null,
+    trace: (from, to) => now()?.trace(from, to) ?? 1,
+  };
+}
+
 export function createJobSource(job: RenderJob, app: AppContext, options: JobSourceOptions = {}): JobSource {
-  const plan = planJob(job);
+  const plan = planJob(job, appMoveWorld(app));
 
   const layerCanvas = [makeCanvas(), makeCanvas()];
   const layerCtx = layerCanvas.map(ctx2d);
@@ -152,6 +176,8 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
       xrayGlow: layer.xrayGlow,
       showViewModel: !from && layer.firstPerson,
       fov: from ? FOV_NORMAL : layer.fov,
+      // the Whiteout box of the window
+      flashWhiteout: (app.state as { showWhiteout?: boolean }).showWhiteout !== false,
     });
     return true;
   }

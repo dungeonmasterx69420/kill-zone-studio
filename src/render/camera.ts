@@ -6,7 +6,9 @@
 //          The fov is the demo's (90, or less through a scope) with opts.fov on top: the two
 //          enlargements multiply (combineFov), so opts.fov 90 changes nothing.
 //  chase - orbit behind and above the player, pulled in by a world trace so it stays out of walls.
-//  free  - given origin and angles, and its own fov when it has one (else opts.fov).
+//  free  - given origin and angles, and its own fov when it has one (else opts.fov). Camera paths
+//          and the ready-made moves (orbit, follow) come in as free cameras; moveWorld below is
+//          what the moves read the demo and the map through.
 // When the watched player is not in the demo at the time, the camera stays at the player's last
 // known position (the timeline keeps last known values in PlayerState), with present = false.
 // A dead player whose body position is known (see deathSpot) gets the dead view with present = true
@@ -14,6 +16,7 @@
 import type { CameraResult, CameraSpec, MapModel, RenderOptions } from '../contract/modules.ts';
 import type { DemoTimeline, PlayerState, Snapshot, Vec3 } from '../contract/types.ts';
 import { combineFov } from '../clips/campath.ts';
+import type { MoveWorld } from '../clips/moves.ts';
 import { angleVectors, eyeOrigin, verticalFov } from '../core/goldsrc.ts';
 import { zoomFovAt } from './zoom.ts';
 
@@ -291,6 +294,44 @@ function deathSpot(tl: DemoTimeline | null, p: PlayerState, time: number): Vec3 
   const round = tl.roundAt(time);
   if (!d || (round && d.time < round.startTime)) return null;
   return d.corpse ?? (d.seen ? p.origin : null);
+}
+
+/** Seconds the point an orbit or follow camera looks at takes to sink from a player's eyes to the
+ *  body after a death, so the camera does not jump down at the kill. */
+const DEATH_SINK = 0.5;
+
+/**
+ * What the ready-made camera moves (src/clips/moves.ts) ask about a demo and its map. The head is
+ * the eye point the first person view of that player has (derivedEyeZ, so ducks and stairs are as
+ * smooth as there); after a death it sinks over DEATH_SINK seconds to the dead view's height at
+ * the body. A player outside the recorder's view stays at the last known place. Everything is read
+ * from the timeline at the asked time: a pure function of demo time.
+ */
+export function moveWorld(tl: DemoTimeline, map: MapModel | null): MoveWorld {
+  return {
+    headAt(slot, time) {
+      const p = tl.playerAt(slot, time);
+      if (!p) return null;
+      if (!p.alive && (p.team === 'T' || p.team === 'CT')) {
+        const at = deathSpot(tl, p, time) ?? p.origin;
+        // (the dead flag can come a moment before the death message)
+        const deaths = deathsOf(tl, slot);
+        let i = deaths.length - 1;
+        while (i >= 0 && deaths[i].time > time + 0.2) i--;
+        const since = i >= 0 ? time - deaths[i].time : Infinity;
+        const k = since >= DEATH_SINK ? 1 : spline(since / DEATH_SINK);
+        const eye = p.ducking ? DUCK_VIEW : VIEW;
+        return [at[0], at[1], at[2] + eye + (DEAD_VIEW - eye) * k];
+      }
+      return [p.origin[0], p.origin[1], p.present ? derivedEyeZ(tl, p, time) : eyeOrigin(p.origin, p.ducking)[2]];
+    },
+    yawAt(slot, time) {
+      return tl.playerAt(slot, time)?.viewAngles[1] ?? null;
+    },
+    trace(from, to) {
+      return map ? map.traceLine(from, to).fraction : 1;
+    },
+  };
 }
 
 export class CameraController {

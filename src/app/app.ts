@@ -43,6 +43,10 @@ export interface StudioState extends AppState {
   /** Draw the game's scoreboard at the times the player had it open while recording (saved in
    *  localStorage; off unless it was switched on). */
   showScoreboard: boolean;
+  /** Turn the picture white when a flashbang blinds a player whose own whiteout the demo does not
+   *  hold (every player of an HLTV demo): worked out from the grenade. The game shows none there.
+   *  Saved in localStorage; on unless it was switched off. */
+  showWhiteout: boolean;
   /** Player picked in the left panel whose clips the Clips panel shows; null = everybody. */
   highlightPlayer: number | null;
   /** The screen on show. */
@@ -51,6 +55,7 @@ export interface StudioState extends AppState {
 
 const RADAR_KEY = 'studio.radar';
 const SCOREBOARD_KEY = 'studio.scoreboard';
+const WHITEOUT_KEY = 'studio.whiteout';
 
 /** The saved radar setting; on unless it was switched off (the game draws the radar by default). */
 function savedRadar(): boolean {
@@ -60,6 +65,11 @@ function savedRadar(): boolean {
 /** The saved scoreboard setting: off unless it was switched on. */
 function savedScoreboard(): boolean {
   try { return localStorage.getItem(SCOREBOARD_KEY) === '1'; } catch { return false; }
+}
+
+/** The saved whiteout setting: on unless it was switched off. */
+function savedWhiteout(): boolean {
+  try { return localStorage.getItem(WHITEOUT_KEY) !== '0'; } catch { return true; }
 }
 
 export class StudioApp implements AppContext {
@@ -84,6 +94,7 @@ export class StudioApp implements AppContext {
     showViewModel: true,
     showRadar: savedRadar(),
     showScoreboard: savedScoreboard(),
+    showWhiteout: savedWhiteout(),
     highlightPlayer: null,
     screen: 'clips',
     volume: 0.8,
@@ -160,6 +171,9 @@ export class StudioApp implements AppContext {
     }
     if (patch.showScoreboard !== undefined && patch.showScoreboard !== prev.showScoreboard) {
       try { localStorage.setItem(SCOREBOARD_KEY, next.showScoreboard ? '1' : '0'); } catch { /* storage off */ }
+    }
+    if (patch.showWhiteout !== undefined && patch.showWhiteout !== prev.showWhiteout) {
+      try { localStorage.setItem(WHITEOUT_KEY, next.showWhiteout ? '1' : '0'); } catch { /* storage off */ }
     }
     this.emit('state');
   }
@@ -432,6 +446,7 @@ export class StudioApp implements AppContext {
         xray: this.state.xray,
         showViewModel: this.state.showViewModel,
         fov: 90,
+        flashWhiteout: this.state.showWhiteout,
       });
       if (this.problems.render && this.renderErrors === 0) this.problems.render = null;
     } catch (err) {

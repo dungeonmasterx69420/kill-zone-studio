@@ -28,6 +28,7 @@ export class TransportBar {
   private vm: ReturnType<typeof checkBox>;
   private radar: ReturnType<typeof checkBox>;
   private scores: ReturnType<typeof checkBox>;
+  private whiteout: ReturnType<typeof checkBox>;
   private volume: HTMLInputElement;
   private sound: HTMLElement;
   private demoButtons: HTMLButtonElement[] = [];
@@ -62,6 +63,8 @@ export class TransportBar {
     this.radar = checkBox('Radar', app.state.showRadar, (v) => app.set({ showRadar: v }), 'Draw the radar with the HUD');
     this.scores = checkBox('Scoreboard', app.state.showScoreboard, (v) => app.set({ showScoreboard: v }),
       'Draw the scoreboard where the player had it open while recording, in the view and in videos');
+    this.whiteout = checkBox('Whiteout', app.state.showWhiteout, (v) => app.set({ showWhiteout: v }),
+      'Turn the picture white when a flashbang blinds a player the demo holds no whiteout for (HLTV demos), in the view and in videos. The game shows none there');
 
     this.cam = new ToggleGroup<'pov' | 'chase' | 'free'>([
       { value: 'pov', label: 'First person', title: 'Through the watched player\'s eyes' },
@@ -88,7 +91,7 @@ export class TransportBar {
       sep(),
       h('span.transport-group', null, this.time, this.round),
       h('span.transport-spacer'),
-      h('span.transport-group', null, this.xray.el, this.hud.el, this.radar.el, this.scores.el, this.vm.el),
+      h('span.transport-group', null, this.xray.el, this.hud.el, this.radar.el, this.scores.el, this.whiteout.el, this.vm.el),
       sep(),
       h('span.transport-group', null, h('span.vg-label-dim', null, 'Camera'), this.cam.el),
     );
@@ -122,6 +125,7 @@ export class TransportBar {
     this.vm.checked = s.showViewModel;
     this.radar.checked = s.showRadar;
     this.scores.checked = s.showScoreboard;
+    this.whiteout.checked = s.showWhiteout;
     if (document.activeElement !== this.volume) this.volume.value = String(Math.round(s.volume * 100));
     let sound = '';
     if (app.muted) sound = 'muted';

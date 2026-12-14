@@ -6,7 +6,8 @@ import type { Screen, StudioApp } from '../app/app.ts';
 import type { CameraSpec } from '../contract/modules.ts';
 import type { DemoTimeline, Vec3 } from '../contract/types.ts';
 import { clampFov, FOV_NORMAL } from '../clips/campath.ts';
-import { createJobSource, type JobSource, type LookFrom } from '../clips/compositor.ts';
+import { appMoveWorld, createJobSource, type JobSource, type LookFrom } from '../clips/compositor.ts';
+import type { MoveWorld } from '../clips/moves.ts';
 import { planJob, type JobPlan, type LayerSpec, type PlannedPiece } from '../clips/plan.ts';
 import { outputLength } from '../clips/speed.ts';
 import { convertOldRecord } from './convert.ts';
@@ -14,9 +15,9 @@ import { detectHighlights } from './detect.ts';
 import { demoParts, partFromSidecar, rawPart, readSidecar, type DemoPart, type DemoSidecar } from './demoexport.ts';
 import {
   addClip, addMarker, cameraBehind, cameraKey, cloneEffect, fitKeys, followRoughCut, fovKey, highlightName, inMovie, isEditedItem, isKeyed,
-  isPath, itemsOfClip, jobForClip, jobForItems, keyAt, keysOf, makeEffect, manualHighlight, MIN_PIECE, moveItem, moveKey, newFov, newPath,
-  putCameraKey, putFovKey, removeClip, removeEffect, removeItem, removeKey, removeMarker, resetClip, round3, splitItem, trimClip, trimItem,
-  validEffect, type CameraPose,
+  isPath, itemsOfClip, jobForClip, jobForItems, keyAt, keysOf, makeEffect, makeMove, manualHighlight, MIN_PIECE, moveItem, moveKey, moveToPath,
+  newFov, newPath, putCameraKey, putFovKey, removeClip, removeEffect, removeItem, removeKey, removeMarker, resetClip, round3, splitItem, trimClip,
+  trimItem, validEffect, type CameraMoveKind, type CameraPose,
 } from './edit.ts';
 import {
   addPoint, checkSpeedLine, cloneSpeedLine, emptyLine, keepLength, pointAt, removePoint, scalePoints, slowStretch, SLOW_FACTOR,
@@ -144,6 +145,8 @@ export class Project {
   /** The edits of this demo were made in 1.x and were converted when it was opened just now. */
   convertedNow = false;
 
+  /** The open demo and its map as the orbit and follow cameras read them. */
+  private world: MoveWorld;
   private source: JobSource | null = null;
   /** What the source plays: `${screen}|${job as JSON}`. */
   private sourceKey = '';
@@ -164,6 +167,7 @@ export class Project {
 
   constructor(app: StudioApp) {
     this.app = app;
+    this.world = appMoveWorld(app);
     this.screen = app.state.screen;
     app.on('timeline', () => this.openDemo());
     app.on('state', () => {
@@ -243,13 +247,13 @@ export class Project {
         if (this.demo !== d || this.app.timeline !== tl) return;
         let imported: Highlight | null = null;
         let convertedNow = false;
-        // a project of 1.2 or 1.3 whose effects were brought up to date: saved right away
+        // a project of an earlier version that was brought up to date: saved right away
         let upgradedNow = false;
         // edits saved for this demo win; the sidecar only fills a demo opened for the first time
         if (saved && same(saved)) {
           this.applyRecord(tl, d, saved);
           upgradedNow = !!loaded?.upgraded;
-          if (upgradedNow) console.info(`[project] effects of an earlier version were converted for ${d.fileName}`);
+          if (upgradedNow) console.info(`[project] the project of an earlier version was brought up to date for ${d.fileName}`);
         } else if (old && same(old)) {
           this.applyRecord(tl, d, convertOldRecord(old, d.detected, tl.info.startTime, tl.info.endTime));
           convertedNow = true;
@@ -356,7 +360,7 @@ export class Project {
     const speedOf = (p: { speed?: SpeedLine }): { speed?: SpeedLine } => (p.speed ? { speed: cloneSpeedLine(p.speed) } : {});
     const draft = (p: DraftItem): DraftItem => ({ start: p.start, end: p.end, effects: p.effects.map(cloneEffect), ...speedOf(p) });
     return {
-      version: 4,
+      version: 5,
       fileName: d.fileName,
       endTime: d.endTime,
       trims,
@@ -704,7 +708,7 @@ export class Project {
   moviePlan(): JobPlan | null {
     if (!this.planCache) {
       const job = this.movieJob();
-      this.planCache = { job, plan: job ? planJob(job) : null };
+      this.planCache = { job, plan: job ? planJob(job, this.world) : null };
     }
     return this.planCache.plan;
   }
@@ -863,6 +867,42 @@ export class Project {
     this.touch();
     this.commit();
     return first.effect;
+  }
+
+  /**
+   * Add a ready-made camera move to the item under the playhead (makeMove): an orbit or a follow
+   * camera from the playhead on, a push in on the item's kill nearest the playhead, or that kill
+   * from the victim's eyes. Picks the new effect, and shows it: the fly camera goes off, and the
+   * playhead goes to the start of a move that is not under it. Null when there is nothing under
+   * the playhead, or no kill for a victim's view.
+   */
+  addMove(kind: CameraMoveKind): HighlightEffect | null {
+    const at = this.itemAt(this.outTime());
+    const h = at ? this.byId(at.item.clipId) : null;
+    if (!this.demo || !at || !h || this.exporting) return null;
+    const effect = makeMove(kind, h, at.item, at.demo);
+    if (!effect) return null;
+    at.item.effects.push(effect);
+    this.sel = { kind: 'effect', item: at.item.id, id: effect.id };
+    if (this.fly) this.setFly(false);
+    this.touch();
+    this.commit();
+    if (at.demo < effect.start || at.demo >= effect.end) this.seekItem(at.item.id, effect.start);
+    return effect;
+  }
+
+  /**
+   * Turn an orbit or a follow camera into a camera path with the same flight (moveToPath), so its
+   * keys can be changed by hand. The effect stays picked.
+   */
+  moveToPath(itemId: string, effectId: string): boolean {
+    const effect = this.item(itemId)?.effects.find((e) => e.id === effectId);
+    if (!effect || !this.app.timeline || this.exporting) return false;
+    if (!moveToPath(effect, this.world)) return false;
+    this.sel = { kind: 'effect', item: itemId, id: effectId };
+    this.touch();
+    this.commit();
+    return true;
   }
 
   removeEffect(itemId: string, id: string): boolean {
