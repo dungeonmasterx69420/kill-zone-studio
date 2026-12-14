@@ -278,7 +278,7 @@ export interface DemoTimeline {
   readonly lightStyles?: { time: number; style: number; pattern: string }[];
   readonly bombEvents: BombEvent[];
   /** Precache tables from the demo: index -> path ("" for unused indices). */
-  readonly resources: { models: string[]; sounds: string[]; events: string[]; decals: string[] };
+  readonly resources: DemoResources;
 
   /** Interpolated state of everything at a demo time. Must be cheap: called every rendered frame. */
   sample(time: number): Snapshot;
@@ -333,6 +333,8 @@ export interface DemoTimeline {
   readonly damages?: readonly DamageEvent[];
   /** Sounds the server told the recorder's game to play (SendAudio): every radio call it heard. */
   readonly audioMessages?: readonly AudioMessageEvent[];
+  /** Sounds the server had the recorder's game play by command (spk, speak, play), in time order. */
+  readonly commandSounds?: readonly CommandSoundEvent[];
   /** What the weapon menu of the recorder's HUD went by: its keys, the text menus, the weapons carried. */
   readonly weaponMenu?: WeaponMenuData;
   /** Every start of an animation of the recorder's weapon in hand, in time order. */
@@ -361,6 +363,27 @@ export interface DemoTimeline {
   scoreboardInfoAt?(slot: number, time: number): { health: number | null; money: number | null };
 }
 
+/** One file of the list the server sent when the recorder joined (svc_resourcelist). */
+export interface ResourceFile {
+  /** 0 sound, 1 skin, 2 model (.mdl, .spr and the map), 3 decal, 4 generic (any other file), 5 event script, 6 world. */
+  type: number;
+  /** Game path as the server wrote it, with forward slashes; sounds without the leading "sound/". */
+  name: string;
+  /** Size in bytes as the server gave it (0 when it gave none). */
+  size: number;
+}
+
+export interface DemoResources {
+  models: string[];
+  sounds: string[];
+  events: string[];
+  decals: string[];
+  /** Every file of the server's list, in the order it came. Missing in data saved by older versions. */
+  files?: ResourceFile[];
+  /** The address the server named for files the player does not have (sv_downloadurl), '' when it named none. */
+  downloadUrl?: string;
+}
+
 /** Everything the weapon menu of the recorder's HUD reacts to (it makes sounds, see src/audio/ownsounds.ts). */
 export interface WeaponMenuData {
   /** The recorder's key commands in time order: "slot1" .. "slot10", "+attack", "cancelselect", "invnext", "invprev". */
@@ -384,6 +407,10 @@ export interface AudioMessageEvent {
   /** 100 = as recorded. */
   pitch: number;
 }
+
+/** A sound command the server ran in the recorder's game. spk: `sound` is a sentence name ("!NAME")
+ *  or words of sound files without ".wav" ("misc/headshot"); play: one sound file. */
+export interface CommandSoundEvent { time: number; command: 'spk' | 'play'; sound: string }
 
 /** A line printed by the game's TextMsg message. `args` is the message and up to four arguments as
  *  sent; a text starting with # names one of the game's own strings ("#Bomb_Planted"). */

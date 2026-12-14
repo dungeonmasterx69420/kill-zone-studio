@@ -12,6 +12,28 @@ function lastAt<T extends { time: number }>(list: readonly T[], t: number): numb
   return lo - 1;
 }
 
+// ------------------------------------------------------------------ size
+
+/**
+ * Canvas pixels per game pixel: the HUD keeps the share of the picture it has in the game at
+ * 800x600. A picture of 4:3 or wider is measured by its height, a narrower one by its width, so
+ * the HUD of a vertical video is as large as on a 4:3 picture of the same width.
+ */
+export function hudScale(width: number, height: number, scale = 1): number {
+  return Math.min(height / 600, width / 800) * (scale > 0 ? scale : 1);
+}
+
+/**
+ * The height of the 4:3 screen a virtual screen of W x H game pixels is laid out as: H itself at
+ * 4:3 or wider, three quarters of the width when it is narrower. Fonts and the game's panels
+ * (scoreboard, spectator bars) are sized by it.
+ */
+export function hudLines(W: number, H: number): number {
+  if (W * 3 >= H * 4 - 1e-6) return H;
+  // (rounded: the tables of font heights step at whole numbers such as 600)
+  return Math.round(W * 0.75 * 1e6) / 1e6;
+}
+
 // ------------------------------------------------------------------ TextMsg
 
 /**

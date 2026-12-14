@@ -21,7 +21,8 @@
 // The other effects cover the output time of their demo span (the part inside the clip): x-ray
 // (strength and look), hud (which HUD parts show), camera (whose eyes, a camera path, or a ready-made
 // move: an orbit or a follow camera) and field of view. Where two effects of the same type overlap,
-// the later one in the list wins.
+// the later one in the list wins. The job's own HUD rule (RenderJob.output.hud: as edited, kill
+// feed and crosshair only, or off) is applied to every frame after the clip's HUD effects.
 //
 // A camera path and a field of view effect are worked out per frame from the frame's demo time
 // (src/clips/campath.ts), so they follow the speed line and are the same in the preview and the
@@ -48,6 +49,7 @@ import { clampShutter } from './blur.ts';
 import { FOV_NORMAL, makeFovCurve, makePath, type CameraPath, type FovCurve } from './campath.ts';
 import { makeFocusCurve, resolveFocus, type FocusCurve, type FocusSpec } from './focus.ts';
 import { movePose, moveSpec, type MoveSpec, type MoveWorld } from './moves.ts';
+import { hudForMode } from './output.ts';
 import { demoAtSegments, outAtSegments, segmentAtOut, segmentSpeedAt, speedSegments, type SpeedSegment } from './speed.ts';
 
 export type { SpeedSegment } from './speed.ts';
@@ -487,7 +489,8 @@ export function planJob(job: RenderJob, world: MoveWorld | null = null): JobPlan
     const camera = p.cameraAt(demoTime);
     const firstPerson = camera.mode === 'pov';
     const fov = firstPerson ? p.fovAt(demoTime) : camera.mode === 'free' && finite(camera.fov) ? camera.fov : FOV_NORMAL;
-    const hud = p.hudAt(demoTime);
+    // the HUD rule of the whole export goes on top of the clip's own HUD effects
+    const hud = hudForMode(p.hudAt(demoTime), job.output.hud);
     return {
       piece: p.index,
       clipIndex: p.clipIndex,

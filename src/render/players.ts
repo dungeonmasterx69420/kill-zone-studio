@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import type { DemoTimeline, EffectEvent, PlayerState, Snapshot, Team, Vec3 } from '../contract/types.ts';
 import type { RenderOptions } from '../contract/modules.ts';
 import { TEAM_RGB } from '../core/goldsrc.ts';
+import { teamModelPath } from '../core/serverfiles.ts';
 import type { StudioCache } from './studio/cache.ts';
 import { StudioInstance } from './studio/gpu.ts';
 import type { StudioGpuModel } from './studio/gpu.ts';
@@ -102,6 +103,20 @@ export function playerModelPath(ps: PlayerState, tl: DemoTimeline | null, time: 
   if (!m) m = ps.team === 'CT' ? 'urban' : ps.team === 'T' ? 'terror' : user || fromIndex;
   if (!m) return ps.model && ps.model.toLowerCase().endsWith('.mdl') ? ps.model : null;
   return `models/player/${m}/${m}.mdl`;
+}
+
+/**
+ * What is drawn when a player's model file is not there (a server's own model that could not be
+ * found): the model of the player's entity when it is another one, then the team's stock model.
+ */
+export function playerModelStandIns(path: string, entityModel: string | null | undefined, team: Team): string[] {
+  const out: string[] = [];
+  const own = path.toLowerCase();
+  const ent = (entityModel ?? '').replace(/\\/g, '/').toLowerCase();
+  if (/^models\/player\/[^/]+\/[^/]+\.mdl$/.test(ent) && ent !== own) out.push(ent);
+  const stock = teamModelPath(team);
+  if (stock && stock !== own && !out.includes(stock)) out.push(stock);
+  return out;
 }
 
 const gaitOut = { bodyYaw: 0, blendYaw: 127, frame: 0 };
@@ -212,8 +227,14 @@ export class PlayerRenderer {
       const s = this.slot(ps.slot);
       seen.add(ps.slot);
       let draw = ps.present && !(ps.effects & EF_NODRAW) && !hide.has(ps.slot) && fr.firstPerson !== ps.slot;
-      const path = draw ? playerModelPath(ps, tl, time) : null;
-      const gpu = path ? this.cache.get(path) : null;
+      let path = draw ? playerModelPath(ps, tl, time) : null;
+      let gpu = path ? this.cache.get(path) : null;
+      if (path && !gpu && this.cache.settled(path)) {
+        for (const alt of playerModelStandIns(path, ps.model, ps.team)) {
+          gpu = this.cache.get(alt);
+          if (gpu) { path = alt; break; }
+        }
+      }
       if (!gpu) draw = false;
       let dying = false;
       if (draw && gpu && !ps.alive) {
@@ -274,7 +295,14 @@ export class PlayerRenderer {
       if (hide.has(slot)) continue;
       const path = String(c.event.data?.model ?? '');
       if (!path) continue;
-      const gpu = this.cache.get(path.toLowerCase().endsWith('.mdl') ? path : `models/player/${path}/${path}.mdl`);
+      const full = path.toLowerCase().endsWith('.mdl') ? path : `models/player/${path}/${path}.mdl`;
+      let gpu = this.cache.get(full);
+      if (!gpu && this.cache.settled(full)) {
+        for (const alt of playerModelStandIns(full, null, tl ? tl.teamAt(slot, c.event.time - 0.05) : 'NONE')) {
+          gpu = this.cache.get(alt);
+          if (gpu) break;
+        }
+      }
       if (!gpu) continue;
       live.add(c.index);
       let inst = this.corpses.get(c.index);
@@ -309,6 +337,8 @@ export class PlayerRenderer {
       const m = String(e.data.model);
       out.add(m.toLowerCase().endsWith('.mdl') ? m : `models/player/${m}/${m}.mdl`);
     }
+    // the stand-ins for a model that is not there
+    for (const team of ['CT', 'T']) out.add(teamModelPath(team)!);
     return [...out];
   }
 

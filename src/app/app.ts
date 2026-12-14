@@ -6,6 +6,7 @@ import type {
   MapModel, ServerApiClient, ViewerApi,
 } from '../contract/modules.ts';
 import type { DemoTimeline } from '../contract/types.ts';
+import type { ServerFilesReport } from './serverfiles.ts';
 import type { AnalysisModule } from './modules.ts';
 import { TimelineStats } from './stats.ts';
 import { deadRecorder } from '../core/goldsrc.ts';
@@ -113,6 +114,9 @@ export class StudioApp implements AppContext {
   /** The JSON of the "<name>.studio.json" found next to the open demo (a demo file export), or null.
    *  Set before the 'timeline' event; the Highlights editor restores the edits from it. */
   demoSidecar: unknown = null;
+  /** The open demo's server files that are missing or were fetched while it opened (the "Server
+   *  files" window). Set before the 'timeline' event. */
+  serverFiles: ServerFilesReport | null = null;
   frameTime = 0;
   /** Held Tab: draw the scoreboard. */
   scoreboardHeld = false;
@@ -121,6 +125,9 @@ export class StudioApp implements AppContext {
   /** The preview is looked at from the fly camera (state.camera, in free mode): the camera keys
    *  and the mouse move it while the preview owns the view. Set by the Edit screen. */
   flyPreview = false;
+  /** Width over height the view is letterboxed to in place of its own View setting, or null. The
+   *  Export screen sets it to the shape of the video that will be made (setViewShape). */
+  viewShape: number | null = null;
   /** Never create an AudioContext (tests: ?mute=1). */
   readonly muted: boolean;
 
@@ -251,6 +258,14 @@ export class StudioApp implements AppContext {
     if (this.frameSource) this.setFrameSource(null);
   }
 
+  /** Give the view the shape of a picture (width over height), or with null its own again. */
+  setViewShape(shape: number | null): void {
+    const next = shape !== null && Number.isFinite(shape) && shape > 0 ? shape : null;
+    if (next === this.viewShape) return;
+    this.viewShape = next;
+    this.emit('state');
+  }
+
   /** An export is running (between exportBegin and exportEnd/Cancel through this.api). */
   exporting(): boolean {
     return ((this.api as { activeExports?: number }).activeExports ?? 0) > 0;
@@ -282,6 +297,7 @@ export class StudioApp implements AppContext {
     this.renderErrors = this.hudErrors = this.audioErrors = 0;
     this.demoFile = null;
     this.demoSidecar = null;
+    this.serverFiles = null;
     this.state = { ...this.state, demoPath: null, playing: false, time: 0, screen: 'clips' };
     this.emit('timeline');
     this.emit('state');

@@ -11,6 +11,8 @@ export interface GameFS {
   /** Like readText, for files that are often missing (the player's .cfg files): the server answers
    *  204 instead of 404 for them, so the browser logs no failed request. Shares readText's cache. */
   readTextIfExists?(path: string): Promise<string | null>;
+  /** Ask again for files that were not there (after missing server files were fetched). */
+  forgetMissing?(): Promise<void>;
 }
 
 export class HttpGameFS implements GameFS {
@@ -32,6 +34,12 @@ export class HttpGameFS implements GameFS {
   async readTextIfExists(path: string): Promise<string | null> {
     const b = await this.load(path, true);
     return b ? latin1(b) : null;
+  }
+
+  async forgetMissing(): Promise<void> {
+    await Promise.all([...this.cache].map(async ([key, p]) => {
+      if ((await p) === null && this.cache.get(key) === p) this.cache.delete(key);
+    }));
   }
 
   /** optional: GET /api/file with optional=1 (204 when missing). Same cache either way, since the

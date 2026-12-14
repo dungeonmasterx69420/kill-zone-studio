@@ -6,6 +6,7 @@ import { Msg, MsgError, decodeText } from './reader.ts';
 import { DeltaDesc, readDeltaDescription } from './delta.ts';
 import { GrowF32, GrowI16, GrowI32, GrowU16, GrowU32, GrowU8 } from './grow.ts';
 import * as P from './protocol.ts';
+import type { DemoResources, ResourceFile } from '../contract/types.ts';
 
 // ------------------------------------------------------------------ output shapes
 
@@ -68,6 +69,8 @@ export type GameMsg =
   | { t: number; k: 'roundtime'; seconds: number }
   | { t: number; k: 'textmsg'; dest: number; text: string[] }
   | { t: number; k: 'sendaudio'; sender: number; code: string; pitch: number }
+  /** A sound the server had the recorder's game play by command (svc_stufftext: spk, speak, play). */
+  | { t: number; k: 'cmdsound'; command: 'spk' | 'play'; sound: string }
   | { t: number; k: 'showmenu'; slots: number; seconds: number }
   | { t: number; k: 'bombdrop'; origin: [number, number, number]; planted: number }
   | { t: number; k: 'bombpickup' }
@@ -191,7 +194,7 @@ export interface RawDemo {
   pov: PovRaw;
   tracks: TrackRaw[];
   ents: EntRaw;
-  resources: { models: string[]; sounds: string[]; events: string[]; decals: string[] };
+  resources: DemoResources;
   msgs: GameMsg[];
   hud: HudRaw;
   shots: RawShot[];
@@ -382,6 +385,8 @@ export class DemoParser {
   protected sounds: string[] = [];
   protected events: string[] = [];
   protected decals: string[] = [];
+  protected resourceFiles: ResourceFile[] = [];
+  protected downloadUrl = '';
   protected baselines: (Float64Array | null)[] = [];
   protected baselineKinds: number[] = [];
   protected instanced: Float64Array[] = [];
@@ -854,7 +859,7 @@ export class DemoParser {
           case 6: this.svcSound(time); break;
           case 7: this.serverTime = m.f32(); if (fi >= 0) this.serverTimes[fi] = this.serverTime; break;
           case 8: m.str(); break;
-          case 9: m.str(); break;
+          case 9: { const text = m.str(); if (this.inPlayback) this.serverCommand(text, time); break; }
           case 10: m.skip(6); break;
           case 11: this.svcServerInfo(); break;
           case 12: { const style = m.u8(); this.lightStyles.push({ time, style, pattern: m.str() }); break; }
@@ -906,7 +911,7 @@ export class DemoParser {
           case 53: { m.u8(); const n = m.u16(); m.skip(n); break; }
           case 54: m.str(); m.u8(); break;
           case 55: m.f32(); break;
-          case 56: m.str(); break;
+          case 56: { const url = m.str(); if (url) this.downloadUrl = url; break; } // resourcelocation: sv_downloadurl
           case 57: m.str(); break;
           case 58: m.i32(); m.str(); break;
           default:
@@ -1010,6 +1015,21 @@ export class DemoParser {
     this.scoreKeys.push({ time, down: sign === 0x2b });
   }
 
+/** Commands the server runs in the recorder's game (svc_stufftext). The ones that play a sound are
+   *  kept: spk / speak (a sentence, or a file given as its only word) and play (one file or more). */
+  protected serverCommand(text: string, time: number): void {
+    for (const line of text.split(/[;\n]/)) {
+      const words: string[] = [];
+      for (const m of line.matchAll(/"([^"]*)"|(\S+)/g)) words.push(m[1] ?? m[2]);
+      const cmd = (words[0] ?? '').toLowerCase();
+      if ((cmd === 'spk' || cmd === 'speak') && words[1]) {
+        this.msgs.push({ t: time, k: 'cmdsound', command: 'spk', sound: words.slice(1).join(' ') });
+      } else if (cmd === 'play') {
+        for (const w of words.slice(1)) if (w) this.msgs.push({ t: time, k: 'cmdsound', command: 'play', sound: w });
+      }
+    }
+  }
+
   protected svcSpawnStatic(): void {
     const m = this.m;
     m.i16(); m.u8(); m.u8(); m.i16(); m.u8();
@@ -1035,11 +1055,12 @@ export class DemoParser {
       const type = m.bits(4);
       const name = m.bitString();
       const index = m.bits(12);
-      m.bits(24); // download size
+      const size = m.bits(24);
       const flags = m.bits(3);
       if (flags & 4) for (let k = 0; k < 16; k++) m.bits(8);
       if (m.bit1()) for (let k = 0; k < 32; k++) m.bits(8);
       const n = name.toLowerCase().replace(/\\/g, '/');
+      if (name) this.resourceFiles.push({ type, name: name.replace(/\\/g, '/'), size });
       switch (type) {
         case P.RT_SOUND: this.sounds[index] = n; break;
         case P.RT_MODEL: this.models[index] = n; break;
@@ -1930,7 +1951,10 @@ export class DemoParser {
         kEffects: this.kEffects.done(), kRmode: this.kRmode.done(), kRamt: this.kRamt.done(), kRfx: this.kRfx.done(),
         kColor: this.kColor.done(), kMovetype: this.kMovetype.done(), kOwner: this.kOwner.done(), kAiment: this.kAiment.done(),
       }),
-      resources: { models: fillBrush(this.models), sounds: fillBrush(this.sounds), events: fillBrush(this.events), decals: fillBrush(this.decals) },
+      resources: {
+        models: fillBrush(this.models), sounds: fillBrush(this.sounds), events: fillBrush(this.events), decals: fillBrush(this.decals),
+        files: this.resourceFiles, downloadUrl: this.downloadUrl,
+      },
       msgs: this.msgs,
       hud: this.hud,
       shots: this.shots,

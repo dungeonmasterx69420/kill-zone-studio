@@ -2,7 +2,18 @@
 // machine (hardware first, then software; High, then Main, then Constrained Baseline), wraps the
 // VideoEncoder with back-pressure, and encodes the video's sound (an AudioBuffer) to AAC-LC, checked
 // by decoding it again so the decoded sound does not go past full scale.
-import { avcCodecString, avcLevel, colorCodes, toUnits, videoBitrate, type AvcProfile } from './codec.ts';
+//
+// Bit rates are checked, because encoders do not always spend what they are asked to:
+//   - a hardware encoder asked for more than it can do may quietly fall back to a low rate
+//     (measured: 9 Mbit/s for 80 asked at 1920 x 1080, 60 fps). Above the normal quality a
+//     hardware configuration is tried on half a second of noise first (deliveredRate), and one
+//     that gives less than half the rate asked for is passed over for the software encoder;
+//   - Chromium's software encoder counts at most 60 frames a second when it shares out the bits,
+//     so at 240 fps it spends four times the rate asked for. How much it overspends at a frame
+//     rate is measured once on a small picture (softwareOverspend) and the rate asked for is
+//     divided by it. The same encoder writes the level of the 60 fps video into the stream; the
+//     level the picture really needs is put in its place (raiseAvcLevel).
+import { avcCodecString, avcLevel, colorCodes, raiseAvcLevel, toUnits, videoBitrate, type AvcProfile } from './codec.ts';
 import type { Mp4Color, Mp4Sample } from './mux.ts';
 
 export interface H264Choice {
@@ -10,6 +21,8 @@ export interface H264Choice {
   profile: AvcProfile;
   /** hardware was asked for (the browser may still use software) */
   hardware: boolean;
+  /** the level the stream declares (level_idc, 42 = 4.2): what the size, frame rate and bit rate need */
+  level: number;
   /** for logs and the result, e.g. "H.264 High 4.2 (avc1.64002A), hardware, 20 Mbit/s" */
   label: string;
 }
@@ -76,7 +89,19 @@ export function pickH264(width: number, height: number, fps: number, crf = 18, a
 
 async function findH264(width: number, height: number, fps: number, crf: number, allowHardware: boolean): Promise<H264Choice | null> {
   if (!webCodecsVideoAvailable()) return null;
-  const bitrate = videoBitrate(width, height, fps, crf);
+  const wanted = videoBitrate(width, height, fps, crf);
+  const normal = videoBitrate(width, height, fps);
+  // above the normal quality a hardware encoder has to show that it spends the rate
+  const choice = await findAtBitrate(width, height, fps, wanted, allowHardware, wanted > normal);
+  if (choice) return choice;
+  // an encoder that does not take a high bit rate may still take the normal one
+  return normal < wanted ? findAtBitrate(width, height, fps, normal, allowHardware, false) : null;
+}
+
+/** A hardware encoder that gives less than this share of the rate asked for is passed over. */
+const DELIVERED_MIN = 0.5;
+
+async function findAtBitrate(width: number, height: number, fps: number, bitrate: number, allowHardware: boolean, checkRate: boolean): Promise<H264Choice | null> {
   for (const profile of ['high', 'main', 'baseline'] as const) {
     const level = avcLevel(width, height, fps, bitrate, profile);
     for (const hardware of allowHardware ? [true, false] : [false]) {
@@ -96,11 +121,134 @@ async function findH264(width: number, height: number, fps: number, crf: number,
         console.warn(`[export] ${config.codec} (${hardware ? 'hardware' : 'software'}) is reported as supported but failed: ${fail}`);
         continue;
       }
-      const label = `H.264 ${PROFILE_NAMES[profile]} ${Math.floor(level / 10)}.${level % 10} (${config.codec}), ${hardware ? 'hardware' : 'software'}, ${(bitrate / 1e6).toFixed(1)} Mbit/s`;
-      return { config, profile, hardware, label };
+      const name = `H.264 ${PROFILE_NAMES[profile]} ${Math.floor(level / 10)}.${level % 10} (${config.codec}), ${hardware ? 'hardware' : 'software'}`;
+      if (hardware && checkRate) {
+        const got = await deliveredRate(config, noiseTiles(1), 0.5);
+        if (got === null || got < bitrate * DELIVERED_MIN) {
+          console.warn(`[export] ${name} gives ${got === null ? 'nothing' : `${(got / 1e6).toFixed(1)} Mbit/s`} for ${(bitrate / 1e6).toFixed(1)} asked: not used at this quality`);
+          continue;
+        }
+      }
+      if (!hardware && fps > SOFTWARE_HONEST_FPS) {
+        // the software encoder spends more than it is asked to at this frame rate: ask for less
+        const over = await softwareOverspend(fps);
+        if (over > 1) config.bitrate = Math.round(bitrate / over);
+      }
+      return { config, profile, hardware, level, label: `${name}, ${(bitrate / 1e6).toFixed(1)} Mbit/s` };
     }
   }
   return null;
+}
+
+// ------------------------------------------------------------------ what an encoder really spends
+
+/** Squares of random grey values an encoder cannot predict; `strength` 0..1 is how far they stray
+ *  from mid grey (1: full noise, which no bit rate is enough for). Made once per strength. */
+const tileCache = new Map<number, OffscreenCanvas[]>();
+const TILE = 128;
+
+function noiseTiles(strength: number): OffscreenCanvas[] {
+  let tiles = tileCache.get(strength);
+  if (tiles) return tiles;
+  tiles = [];
+  let seed = 12345;
+  const next = (): number => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24;
+  for (let t = 0; t < 6; t++) {
+    const c = new OffscreenCanvas(TILE, TILE);
+    const g = c.getContext('2d')!;
+    const img = g.createImageData(TILE, TILE);
+    for (let i = 0; i < img.data.length; i += 4) {
+      const grey = strength >= 1 ? -1 : 128 + Math.round((next() - 128) * strength);
+      img.data[i] = grey < 0 ? next() : grey;
+      img.data[i + 1] = grey < 0 ? next() : grey;
+      img.data[i + 2] = grey < 0 ? next() : grey;
+      img.data[i + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    tiles.push(c);
+  }
+  tileCache.set(strength, tiles);
+  return tiles;
+}
+
+/**
+ * Bits per second an encoder gives for `seconds` of pictures made of the tiles in a new order
+ * every frame, the key frame at the start left out; null when it fails or frames are missing.
+ */
+async function deliveredRate(config: VideoEncoderConfig, tiles: OffscreenCanvas[], seconds: number): Promise<number | null> {
+  if (typeof OffscreenCanvas !== 'function') return null;
+  const { width, height } = config;
+  const fps = config.framerate ?? 30;
+  const frames = Math.max(12, Math.round(seconds * fps));
+  const canvas = new OffscreenCanvas(width, height);
+  const g = canvas.getContext('2d');
+  if (!g) return null;
+  let bytes = 0, first = 0, count = 0;
+  let failed = false;
+  const enc = new VideoEncoder({
+    output: (chunk) => { if (count++ === 0) first = chunk.byteLength; bytes += chunk.byteLength; },
+    error: () => { failed = true; },
+  });
+  let seed = 7;
+  const pick = (): number => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 16) % tiles.length;
+  try {
+    enc.configure(config);
+    for (let i = 0; i < frames && !failed; i++) {
+      for (let y = 0; y < height; y += TILE) for (let x = 0; x < width; x += TILE) g.drawImage(tiles[pick()], x, y);
+      const frame = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });
+      try { enc.encode(frame, { keyFrame: i === 0 }); } finally { frame.close(); }
+      while (enc.encodeQueueSize > 4 && !failed) await dequeued(enc, 20);
+    }
+    const timeout = new Promise<false>((resolve) => setTimeout(() => resolve(false), 15000));
+    const done = await Promise.race([enc.flush().then(() => true, () => false), timeout]);
+    if (!done || failed || count < frames) return null;
+    return ((bytes - first) * 8 * fps) / (frames - 1);
+  } catch {
+    return null;
+  } finally {
+    if (enc.state !== 'closed') enc.close();
+  }
+}
+
+/** Up to this frame rate the software encoder spends what it is asked to. */
+const SOFTWARE_HONEST_FPS = 60;
+const overspends = new Map<number, Promise<number>>();
+
+/**
+ * How many times the bit rate asked for the software encoder spends at a frame rate: 1 when it
+ * keeps to the rate. Measured once per frame rate on a 640 x 360 picture of faint noise, which
+ * takes whatever rate it is given (about a quarter of a second). Chromium's encoder shares the
+ * bits out as if there were at most 60 frames a second, which makes this 2 at 120 fps and 4 at
+ * 240 fps; an encoder without that limit measures 1 and is left alone.
+ */
+export function softwareOverspend(fps: number): Promise<number> {
+  let p = overspends.get(fps);
+  if (!p) {
+    p = measureOverspend(fps).catch(() => 1);
+    overspends.set(fps, p);
+  }
+  return p;
+}
+
+async function measureOverspend(fps: number): Promise<number> {
+  const width = 640, height = 360, bitrate = 8e6;
+  const config: VideoEncoderConfig = {
+    codec: avcCodecString('high', avcLevel(width, height, fps, bitrate, 'high')),
+    width, height, bitrate, framerate: fps,
+    latencyMode: 'quality', bitrateMode: 'variable', hardwareAcceleration: 'prefer-software', avc: { format: 'avc' },
+  };
+  let supported = false;
+  try { supported = !!(await VideoEncoder.isConfigSupported(config)).supported; } catch { supported = false; }
+  if (!supported) return 1;
+  const got = await deliveredRate(config, noiseTiles(0.1), 90 / fps);
+  if (got === null) return 1;
+  const over = got / bitrate;
+  // within a quarter of the rate is keeping to it; more than the frame rate explains is not this
+  if (over < 1.25) return 1;
+  const most = fps / 30;
+  if (over > most) console.warn(`[export] the software encoder spent ${over.toFixed(1)} times the bit rate asked for at ${fps} fps`);
+  console.info(`[export] the software encoder spends ${over.toFixed(2)} times the bit rate asked for at ${fps} fps: asking for that much less`);
+  return Math.min(over, most);
 }
 
 /** Encodes one black frame: some drivers report a configuration as supported and then fail. Returns
@@ -138,6 +286,26 @@ async function probe(config: VideoEncoderConfig): Promise<string | null> {
   }
 }
 
+// ------------------------------------------------------------------ what the encoder can do
+
+const offers = new Map<string, Promise<boolean>>();
+
+/**
+ * Whether this machine's H.264 encoder (hardware or software) takes a size at a frame rate, found
+ * out with a real one-frame encode (pickH264) and remembered while the page lives. Hardware
+ * encoders stop at a level (often 5.1: 3840 x 2160 at 30, 1920 x 1080 at 120) and the software
+ * encoder has its own limits, and neither can be told from the size alone.
+ */
+export function encoderOffers(width: number, height: number, fps: number): Promise<boolean> {
+  const key = `${width}x${height}@${fps}`;
+  let p = offers.get(key);
+  if (!p) {
+    p = pickH264(width, height, fps).then((c) => !!c, () => false);
+    offers.set(key, p);
+  }
+  return p;
+}
+
 // ------------------------------------------------------------------ video
 
 export type VideoSampleHandler = (sample: Mp4Sample, avcC: Uint8Array | null, color: Mp4Color | null) => void;
@@ -149,6 +317,7 @@ export class H264Encoder {
   private fps: number;
   private timescale: number;
   private gop: number;
+  private level: number;
   private failure: Error | null = null;
   private onSample: VideoSampleHandler;
   /** encoded frames that came out */
@@ -159,6 +328,7 @@ export class H264Encoder {
     this.fps = fps;
     this.timescale = timescale;
     this.gop = Math.max(1, Math.round(KEYFRAME_SECONDS * fps));
+    this.level = choice.level;
     this.onSample = onSample;
     this.enc = new VideoEncoder({
       output: (chunk, meta) => this.output(chunk, meta),
@@ -204,7 +374,8 @@ export class H264Encoder {
       const data = new Uint8Array(chunk.byteLength);
       chunk.copyTo(data);
       const dc = meta?.decoderConfig;
-      const avcC = dc?.description ? copyBytes(dc.description) : null;
+      // an encoder may write a lower level than the stream needs (see the top of this file)
+      const avcC = dc?.description ? raiseAvcLevel(copyBytes(dc.description), this.level) : null;
       const color = dc ? colorCodes(dc.colorSpace) : null;
       const key = chunk.type === 'key';
       this.outputs++;

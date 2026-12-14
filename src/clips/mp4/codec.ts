@@ -34,6 +34,22 @@ export function avcCodecString(profile: AvcProfile, level: number): string {
   return `avc1.${pc}${level.toString(16).toUpperCase().padStart(2, '0')}`;
 }
 
+/** Highest video bit rate (bits/s) a level allows a profile; 0 for a level that does not exist. */
+export function avcMaxBitrate(level: number, profile: AvcProfile = 'high'): number {
+  const row = LEVELS.find((l) => l[0] === level);
+  return row ? row[3] * 1000 * (profile === 'high' ? 1.25 : 1) : 0;
+}
+
+/**
+ * No video is given a higher bit rate than this: 240 Mbit/s, what levels 5.1 to 6.0 allow the
+ * Baseline and Main profiles (High may have 300 there, and more from level 6.1). The level a
+ * stream declares follows its bit rate as well as its size (avcLevel), so a small picture at a
+ * high rate declares a higher level than its size alone needs. Chromium's software encoder took
+ * 253 Mbit/s and refused 300 at every size when this was measured, so the limit is not raised
+ * with the level beyond this.
+ */
+export const MAX_VIDEO_BITRATE = 240e6;
+
 /** Bit rate for the video: 12 Mbit/s at 1920x1080 30 fps and 20 Mbit/s at 60 fps, scaled by
  *  picture area (to the power 0.75) and frame rate. `crf` follows the old ffmpeg setting: 18 is
  *  the default, every 6 lower doubles the rate, every 6 higher halves it. */
@@ -42,7 +58,7 @@ export function videoBitrate(width: number, height: number, fps: number, crf = 1
   const rate = Math.pow(fps / 30, Math.log2(20 / 12));
   const quality = Math.pow(2, (18 - crf) / 6);
   const bps = 12e6 * Math.pow(area, 0.75) * rate * quality;
-  return Math.round(Math.min(120e6, Math.max(500e3, bps)) / 1e4) * 1e4;
+  return Math.round(Math.min(MAX_VIDEO_BITRATE, Math.max(500e3, bps)) / 1e4) * 1e4;
 }
 
 /** Track timescale that holds whole frame durations: 90000 when the frame rate divides it. */
@@ -80,6 +96,28 @@ export function parseAvcC(avcC: Uint8Array): { profile: number; compat: number; 
   for (let i = 0; i < sps; i++) off += 2 + ((avcC[off] << 8) | avcC[off + 1]);
   const pps = off < avcC.length ? avcC[off] : 0;
   return { profile: avcC[1], compat: avcC[2], level: avcC[3], nalLengthSize: (avcC[4] & 3) + 1, sps, pps };
+}
+
+/**
+ * An avcC record that declares at least `level` (level_idc, 42 = 4.2): the level in the record
+ * and in each of its parameter sets is raised to it where it is lower. A stream has to declare a
+ * level that covers its size, frame rate and bit rate, and some encoders write the level of a
+ * slower video than the one they are given. The record itself is changed and returned; one that
+ * cannot be read, or already declares enough, is returned as it is.
+ */
+export function raiseAvcLevel(avcC: Uint8Array, level: number): Uint8Array {
+  if (avcC.length < 7 || avcC[0] !== 1 || !(level > 0 && level < 256)) return avcC;
+  if (avcC[3] < level) avcC[3] = level;
+  const count = avcC[5] & 0x1f;
+  let off = 6;
+  for (let i = 0; i < count && off + 2 <= avcC.length; i++) {
+    const len = (avcC[off] << 8) | avcC[off + 1];
+    const nal = off + 2;
+    // NAL header, profile_idc, constraint flags, level_idc
+    if (len >= 4 && nal + 4 <= avcC.length && (avcC[nal] & 0x1f) === 7 && avcC[nal + 3] < level) avcC[nal + 3] = level;
+    off = nal + len;
+  }
+  return avcC;
 }
 
 /** Sample rate and channel count from an AAC AudioSpecificConfig. */

@@ -1,8 +1,10 @@
-// Settings dialog: game folder, extra demo folders, download and video folders (saved via /api/config),
-// plus the program version and update check when running as the installed program.
+// Settings dialog: game folder, extra demo folders, download and video folders, whether missing
+// server files are fetched (saved via /api/config), plus the program version and update check when
+// running as the installed program.
 import type { ServerApiClient, StudioConfig } from '../contract/modules.ts';
-import { errorText, h, setText } from './dom.ts';
-import { button, Dialog, messageBox } from './widgets.ts';
+import { errorText, formatBytes, h, setText } from './dom.ts';
+import { button, checkBox, Dialog, messageBox } from './widgets.ts';
+import { clearContent, contentUsage } from '../app/serverfiles.ts';
 import { desktop, updateSection } from './updates.ts';
 
 export interface SettingsOptions {
@@ -44,6 +46,27 @@ async function showSettings(api: ServerApiClient, opts: SettingsOptions): Promis
   const out = h('input.vg-input', { type: 'text', spellcheck: false, title: 'Exported highlight videos' });
   const dl = h('input.vg-input', { type: 'text', spellcheck: false, title: 'Demos downloaded from kill-zone.net' });
   const status = h('div.vg-label-dim.settings-status');
+  // server files: fetch on or off, how much has been fetched, and a button to delete it
+  const fetchFiles = checkBox('Get missing server files', cfg.fetchServerFiles !== false, () => {},
+    'A demo lists the maps, models, sounds and sprites its server required. Files that are in no game folder are fetched from the download address in the demo into this program\'s own folder. Nothing is written into the game folders.');
+  const fetched = h('div.vg-label-dim');
+  const removeFetched = button('Delete fetched files', async () => {
+    removeFetched.disabled = true;
+    try { await clearContent(); } catch (err) { setText(status, errorText(err)); status.className = 'vg-label settings-status is-error'; }
+    await showFetched();
+  }, { title: 'Delete every file this program fetched for demos. They are fetched again when a demo needs them.' });
+  const showFetched = async () => {
+    try {
+      const u = await contentUsage();
+      setText(fetched, u.files ? `${u.files} file${u.files === 1 ? '' : 's'} fetched, ${formatBytes(u.bytes)}` : 'Nothing fetched yet');
+      removeFetched.disabled = !u.files;
+    } catch {
+      setText(fetched, '');
+      removeFetched.disabled = true;
+    }
+  };
+  removeFetched.disabled = true;
+  void showFetched();
   // "Browse..." opens the system folder picker in the installed program (not in a plain browser).
   const browse = (input: HTMLInputElement | HTMLTextAreaElement, append = false) => {
     const d = desktop();
@@ -62,6 +85,7 @@ async function showSettings(api: ServerApiClient, opts: SettingsOptions): Promis
     field('Demo folders', demos, true),
     field('Download folder', dl),
     field('Video folder', out),
+    h('div.settings-files', null, fetchFiles.el, fetched, removeFetched),
     updateSection(),
     status,
   ), dlg.buttons);
@@ -76,6 +100,7 @@ async function showSettings(api: ServerApiClient, opts: SettingsOptions): Promis
       demoDirs: demos.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
       outputDir: out.value.trim(),
       downloadDir: dl.value.trim(),
+      fetchServerFiles: fetchFiles.checked,
     };
     setText(status, 'Saving...');
     status.className = 'vg-label-dim settings-status';

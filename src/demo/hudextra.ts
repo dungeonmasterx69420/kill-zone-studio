@@ -3,7 +3,7 @@
 // key, the watched player's health reports, the scoreboard's title and latency column.
 // Built once from the raw demo by buildHudExtra(); the Timeline hands it out.
 import type {
-  AudioMessageEvent, DamageEvent, HudHintEvent, ProgressBarEvent, SpectatorUpdateEvent, TextMessageEvent, WeaponMenuData,
+  AudioMessageEvent, CommandSoundEvent, DamageEvent, HudHintEvent, ProgressBarEvent, SpectatorUpdateEvent, TextMessageEvent, WeaponMenuData,
 } from '../contract/types.ts';
 import type { GameMsg, RawDemo } from './parser.ts';
 import type { Series } from './data.ts';
@@ -15,6 +15,7 @@ export interface HudExtraData {
   damages: DamageEvent[];
   hints: HudHintEvent[];
   audioMessages: AudioMessageEvent[];
+  commandSounds?: CommandSoundEvent[];
   weaponMenu: WeaponMenuData;
   scoreboardSpans: { from: number; to: number }[];
   spectatorUpdates: SpectatorUpdateEvent[];
@@ -77,11 +78,15 @@ export function buildHudExtra(raw: RawDemo, msgs: readonly GameMsg[], t0: number
   const spectatorUpdates: SpectatorUpdateEvent[] = [];
   const serverNames: { time: number; name: string }[] = [];
   const audioMessages: AudioMessageEvent[] = [];
+  const commandSounds: CommandSoundEvent[] = [];
   const textMenus: { time: number; slots: number; seconds: number }[] = [];
   for (const m of msgs) {
     switch (m.k) {
       case 'showmenu':
         if (Number.isFinite(m.t)) textMenus.push({ time: m.t, slots: m.slots, seconds: m.seconds });
+        break;
+      case 'cmdsound':
+        if (Number.isFinite(m.t) && m.sound) commandSounds.push({ time: m.t, command: m.command, sound: m.sound });
         break;
       case 'sendaudio':
         if (Number.isFinite(m.t) && m.code) audioMessages.push({ time: m.t, sender: m.sender, sound: m.code, pitch: m.pitch });
@@ -138,7 +143,7 @@ export function buildHudExtra(raw: RawDemo, msgs: readonly GameMsg[], t0: number
   const roster: HudExtraData['roster'] = [];
   for (let s = 1; s < seats.length; s++) if (seats[s]?.length) roster.push({ slot: s, changes: seats[s] });
   return {
-    textMessages, progressBars, damages, hints, audioMessages,
+    textMessages, progressBars, damages, hints, audioMessages, commandSounds,
     weaponMenu: {
       keys: raw.menuKeys ?? [],
       textMenus,

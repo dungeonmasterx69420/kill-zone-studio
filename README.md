@@ -28,8 +28,12 @@ their HLTV demos for you.
   special kills (headshot, wallbang, noscope, through smoke, jump shot). Mark your own moments with
   mark in / mark out too.
 - **Exports raw first.** A clip exports exactly as it was played: MP4 (H.264 + AAC, with game sound)
-  at 1920x1080, 1280x720 or 1440x1080 (4:3), 60 or 30 fps, or as a trimmed `.dem` demo file you can
-  play in the game.
+  from 1280x720 up to 3840x2160, in 16:9, 4:3 or vertical 9:16, at 30, 60, 120 or 240 fps, or as a
+  trimmed `.dem` demo file you can play in the game.
+- **Footage for your own editor, and a render queue.** Three quality steps up to a high bit rate,
+  the HUD as edited, as kill feed and crosshair only, or off, and vertical video drawn from the
+  3D scene at that shape. Line up several exports, also from different demos, and render them
+  all in one go.
 - **Three screens: Clips, Edit, Export.** On **Clips** you set where each clip starts and ends and
   keep the ones you want. **Edit** puts the kept clips on one timeline: split, trim, delete and
   reorder them (the rest closes up by itself), add x-ray, slow motion and speed ramps, HUD on or
@@ -46,6 +50,9 @@ their HLTV demos for you.
 - Counter-Strike 1.6 installed (for example through Steam). Maps, models, sprites and sounds are
   read from your game folder; none of them ship with this program. The folder is found by itself,
   and you can set it in Settings if it isn't.
+- A server's own maps, models and sounds are read from the game's downloads folder when you have
+  played there. When you have not, the program fetches them from the download address in the demo
+  and lists what it could not get ("Get missing server files" in Settings turns this off).
 
 ## Install
 
@@ -90,6 +97,8 @@ the privacy policy are in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 4. **Export.** Pick the format, size and frame rate (and, for motion blur and focus, the blur
    quality) and click the export button. Videos go to
    `Videos\Kill-Zone Demo Studio` (change it in Settings).
+   **Add to queue** lines the export up instead, and **Render all** renders everything in the
+   queue. Sizes and frame rates your PC cannot encode are greyed out.
 
 **Back to the demo**, next to the three screen buttons, returns to watching the demo from any
 screen, at the time you left it.
@@ -150,10 +159,15 @@ these network requests only:
 
 - the **kill-zone.net** tab of Open Demo reads the public match list from nyc.kill-zone.net when the
   tab is shown, and downloads a match's demo when you ask for it;
+- opening a demo fetches the server files that are in none of your game folders (maps, models,
+  sounds and sprites only) from the download address that server gave its players, which is
+  written in the demo. The request is the one the game itself makes for such a file (it names
+  the file and says "Half-Life"), with nothing about you in it. "Get missing server files" in Settings turns it off;
 - the installed version checks this repository's GitHub Releases for updates (the portable version
   does not).
 
-Everything else, including opening your own demos and exporting clips, works without a connection.
+Everything else, including exporting clips, works without a connection, and so does opening a demo
+whose files are all on your PC.
 
 ## Build from source
 
@@ -186,7 +200,8 @@ More about how it works is in [docs/DESIGN.md](docs/DESIGN.md), and how releases
 
 **Does it start the game or touch my game files?**
 No. It only reads maps, models, sprites, sounds and settings from your Counter-Strike 1.6 folder.
-It never starts the game and never writes into the game folder.
+It never starts the game and never writes into the game folder. Server files it fetches go into
+its own data folder.
 
 **Why do I need Counter-Strike 1.6 installed?**
 The game's maps, models, sounds and HUD graphics belong to Valve and cannot be shipped with this

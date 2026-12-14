@@ -1,6 +1,7 @@
-// Opening a demo: read the file, parse it in the worker, load the map, models and sounds.
+// Opening a demo: read the file, parse it in the worker, find the server's own files (and fetch the
+// missing ones), load the map, models and sounds.
 // Optional parts (map, models, sound) that fail are reported in their areas; the demo still opens.
-// Steps 1-3 can be cancelled (Cancel, or opening another demo). Steps 4-5 switch the one viewer
+// Steps 1-4 can be cancelled (Cancel, or opening another demo). Steps 5-6 switch the one viewer
 // over to the new demo, so they cannot be cancelled and run for one load at a time. No demo is
 // opened while a video export runs: the export draws every frame from the open demo.
 import type { DemoEntry, GameAudioApi, MapModel } from '../contract/modules.ts';
@@ -12,6 +13,7 @@ import type { StudioApp } from './app.ts';
 import { downloadDemo, fetchDemoSidecar } from './api.ts';
 import { loadModule } from './modules.ts';
 import { readInterp } from './netcvars.ts';
+import { prepareServerFiles, settleReport, type ServerFilesReport } from './serverfiles.ts';
 
 /** sidecar: a "<name>.studio.json" dropped together with the demo file. */
 export type DemoSource = { kind: 'server'; entry: DemoEntry } | { kind: 'file'; file: File; sidecar?: File };
@@ -28,10 +30,10 @@ async function readSidecar(src: DemoSource): Promise<unknown> {
 }
 
 let current: { cancel: () => void } | null = null;
-/** Resolves when the load that is switching the viewer over (steps 4-5) has finished. */
+/** Resolves when the load that is switching the viewer over (steps 5-6) has finished. */
 let switching: Promise<void> = Promise.resolve();
 
-/** Wait until no other load is in steps 4-5; call the returned function when done. */
+/** Wait until no other load is in steps 5-6; call the returned function when done. */
 async function viewerTurn(): Promise<() => void> {
   const prev = switching;
   let release!: () => void;
@@ -65,7 +67,7 @@ export async function openDemo(app: StudioApp, src: DemoSource): Promise<boolean
   const dlg = new LoadingDialog(`Loading ${name}`, () => job.cancel());
   const job = {
     cancel: () => {
-      // in steps 4-5 the load finishes; a newer load waits for it and then replaces it
+      // in steps 5-6 the load finishes; a newer load waits for it and then replaces it
       if (committed) return;
       cancelled = true;
       abort.abort();
@@ -74,7 +76,7 @@ export async function openDemo(app: StudioApp, src: DemoSource): Promise<boolean
   };
   current = job;
   dlg.open();
-  const STEPS = 5;
+  const STEPS = 6;
   const t0 = performance.now();
 
   let map: MapModel | null = null;
@@ -115,24 +117,32 @@ export async function openDemo(app: StudioApp, src: DemoSource): Promise<boolean
     // other players are drawn as far behind as the viewer's own game draws them
     tl.setInterp?.(await readInterp(app.fs));
 
-    // 3. map
+    // 3. the server's own files: found in the game folders, or fetched from the address in the demo
+    let serverFiles: ServerFilesReport = await prepareServerFiles(tl, (text, f) => { if (!cancelled) dlg.set(text, f, 3, STEPS); }, abort.signal);
+    if (cancelled) return false;
+    // files that were not there for an earlier demo are asked for again
+    await app.fs.forgetMissing?.();
+
+    // 4. map
     let mapProblem: string | null = null;
-    dlg.set(`Loading the map ${tl.info.mapName}...`, 0, 3, STEPS);
+    dlg.set(`Loading the map ${tl.info.mapName}...`, 0, 4, STEPS);
     try {
       const mapMod = await loadModule('map');
       // lights the server has switched off stay dark: the patterns the demo starts with
       const lightStyles = new Map<number, string>();
       for (const s of tl.lightStyles ?? []) if (!lightStyles.has(s.style)) lightStyles.set(s.style, s.pattern);
-      map = await mapMod.loadMap(app.fs, tl.info.mapName, (f) => { if (!cancelled) dlg.set(`Loading the map ${tl.info.mapName}...`, f, 3, STEPS); }, { lightStyles });
+      map = await mapMod.loadMap(app.fs, tl.info.mapName, (f) => { if (!cancelled) dlg.set(`Loading the map ${tl.info.mapName}...`, f, 4, STEPS); }, { lightStyles });
     } catch (err) {
       mapProblem = `Map ${tl.info.mapName} not shown: ${errorText(err)}`;
       dlg.warn(mapProblem);
     }
     if (cancelled) { map?.dispose(); return false; }
+    const mapStats = (map as (MapModel & { stats?: { missingTextures?: string[] } }) | null)?.stats;
+    serverFiles = settleReport(serverFiles, { loaded: !!map, missingTextures: mapStats?.missingTextures?.length ?? 0 });
     const sidecar = await readSidecar(src);
     if (cancelled) { map?.dispose(); return false; }
 
-    // 4. switch the viewer over and preload the models (no Cancel from here on)
+    // 5. switch the viewer over and preload the models (no Cancel from here on)
     const release = await viewerTurn();
     try {
       if (cancelled) { map?.dispose(); return false; }
@@ -140,7 +150,7 @@ export async function openDemo(app: StudioApp, src: DemoSource): Promise<boolean
       dlg.lockCancel();
       app.closeDemo();
       app.problems.map = mapProblem;
-      dlg.set('Loading player and weapon models...', null, 4, STEPS);
+      dlg.set('Loading player and weapon models...', null, 5, STEPS);
       try {
         app.viewer.setMap(map);
         await app.viewer.setTimeline(tl);
@@ -149,13 +159,13 @@ export async function openDemo(app: StudioApp, src: DemoSource): Promise<boolean
         dlg.warn(app.problems.render);
       }
 
-      // 5. sounds
+      // 6. sounds
       let audio: GameAudioApi | null = null;
-      dlg.set('Loading sounds...', 0, 5, STEPS);
+      dlg.set('Loading sounds...', 0, 6, STEPS);
       try {
         const audioMod = await loadModule('audio');
         audio = new audioMod.GameAudio(app.fs, tl, map);
-        await audio.preload((f) => dlg.set('Loading sounds...', f, 5, STEPS));
+        await audio.preload((f) => dlg.set('Loading sounds...', f, 6, STEPS));
       } catch (err) {
         audio = null;
         app.problems.audio = `No game sound: ${errorText(err)}`;
@@ -164,6 +174,7 @@ export async function openDemo(app: StudioApp, src: DemoSource): Promise<boolean
       const demoPath = src.kind === 'server' ? src.entry.path : src.file.name;
       app.demoFile = src.kind === 'file' ? src.file : null;
       app.demoSidecar = sidecar;
+      app.serverFiles = serverFiles;
       app.setDemo(tl, map, audio, demoPath);
     } finally {
       release();

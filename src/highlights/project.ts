@@ -5,11 +5,12 @@
 import type { Screen, StudioApp } from '../app/app.ts';
 import type { CameraSpec } from '../contract/modules.ts';
 import type { DemoTimeline, Vec3 } from '../contract/types.ts';
-import { BLUR_SAMPLES_CHOICES, clampShutter } from '../clips/blur.ts';
+import { clampShutter } from '../clips/blur.ts';
 import { clampFov, FOV_NORMAL } from '../clips/campath.ts';
 import { clampFocusDistance, clampStrength } from '../clips/focus.ts';
 import { appMoveWorld, createJobSource, type JobSource, type LookFrom } from '../clips/compositor.ts';
 import type { MoveWorld } from '../clips/moves.ts';
+import { readOutput } from '../clips/output.ts';
 import { planJob, type JobPlan, type LayerSpec, type PlannedPiece } from '../clips/plan.ts';
 import { outputLength } from '../clips/speed.ts';
 import { angleVectors } from '../core/goldsrc.ts';
@@ -1512,14 +1513,23 @@ export class Project {
   setFormat(f: ExportFormat): void {
     this.format = f;
     try { localStorage.setItem(FORMAT_KEY, f); } catch { /* storage off */ }
+    this.syncShape();
     this.emit();
   }
 
   setOutput(o: Partial<RenderJob['output']>): void {
-    this.output = { ...this.output, ...o };
+    this.output = readOutput({ ...this.output, ...o });
     try { localStorage.setItem(OUTPUT_KEY, JSON.stringify(this.output)); } catch { /* storage off */ }
+    this.syncShape();
     this.syncPreview();
     this.emit();
+  }
+
+  /** On the Export screen the view has the shape of the video that will be made, so a vertical or
+   *  4:3 export is seen with its own framing; the other screens keep the View setting. */
+  private syncShape(): void {
+    const o = this.output;
+    this.app.setViewShape(this.screen === 'export' && this.format === 'mp4' ? o.width / o.height : null);
   }
 
   // ------------------------------------------------------------ preview in the main view
@@ -1538,6 +1548,7 @@ export class Project {
     // the fly camera belongs to the Edit screen: the other screens show their own picture
     this.setFly(false);
     this.commit();
+    this.syncShape();
     this.syncPreview(0);
     this.emit();
   }
@@ -1650,13 +1661,11 @@ function loadFormat(): ExportFormat {
   try { return localStorage.getItem(FORMAT_KEY) === 'dem' ? 'dem' : 'mp4'; } catch { return 'mp4'; }
 }
 
+/** The output settings as they were saved (every field checked, see readOutput; settings saved
+ *  before 1.7 have no quality step, HUD rule or view and get the defaults for those). */
 function loadOutput(): RenderJob['output'] {
   try {
-    const v = JSON.parse(localStorage.getItem(OUTPUT_KEY) ?? 'null') as Partial<RenderJob['output']> | null;
-    if (v && [1920, 1280, 1440].includes(v.width ?? 0) && [1080, 720].includes(v.height ?? 0) && (v.fps === 30 || v.fps === 60)) {
-      const samples = (BLUR_SAMPLES_CHOICES as readonly number[]).includes(v.samples ?? 0) ? { samples: v.samples } : {};
-      return { ...DEFAULT_OUTPUT, width: v.width!, height: v.height!, fps: v.fps, ...samples };
-    }
+    return readOutput(JSON.parse(localStorage.getItem(OUTPUT_KEY) ?? 'null'));
   } catch { /* use the default */ }
   return { ...DEFAULT_OUTPUT };
 }

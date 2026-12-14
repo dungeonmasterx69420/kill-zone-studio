@@ -7,6 +7,7 @@ import { PathView } from '../edit/pathview.ts';
 import { MovieTimeline } from '../edit/timeline.ts';
 import { EditTools } from '../edit/tools.ts';
 import { ExportPanel } from '../export/panel.ts';
+import { ExportQueue } from '../export/queuerun.ts';
 import { ClipsPanel } from './panel.ts';
 import { Project } from './project.ts';
 import { Thumbs } from './thumbs.ts';
@@ -35,7 +36,10 @@ export function mountHighlights(hosts: ProjectHosts, app: StudioApp): Project {
   hosts.clipTimeline.replaceChildren(new ClipTimeline(app, project).el);
   hosts.editTools.replaceChildren(new EditTools(app, project).el);
   hosts.editTimeline.replaceChildren(new MovieTimeline(app, project).el);
-  hosts.exportPanel.replaceChildren(new ExportPanel(app, project).el);
+  const queue = new ExportQueue(app, project);
+  hosts.exportPanel.replaceChildren(new ExportPanel(app, project, queue).el);
+  // window.studioQueue next to window.studioProject, for poking at it from the devtools console
+  (window as unknown as { studioQueue: unknown }).studioQueue = queue;
 
   // the camera paths in the 3D view while the Edit screen's fly camera is on
   new PathView(app, project, hosts.view);

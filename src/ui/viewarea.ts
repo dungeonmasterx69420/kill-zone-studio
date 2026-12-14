@@ -1,4 +1,5 @@
-// The 3D view: viewer canvas + HUD overlay canvas, letterboxed to 16:9 or 4:3 inside the area,
+// The 3D view: viewer canvas + HUD overlay canvas, letterboxed to 16:9 or 4:3 inside the area
+// (on the Export screen: to the shape of the video that will be made, StudioApp.viewShape),
 // plus the notes that belong to the view (module errors, "not in this demo right now").
 import type { StudioApp, ViewSurface } from '../app/app.ts';
 import { h, setText, toggleClass } from './dom.ts';
@@ -22,6 +23,8 @@ export class ViewArea implements ViewSurface {
   private rect = { width: 0, height: 0 };
   private bgUrl: string | null = null;
   private lastNoteKey = '';
+  /** The shape the stage was last laid out to (StudioApp.viewShape). */
+  private shape: number | null = null;
 
   constructor(app: StudioApp, aspect: Aspect) {
     this.app = app;
@@ -37,7 +40,10 @@ export class ViewArea implements ViewSurface {
     this.el = h('div.view-area', null, this.stage, this.center, this.notes);
     new ResizeObserver(() => this.layout()).observe(this.el);
     app.on('tick', () => this.updateNotes());
-    app.on('state', () => this.updateBack());
+    app.on('state', () => {
+      this.updateBack();
+      if (app.viewShape !== this.shape) this.layout();
+    });
     app.on('timeline', () => this.updateBack());
     this.updateBack();
   }
@@ -72,7 +78,8 @@ export class ViewArea implements ViewSurface {
 
   private layout(): void {
     const W = this.el.clientWidth, H = this.el.clientHeight;
-    const ar = this.aspect === '16:9' ? 16 / 9 : 4 / 3;
+    this.shape = this.app.viewShape;
+    const ar = this.shape ?? (this.aspect === '16:9' ? 16 / 9 : 4 / 3);
     let w = W, hh = Math.round(W / ar);
     if (hh > H) { hh = H; w = Math.round(H * ar); }
     this.rect = { width: Math.max(0, w), height: Math.max(0, hh) };

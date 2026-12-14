@@ -25,7 +25,7 @@ import {
   CHAN_AUTO, CHAN_STATIC, CHAN_WEAPON, fireSamples, fireSound, loopPhase, parseSentences, radioEvents, recorderSilenced, silences,
   SOUND_NOMINAL_CLIP_DIST, type PlannedSound,
 } from './catalog.ts';
-import { radioSounds, viewModelNames, viewModelSounds, weaponMenuSounds, type AnimSequence } from './ownsounds.ts';
+import { commandSounds, radioSounds, viewModelNames, viewModelSounds, weaponMenuSounds, type AnimSequence } from './ownsounds.ts';
 import { readCvars } from '../hud/formats.ts';
 import { parseMdl } from '../formats/mdl.ts';
 import { decodeWav } from './wav.ts';
@@ -157,6 +157,8 @@ export class GameAudio implements GameAudioApi {
   private buffers = new Map<string, AudioBuffer | null>();
   private loopStarts = new Map<string, number>();
   private sentences: Map<string, string[]> | null = null;
+  /** Sentences made up for spk commands of several words (their name -> sound files). */
+  private spoken = new Map<string, string[]>();
   private volume = 1;
   private graphs = new WeakMap<BaseAudioContext, Graph>();
   private liveCtx: AudioContext | null = null;
@@ -227,6 +229,10 @@ export class GameAudio implements GameAudioApi {
     const radio = radioSounds(tl);
     if (radio.length) out.push(...radio);
     else if (!hasRadio) out.push(...radioEvents(tl));
+    // sounds the server played by command (spk, speak, play)
+    const byCommand = commandSounds(tl);
+    out.push(...byCommand.sounds);
+    this.spoken = byCommand.sentences;
     out.sort((a, b) => a.time - b.time);
     return out;
   }
@@ -271,6 +277,7 @@ export class GameAudio implements GameAudioApi {
     if ([...names].some((n) => n.startsWith('!'))) {
       const txt = await this.fs.readText('sound/sentences.txt');
       this.sentences = txt ? parseSentences(txt) : new Map();
+      for (const [name, words] of this.spoken) this.sentences.set(name, words);
     }
     const list = [...names];
     let done = 0;

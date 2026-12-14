@@ -102,6 +102,64 @@ export function radioSounds(tl: DemoTimeline): PlannedSound[] {
   return out;
 }
 
+// ---------------------------------------------------------------- sounds by command of the server
+//
+// Server add-ons play their own sounds (a round end jingle, a kill sound, an intro) by running a
+// command in each player's game: "spk misc/headshot", "speak !SENTENCE", "play misc/win.wav". The
+// engine takes the text after spk as a sentence: words of sound files without ".wav", each in the
+// folder of the last word that named one ("vox/" before any does), played one after another on the
+// player himself at full volume. play takes file names. The demo holds the commands, not the sounds.
+
+/** Never cut by another sound of the same player. */
+const CHAN_STATIC = 6;
+
+/** The sound files of the words after spk ("misc/one two" -> misc/one.wav, misc/two.wav). */
+export function spokenWords(text: string): string[] {
+  const out: string[] = [];
+  let dir = 'vox/';
+  for (let w of text.replace(/\([^)]*\)/g, ' ').split(/\s+/)) {
+    w = soundFileName(w).replace(/[.,]+$/, '');
+    if (!w) continue;
+    const slash = w.lastIndexOf('/');
+    if (slash >= 0) { dir = w.slice(0, slash + 1); w = w.slice(slash + 1); }
+    if (w) out.push(dir + (w.endsWith('.wav') ? w : `${w}.wav`));
+  }
+  return out;
+}
+
+/**
+ * The sounds the server had the recorder's game play by command. A sentence of several words gets
+ * a made-up name; `sentences` holds its words for the sound module to join.
+ */
+export function commandSounds(tl: DemoTimeline): { sounds: PlannedSound[]; sentences: Map<string, string[]> } {
+  const sounds: PlannedSound[] = [];
+  const sentences = new Map<string, string[]>();
+  for (const c of tl.commandSounds ?? []) {
+    const text = c.sound.trim();
+    let sample = '';
+    if (c.command === 'play') {
+      const f = soundFileName(text);
+      sample = f && (/\.[a-z0-9]+$/.test(f) ? f : `${f}.wav`);
+    } else if (text.startsWith('!')) {
+      sample = text.toUpperCase();
+    } else {
+      const words = spokenWords(text);
+      if (words.length === 1) sample = words[0];
+      else if (words.length > 1) {
+        const key = `SPK:${words.join(' ')}`.toUpperCase();
+        sentences.set(key, words);
+        sample = `!${key}`;
+      }
+    }
+    if (!sample) continue;
+    sounds.push({
+      time: c.time, entity: 0, channel: CHAN_STATIC, sample, volume: 1, attenuation: 0, pitch: 100,
+      origin: null, stop: false, local: true, global: true, source: 'radio',
+    });
+  }
+  return { sounds, sentences };
+}
+
 // ---------------------------------------------------------------- the weapon menu of the HUD
 //
 // The HUD makes a sound each time a number key reaches its weapon menu (CHudAmmo and

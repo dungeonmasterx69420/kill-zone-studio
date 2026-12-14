@@ -264,14 +264,27 @@ export interface RenderClip {
   transitionIn: { type: StitchTransition; duration: number };
 }
 
+/**
+ * The HUD of a whole export, on top of what the clips' own HUD effects say: `edit` leaves the HUD
+ * as edited, `feed` keeps only the kill feed and the crosshair (with the scope), `off` draws none.
+ */
+export type HudMode = 'edit' | 'feed' | 'off';
+
+/** How much a vertical picture shows: the game's own height (the middle of what the player saw),
+ *  or a wider angle (see VIEW_STEPS in src/clips/output.ts). */
+export type VerticalView = 'game' | 'wide' | 'widest';
+
 export interface RenderJob {
   /** Base of the output file name, e.g. "rook round 14 3K". */
   name: string;
   demoPath: string;
   clips: RenderClip[];
-  /** `samples`: how many pictures of the demo each frame with motion blur or depth of field is
-   *  averaged from (missing: BLUR_SAMPLES_DEFAULT in src/clips/blur.ts). */
-  output: { width: number; height: number; fps: number; crf: number; samples?: number };
+  /** `crf`: the quality step (18 = normal, lower = a higher bit rate; see videoBitrate in
+   *  src/clips/mp4/codec.ts). `samples`: how many pictures of the demo each frame with motion blur
+   *  or depth of field is averaged from (missing: BLUR_SAMPLES_DEFAULT in src/clips/blur.ts).
+   *  `hud`: the HUD of the whole export (missing: as edited). `view`: the angle of a vertical
+   *  picture (missing: the game's; nothing for a picture that is not taller than wide). */
+  output: { width: number; height: number; fps: number; crf: number; samples?: number; hud?: HudMode; view?: VerticalView };
 }
 
 export const DEFAULT_OUTPUT: RenderJob['output'] = { width: 1920, height: 1080, fps: 60, crf: 18 };

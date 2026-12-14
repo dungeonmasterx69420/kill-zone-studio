@@ -120,6 +120,10 @@ export interface RenderOptions {
    *  The pictures a blurred frame is averaged from are a fraction of a frame apart and in no
    *  order, so they say it. */
   frameTime?: number;
+  /** Show this many times the game's angle (the tangent of the half angle is multiplied, both
+   *  ways): the wider view of a vertical video, see src/clips/output.ts. The first person weapon
+   *  keeps the game's own projection. Missing = 1. */
+  widen?: number;
   /** Depth of field: draw this picture from the point (x, y) of the lens disc (inside the unit
    *  circle), with the focus where `focus` says (src/clips/focus.ts). Averaging such pictures
    *  over the disc gives the depth of field. The first person weapon is drawn from the middle of
@@ -182,6 +186,10 @@ export interface HudOptions {
   spectatorBars: boolean;   // the black top/bottom bars of CS 1.6 spectator mode with the watched player's name
   radar?: boolean;          // CS 1.6 radar top-left with every living player in team colours; missing = off
   scale: number;            // 1 = 640-res sprites drawn as in game at the output height
+  /** The 3D picture under the HUD shows this many times the game's angle (a vertical export with
+   *  a wider view, see src/clips/output.ts): the sniper scope's circle is that much smaller.
+   *  Missing = 1. */
+  widen?: number;
 }
 
 export interface CsHud {
@@ -271,6 +279,9 @@ export interface AppContext {
 export interface DemoEntry { name: string; path: string; size: number; mtime: number; map: string }
 export interface StudioConfig {
   gameDir: string; demoDirs: string[]; outputDir: string; downloadDir: string;
+  /** Fetch files a demo's server required and no game folder has, from the address in the demo.
+   *  Missing in answers from older servers: on. */
+  fetchServerFiles?: boolean;
   /** In answers from /api/config only (never saved): false when no Counter-Strike 1.6 was found
    *  in gameDir, which is then only a guess. */
   gameFound?: boolean;

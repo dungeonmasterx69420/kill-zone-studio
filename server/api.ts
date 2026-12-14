@@ -11,12 +11,15 @@ import { handleExportRoutes, isNetworkPath } from './export.ts';
 import { DATA_DIR, DEFAULT_OUTPUT_DIR, DEFAULT_DOWNLOAD_DIR } from './paths.ts';
 import { detectGameDir, findGameDirs, isGameDir } from './gamedir.ts';
 import { downloadedDemoFiles, killzoneRoutes, setKzDownloadDir } from './sources/killzone.ts';
+import { contentFile, contentRoutes } from './content.ts';
 
 export interface StudioConfig {
   gameDir: string;          // Half-Life folder (contains hl.exe, cstrike, valve)
   demoDirs: string[];       // extra folders to list demos from (cstrike is always listed)
   outputDir: string;        // where exported videos go
   downloadDir: string;      // where demos downloaded from match sites go (always listed)
+  /** Fetch files a demo's server required and no game folder has, from the address in the demo. */
+  fetchServerFiles: boolean;
 }
 
 const CONFIG_FILE = path.join(DATA_DIR, 'settings.json');
@@ -41,6 +44,7 @@ export async function loadConfig(): Promise<StudioConfig> {
     demoDirs: Array.isArray(saved.demoDirs) ? saved.demoDirs.filter((d) => typeof d === 'string') : [],
     outputDir: saved.outputDir || DEFAULT_OUTPUT_DIR,
     downloadDir: saved.downloadDir || DEFAULT_DOWNLOAD_DIR,
+    fetchServerFiles: saved.fetchServerFiles !== false,
   };
   setKzDownloadDir(configCache.downloadDir);
   return configCache;
@@ -73,6 +77,7 @@ export async function saveConfig(next: Partial<StudioConfig>): Promise<StudioCon
     demoDirs: Array.isArray(next.demoDirs) ? next.demoDirs.filter((d) => typeof d === 'string').map((d) => d.trim()).filter(Boolean) : cur.demoDirs,
     outputDir: typeof next.outputDir === 'string' ? next.outputDir.trim() : cur.outputDir,
     downloadDir: typeof next.downloadDir === 'string' && next.downloadDir.trim() ? next.downloadDir.trim() : cur.downloadDir,
+    fetchServerFiles: typeof next.fetchServerFiles === 'boolean' ? next.fetchServerFiles : cur.fetchServerFiles,
   };
   await validateConfig(merged);
   configCache = merged;
@@ -82,7 +87,8 @@ export async function saveConfig(next: Partial<StudioConfig>): Promise<StudioCon
   return configCache;
 }
 
-/** Relative game path -> absolute file, searching cstrike, cstrike_downloads, valve, valve_downloads. */
+/** Relative game path -> absolute file, searching cstrike, cstrike_downloads, valve, valve_downloads,
+ *  then the program's own folder of fetched server files (server/content.ts). */
 export async function resolveGameFile(rel: string): Promise<string | null> {
   const clean = rel.replace(/\\/g, '/').replace(/^\/+/, '');
   if (!clean || clean.split('/').some((p) => p === '..' || p.includes(':'))) return null;
@@ -94,7 +100,7 @@ export async function resolveGameFile(rel: string): Promise<string | null> {
       if (st.isFile()) return full;
     } catch { /* try next */ }
   }
-  return null;
+  return contentFile(clean);
 }
 
 export interface DemoEntry { name: string; path: string; size: number; mtime: number; map: string }
@@ -216,6 +222,10 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
     for (const h of extraRoutes) if (await h(req, res, url)) return true;
     if (url.pathname.startsWith('/api/kz/')) { await loadConfig(); if (await killzoneRoutes(req, res, url)) return true; }
     if (await handleExportRoutes(req, res, url, async () => (await loadConfig()).outputDir)) return true;
+    if (await contentRoutes(req, res, url, {
+      has: async (rel) => !!(await resolveGameFile(rel)),
+      fetchAllowed: async () => (await loadConfig()).fetchServerFiles,
+    })) return true;
     switch (url.pathname) {
       case '/api/file': {
         const rel = url.searchParams.get('path') ?? '';

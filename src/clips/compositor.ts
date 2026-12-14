@@ -25,6 +25,11 @@
 // blur alone takes as many as the camera moves in it (sampleCount), which is a few for most
 // frames.
 //
+// A vertical picture (taller than wide) can show a wider angle than the game's (the View of the
+// export, RenderJob.output.view): the viewer opens every camera by that factor
+// (RenderOptions.widen) and the HUD is told, so that the sniper scope shrinks along. The picture
+// decides, not the job: the same job drawn into a 16:9 view (the Edit screen) is not widened.
+//
 // The Edit screen can look at the movie's moment from a camera of its own (options.lookFrom, the
 // fly camera): then the clip under the playhead is drawn from that camera without HUD or
 // transition, and options.lookFrom's `over` draws on top (the camera paths). The exporter never
@@ -38,6 +43,7 @@ import { zoomFovAt } from '../render/zoom.ts';
 import { blurSamples, clampSamples, motionSamples, sampleTime } from './blur.ts';
 import { combineFov, FOV_NORMAL } from './campath.ts';
 import type { MoveWorld } from './moves.ts';
+import { viewWiden } from './output.ts';
 import { clamp01, easeOutCubic, planJob, smoothstep, type FrameSpec, type JobPlan, type LayerSpec } from './plan.ts';
 
 export interface JobSource extends FrameSource {
@@ -188,6 +194,8 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
   let lastSpec: FrameSpec | null = null;
   let lastCamera: CameraResult | null = null;
   let warned = false;
+  /** How much more than the game's angle the picture being drawn shows (set by draw). */
+  let widen = 1;
   // Size the viewer was last set to by this source (and the canvas size that produced), so it is
   // only resized when the output size changes or someone else resized it in between.
   let sizedFor = { w: 0, h: 0, cw: -1, ch: -1 };
@@ -223,6 +231,7 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
       showViewModel: !from && layer.firstPerson,
       fov: from ? FOV_NORMAL : layer.fov,
       flashWhiteout: whiteout(),
+      ...(widen !== 1 && !from ? { widen } : {}),
     };
   }
 
@@ -307,7 +316,7 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
   function refineBlurred(blend: ViewerBlend, slot: number, layer: LayerSpec, w: number, h: number) {
     const st = refine[slot];
     const g = heldCtx[slot];
-    const key = [layer.piece, layer.local, w, h, maxSamples, whiteout()].join('|');
+    const key = [layer.piece, layer.local, w, h, maxSamples, whiteout(), widen].join('|');
     if (st.key !== key) {
       st.key = key;
       st.done = 0;
@@ -357,6 +366,7 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
       // the game draws the radar with the rest of the HUD; the Radar box of the window switches it
       radar: parts.status && layer.firstPerson && state.showRadar !== false,
       scale: 1,
+      ...(widen !== 1 ? { widen } : {}),
     };
     reset(g);
     g.save();
@@ -545,6 +555,7 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
     const w = Math.max(2, Math.round(wIn)), h = Math.max(2, Math.round(hIn));
     const spec = plan.at(t);
     lastSpec = spec;
+    widen = viewWiden({ width: w, height: h, view: job.output.view });
     reset(ctx);
     if (spec.layers.length === 0) {
       ctx.fillStyle = '#000';

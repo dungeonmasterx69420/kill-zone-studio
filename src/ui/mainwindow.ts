@@ -14,6 +14,8 @@ import { Scrubber } from './scrubber.ts';
 import { TransportBar } from './transport.ts';
 import { ViewArea, type Aspect } from './viewarea.ts';
 import { button } from './widgets.ts';
+import { reportNote } from '../app/serverfiles.ts';
+import { openServerFiles } from './serverfiles.ts';
 
 export interface MainWindowActions {
   openBrowser: () => void;
@@ -36,6 +38,8 @@ export class MainWindow {
   private title: HTMLElement;
   /** "Recording cut off" / "Damaged data skipped" after the title. */
   private titleNote: HTMLElement;
+  /** "3 server files missing" after it; a click opens the list. */
+  private filesNote: HTMLButtonElement;
   private dropHint: HTMLElement;
 
   constructor(app: StudioApp, actions: MainWindowActions) {
@@ -68,6 +72,8 @@ export class MainWindow {
 
     this.title = h('span.studio-title');
     this.titleNote = h('span.studio-title-note', { hidden: true });
+    this.filesNote = h('button.studio-title-note.studio-files-note', { type: 'button', hidden: true, title: 'Show the list' });
+    this.filesNote.addEventListener('click', () => { if (app.serverFiles) openServerFiles(app.serverFiles); });
     this.dropHint = h('div.drop-hint', { hidden: true }, h('div.vg-frame', null, h('div.vg-frame-title', null, 'Open Demo'), h('div.vg-frame-body', null, 'Drop the .dem file to open it.')));
 
     this.el = h('div.studio',
@@ -78,6 +84,7 @@ export class MainWindow {
         this.view.backBtn,
         this.title,
         this.titleNote,
+        this.filesNote,
         h('span.transport-spacer'),
         transport.extras,
         button('Settings...', () => actions.openSettings(), { title: 'Game folder, demo folders, video folder' }),
@@ -117,6 +124,7 @@ export class MainWindow {
       setText(this.title, 'No demo open');
       this.title.title = '';
       this.titleNote.hidden = true;
+      this.filesNote.hidden = true;
       document.title = 'Kill-Zone Demo Studio';
       return;
     }
@@ -133,6 +141,10 @@ export class MainWindow {
     setText(this.titleNote, damage.note);
     this.titleNote.title = damage.detail;
     this.titleNote.hidden = !damage.note;
+    const files = reportNote(this.app.serverFiles);
+    setText(this.filesNote, files);
+    this.filesNote.hidden = !files;
+    toggleClass(this.filesNote, 'is-quiet', !this.app.serverFiles?.missing.length);
     document.title = `${i.fileName} - Kill-Zone Demo Studio`;
   }
 

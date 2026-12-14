@@ -485,6 +485,126 @@ mouse, and the key's settings pick the player or the distance and the strength. 
 effect starts on the player killed first in its range (on the clip's own player under a path or
 a move camera), at a fixed distance when nobody was killed.
 
+## Export formats, vertical video and the render queue
+
+What an export makes is `RenderJob.output`: `{ width, height, fps, crf, samples?, hud?, view? }`.
+The lists the Export screen offers, and everything else about them that is plain numbers, are in
+`src/clips/output.ts` (no DOM, tested in Node).
+
+- Sizes (`OUTPUT_SIZES`): 1280 x 720, 1920 x 1080, 2560 x 1440, 3840 x 2160; 4:3: 1440 x 1080,
+  2880 x 2160; vertical (9:16): 1080 x 1920, 2160 x 3840. Frame rates (`OUTPUT_FPS`): 30, 60, 120,
+  240.
+- Quality (`QUALITY_STEPS`): Normal, High, Highest are `crf` 18, 12 and 6, and each step doubles
+  the bit rate (`videoBitrate` in `src/clips/mp4/codec.ts`: 20, 40 and 80 Mbit/s at 1920 x 1080,
+  60 fps). No video is asked to spend more than 240 Mbit/s (`MAX_VIDEO_BITRATE`). The level a
+  stream declares is the lowest one that allows its size, frame rate and bit rate (`avcLevel`).
+- HUD (`output.hud`, `hudForMode`): `edit` leaves the HUD as the clips' own HUD effects make it,
+  `feed` keeps the kill feed and the crosshair (with the scope), `off` draws none. The planner
+  applies it to every layer after the clip's HUD effects, so it only takes parts away. The radar,
+  chat, centre text, scoreboard and spectator panel belong to the status part and go with it.
+- Saved settings (`readOutput`): the localStorage entry "kzds.highlights.output" is read field by
+  field, and a field that is missing or unknown gets its default. Settings saved by 1.6 have no
+  `hud` and no `view` and are read as they are.
+
+Which formats the Export screen offers depends on the PC. The first time the screen is shown,
+every size at every frame rate is tried with a real one-frame encode (`encoderOffers` in
+`src/clips/mp4/webcodecs.ts`, about twelve seconds in the background on the development PC), and
+what the encoder refuses is greyed out, with one line that says why. A size larger than the
+graphics card's largest drawing buffer is greyed out too. When nothing at all encodes in the page
+(exports then go through ffmpeg) nothing is greyed out.
+
+Measured on the development PC (GeForce RTX 2070, Chromium 156), H.264 High, hardware and software
+asked for separately, each with `VideoEncoder.isConfigSupported` and a real encode of six frames.
+
+| Size | 30 fps | 60 fps | 120 fps | 240 fps |
+|---|---|---|---|---|
+| 1280 x 720 | hardware | hardware | hardware | software |
+| 1920 x 1080, 1440 x 1080, 1080 x 1920 | hardware | hardware | hardware | software |
+| 2560 x 1440 | hardware | software | software | software |
+| 3840 x 2160, 2880 x 2160, 2160 x 3840 | hardware | software | software | software |
+
+"hardware" means both encoders took it and the export uses the hardware one; "software" means the
+hardware encoder refused and Chromium's own encoder took it. So every combination works on that
+PC, and nothing was refused by both. HEVC (`hvc1`) was accepted by the hardware encoder for
+exactly the formats H.264 was and by no software encoder; AV1 (`av01`) by the software encoder
+only, for every format. Neither adds a format H.264 lacks, so the MP4 writer still writes H.264
+only.
+
+Two things the encoders get wrong are checked for when an export starts (the top of
+`webcodecs.ts`):
+
+- a hardware encoder asked for more bits than it can spend may fall back to a low rate without
+  saying so (9 Mbit/s for 80 asked at 1920 x 1080, 60 fps; 26 for 133 asked at 120 fps). Above
+  the Normal quality a hardware configuration first encodes half a second of noise
+  (`deliveredRate`), and one that gives less than half the rate asked for is passed over for the
+  software encoder;
+- Chromium's software encoder shares the bits out as if a video had at most 60 frames a second,
+  so it spent 1.9 times the rate asked for at 120 fps and 3.5 times at 240 fps, and wrote the
+  level of the 60 fps video into the stream. `softwareOverspend` measures the factor once per
+  frame rate on a small picture and the rate asked for is divided by it; `raiseAvcLevel` puts the
+  level the picture needs into the avcC record. An encoder without that limit measures 1 and is
+  left alone.
+
+With both in place the files come out at the rate the Quality list shows, to within about 15 %.
+Export times for a 5 second first person clip on that PC: 1920 x 1080 at 60 fps 1.8 s (hardware),
+1920 x 1080 at 240 fps 9 s, 3840 x 2160 at 60 fps 9.2 s, at 120 fps 16.5 s and at 240 fps 31 s
+(software; 146 Mbit/s, level 6.1).
+
+### Vertical pictures
+
+The viewer draws at the output's own shape and keeps the game's vertical field of view whatever
+the shape (`verticalFov`: CS fov 90 is horizontal at 4:3). A 9:16 picture is therefore the middle
+column of what the player saw, as tall as the game's picture and 46 degrees across, with nothing
+cropped out of finished pixels.
+
+- View (`output.view`, `VIEW_STEPS`): "As in the game" is that picture. "Wide" and "Widest" open
+  the angle by 4/3 and 16/9 (the tangent of the half angle, both ways): 59 and 74 degrees across.
+  At the widest step the picture is as wide as the game's picture is tall, and as tall as a 16:9
+  game picture is wide. The compositor hands the factor to the viewer (`RenderOptions.widen`),
+  which opens the camera of the scene by it. The picture that is drawn decides, not the job: the
+  same job drawn into the 16:9 view of the Edit screen is not widened.
+- The weapon in hand keeps the game's own projection at every step. Its model ends just below the
+  game's picture, so a wider angle would show where the arm stops. Shell casings and tracers,
+  which start at the weapon but are drawn in the scene, start a little nearer the middle of a
+  widened picture than the weapon is.
+- HUD: the HUD's scale is `min(height / 600, width / 800)` (`hudScale` in `src/hud/hudlogic.ts`),
+  so a picture of 4:3 or wider is laid out as before and a narrower one is laid out by its width:
+  the virtual screen is 800 wide and as tall as the shape makes it, and every part is placed from
+  its own corner or edge. What the game sizes by the screen's height (the fonts, the scoreboard,
+  the spectator bars, the kill feed's distance from the top) is sized by `hudLines`, the height
+  of the 4:3 screen of that width. The scoreboard is centred top to bottom, and the spectator
+  panel's name line is measured from the lower edge.
+- The sniper scope is the one part that belongs to the 3D picture: its circle keeps its share of
+  the picture's height, so the sides of a vertical picture cut it at "As in the game", and it
+  shrinks with the View (`HudOptions.widen`) until the whole circle is inside at "Widest".
+- On the Export screen the view is letterboxed to the shape of the video that will be made
+  (`StudioApp.viewShape`, set by the project), so the preview shows the framing of the export.
+  The small picture in the export dialogs is 144 x 256 for a vertical frame (`thumbSize`).
+
+Transitions, x-ray, motion blur and depth of field work in pixels of the frame or in the viewer
+and need nothing for a tall shape.
+
+### The render queue
+
+`src/export/queue.ts` is the queue as data (no DOM, tested in Node), `queuerun.ts` runs it and
+`queuestore.ts` keeps it in IndexedDB (database "kzds-export-queue", one record
+`{ version: 1, entries }`; a record of another version is not read).
+
+- "Add to queue" makes a `QueueEntry` of what the Export screen shows: the render job of a video,
+  or the parts of a demo file export, copied whole. The copy holds every clip, edit and setting,
+  so nothing done to the project afterwards changes it. An entry also keeps the path of its demo.
+- States: waiting, rendering (with its progress), done (with the file), failed (with the reason),
+  cancelled. An entry that was rendering when the program closed is read back as waiting.
+- "Render all" renders the waiting entries under one progress dialog. A failed entry is marked and
+  the next one starts. Cancel stops the entry that is rendering and leaves the rest waiting.
+- Order (`nextToRender`): the entries of the open demo first, in list order, then the first
+  waiting entry of another demo, whose demo is opened with `openDemo` between two exports (a demo
+  cannot be opened while one runs). So a demo is loaded once however the list is ordered. At the
+  end of a run the demo that was open before it is opened again.
+- A demo that was dropped into the window has no path to open it from (`reopen: false`). Its
+  entries are rendered while that demo is the open one and passed over otherwise, and their line
+  in the list says so.
+
 ## Other players between updates
 
 What the game's client adds when it draws another player, and where the Studio does the same.
@@ -625,6 +745,74 @@ Random rolls are hashed from the event's index, never `Math.random`, so a frame 
 every time. Not drawn: the flashlight (`EF_DIMLIGHT`), `TE_ELIGHT`, decals lit by dynamic lights,
 and a spray logo whose picture this PC never received.
 
+## A server's own files
+
+A demo starts with the list of files the server required of the player (`svc_resourcelist`) and,
+when the server has one, the address players download missing files from (`svc_resourcelocation`,
+the server's `sv_downloadurl`). The parser keeps both: `DemoTimeline.resources.files` (every file
+with its type, its name in the server's own spelling and its size) and `resources.downloadUrl`.
+
+`src/core/serverfiles.ts` holds the rules, with no DOM and no Node in it so the page, the local
+server and the tests share them:
+
+- `neededFiles(resources)`: the files the program can use, each once. Sounds are listed without
+  their `sound/` folder; decals (texture names of decals.wad), event scripts, `*N` map parts and
+  `!` sentence names are not files.
+- `kindOf(path)`: map (`maps/*.bsp`), wad (`*.wad`), model (`models/**.mdl`), sprite
+  (`sprites/**.spr`), sound (`sound/**.wav`), sky (`gfx/env/*.tga|bmp`), or null. Only these kinds
+  are ever fetched. A program, script or config file has no kind.
+- `looksLike(kind, firstBytes)`: a fetched file must start the way its kind does (BSP version 30,
+  `WAD3`, `IDST` / `IDSQ`, `IDSP`, `RIFF....WAVE`, `BM` or a plausible TGA header). A web server's
+  error page sent with status 200 fails this.
+- `stockModelPath(path)` and `teamModelPath(team)`: what stands in for a model that is not there.
+
+Opening a demo (`src/app/loaddemo.ts`, step 3 of 6, `src/app/serverfiles.ts`): the page posts the
+needed paths to `/api/content/check`, which answers the ones no search folder has. With a download
+address and the setting on, it posts those to `/api/content/fetch` and polls the job until it ends;
+Cancel in the loading dialog stops the job. The result is `StudioApp.serverFiles`: the address, the
+files still missing (with the reason and the stand-in) and the files fetched. Texture files are
+only reported as missing when the loaded map lacks textures, because servers list texture files
+that nobody has and no map needs. The top bar shows "N server files missing" (or "fetched"); a
+click opens the list (`src/ui/serverfiles.ts`).
+
+The local server (`server/content.ts`) saves fetched files in `<data>/server-files/<game path>`
+(lower case) and `/api/file` searches that folder after cstrike, cstrike_downloads, valve and
+valve_downloads. It is one folder for every server, like the game's own cstrike_downloads: the
+first file saved under a path is the one used. `<data>/server-files.json` records where each file
+came from. Nothing is written into the game folders.
+
+The address comes out of a file from somewhere else, so it is not trusted:
+
+- http and https only, no user name in it, and only hosts on the internet. An IP address of this
+  PC or the local network is refused, a redirect is checked again (three at most), and the
+  connection itself only goes to public addresses (the DNS lookup of the request filters them), so
+  a name that resolves to a local address cannot be reached either.
+- A file is asked for under the exact name the server wrote (its case matters on a file host) and
+  saved under the lower case game path, which must be the same path. The path has to be of a
+  fetchable kind and stay inside the folder (no `..`, drive letters or reserved names).
+- 64 MB a file and 512 MB a demo at most, 4 files at a time, written as `<file>.part` and renamed
+  after the check of its first bytes.
+- The request is made the way the game makes it when a player joins: `User-Agent: Half-Life` and
+  `Cache-Control: no-cache` (`GAME_REQUEST_HEADERS`, read from the engine's hw.dll), because file
+  hosts of game servers are set up for that client. Nothing about the PC, the demo or the player
+  is sent. Some hosts still refuse (403): they only serve players who are on the game server at
+  that moment. Their files are listed as missing.
+
+Stand-ins (`src/render/studio/cache.ts`, `src/render/players.ts`): a weapon model that is not there
+loads the stock `v_` / `p_` / `w_` model of the weapon it is named after
+(`models/x/p_knife_gold.mdl` gives `models/p_knife.mdl`); a player whose model is not there is
+drawn with the model of his entity when that is another one, else with the stock model of his team
+(urban, terror). Sprites and sounds have no stand-in. Every time a demo opens, files that were
+missing before are asked for again (`GameFS.forgetMissing`, `StudioCache.retryMissing`,
+`SpriteCache.retryMissing`).
+
+Sounds by command: servers also play sounds by running a command in the player's game
+(`svc_stufftext`). The parser keeps `spk`, `speak` and `play` (`DemoTimeline.commandSounds`), and
+`commandSounds()` in `src/audio/ownsounds.ts` plans them as the engine plays them: on the player
+himself, full volume, never cut. The text after `spk` is a sentence: a `!NAME` of sentences.txt, or
+words of sound files without `.wav`, each in the folder of the last word that named one. `mp3`
+commands are left out.
+
 ## Module interfaces (see src/contract/modules.ts for the exact types)
 
 - **A demo**: `parseDemo(bytes, opts) -> TimelineData`, `createTimeline(data) -> DemoTimeline`,
@@ -651,7 +839,7 @@ and a spray logo whose picture this PC never received.
 
 | Method | Path | Body / query | Result |
 |---|---|---|---|
-| GET | `/api/file?path=maps/de_dust2.bsp` | | game file bytes or 404; with `&optional=1` a missing file gives 204 with no body (`GameFS.readTextIfExists`, for the player's `.cfg` files) |
+| GET | `/api/file?path=maps/de_dust2.bsp` | | game file bytes (the game folders, then the fetched server files) or 404; with `&optional=1` a missing file gives 204 with no body (`GameFS.readTextIfExists`, for the player's `.cfg` files) |
 | GET | `/api/demos` | | `DemoEntry[]` newest first (cstrike, download folder, demo folders, video folder, earlier kill-zone downloads) |
 | GET | `/api/demo?path=<full path or name>` | | demo bytes, only for demos in `/api/demos` |
 | GET | `/api/config` | | `StudioConfig` plus `gameFound` |
@@ -670,6 +858,11 @@ and a spray logo whose picture this PC never received.
 | POST | `/api/export/cancel?id=` | | 204, temp files removed |
 | GET | `/api/export/ffmpeg` | | `{ available }`: whether the server can start ffmpeg (asked once per server run) |
 | POST | `/api/reveal?path=` | | opens Explorer with the file selected (`&dry=1` returns the command) |
+| POST | `/api/content/check` | JSON `{ files: string[] }` (game paths) | `{ missing: string[], fetchAllowed }`: the paths no search folder has |
+| POST | `/api/content/fetch` | JSON `{ address, files: [{ path, name }] }` | `ContentJob`; fetches the missing files from the demo's download address (422 with a sentence when the address is refused, 409 when the setting is off) |
+| GET | `/api/content/job?id=` | | `ContentJob`: `state`, `done` of `total`, `fetched`, `failed` with a short reason each |
+| POST | `/api/content/cancel?id=` | | 204; stops the job |
+| GET / DELETE | `/api/content/cache` | | `{ files, bytes }` of the folder of fetched files; DELETE empties it (409 while a job runs) |
 | GET | `/api/kz/sites` | | `KzSite[]` |
 | GET | `/api/kz/matches?site=nyc[&refresh=1]` | | `KzMatch[]` (read from the site's stats page, cached 60 s; `localFile` when downloaded) |
 | POST | `/api/kz/download?site=nyc&id=` | JSON `{}` | `KzJob`; downloads and unpacks the match's HLTV demo |

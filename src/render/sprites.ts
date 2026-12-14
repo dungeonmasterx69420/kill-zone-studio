@@ -151,6 +151,11 @@ export class SpriteCache {
     return p;
   }
 
+  /** Try the sprites again that were not there (their files may have arrived). */
+  retryMissing(): void {
+    for (const [key, a] of [...this.ready]) if (!a) this.ready.delete(key);
+  }
+
   dispose(): void {
     for (const a of this.ready.values()) a?.texture.dispose();
     this.ready.clear();

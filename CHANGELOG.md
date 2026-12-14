@@ -4,6 +4,45 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- A server's own files. A demo lists the maps, models, sounds and sprites its server required.
+  They are read from your game folders as before (cstrike_downloads included). Files that are in
+  no game folder are now fetched from the download address the demo names, while the demo opens,
+  so a demo from a server you never joined shows that server's map, weapon models and sprites and
+  plays its sounds. Fetched files go into the program's own folder, never into the game folder.
+  Only maps, models, sounds, sprites, a map's texture files and its sky pictures are fetched,
+  never programs or scripts, at most 64 MB a file, and only from addresses on the internet.
+  "Get missing server files" in Settings turns it off, and "Delete fetched files" next to it
+  removes what was fetched.
+- What cannot be found falls back to the stock file: a weapon model becomes the stock model of
+  that weapon, a player model the stock model of the player's team. "Server files missing" at the
+  top of the window opens the list: each missing file, what is shown in its place and why it
+  could not be fetched.
+- Sounds a server plays through a command in the player's game (a round end jingle, an intro, a
+  beep before the match: spk, speak and play) are heard in your own recordings. On the comparison
+  clips the round end sound of one server now starts at the same moment as in the game and within
+  about 1 dB of it.
+- A render queue on the Export screen. "Add to queue" lines up the movie or the clip with the
+  format and settings picked at that moment, and "Render all" renders everything in the queue,
+  one export after another, under one progress bar. An entry keeps what it was when it was
+  added, so you can go on editing. Entries can be moved up and down, removed and tried again; a
+  failed one does not stop the others, and Cancel stops the one that is rendering and leaves the
+  rest in line. The queue is kept when the program closes, and it can hold exports of several
+  demos: it opens each demo itself when its turn comes. (A demo you dropped into the window
+  has to be open for its entries to render.)
+- Footage settings for people who finish in their own editor: sizes up to 3840 x 2160, 30, 60,
+  120 or 240 frames a second, three quality steps (Normal is what exports had before; High and
+  Highest double the bit rate each), and the HUD of the whole video as edited, as kill feed and
+  crosshair only, or off. Only what your PC can encode is offered: the program tries every size
+  and frame rate once when the Export screen is first shown and greys out the rest.
+- Vertical video: 1080 x 1920 and 2160 x 3840, drawn from the 3D scene at that shape, not cut out
+  of a wide picture. By default it is the middle of what the player saw, as tall as the game's
+  picture; "View" opens the angle in two steps. The HUD is laid out for the tall screen at the
+  size it has in the game, and the view on the Export screen shows the framing you will get.
+
 ## [1.6.0] - 2026-12-14
 
 ### Added

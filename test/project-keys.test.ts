@@ -72,6 +72,8 @@ class FakeApp {
   frameTime = 0;
   frameRate = 1;
   flyPreview = false;
+  viewShape: number | null = null;
+  setViewShape(shape: number | null) { this.viewShape = shape; }
   private listeners: Record<string, Set<() => void>> = { timeline: new Set(), state: new Set(), tick: new Set() };
   on(event: string, cb: () => void) { this.listeners[event].add(cb); return () => { this.listeners[event].delete(cb); }; }
   emit(event: string) { for (const cb of [...this.listeners[event]]) cb(); }

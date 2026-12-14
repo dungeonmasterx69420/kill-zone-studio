@@ -21,6 +21,11 @@
 // thing that close over half the picture, and the weapon is the one thing of the first person
 // view that has to stay readable.
 //
+// A wider view (RenderOptions.widen, a vertical video that shows more than the game's angle): the
+// camera of passes 1 to 3 opens by that factor and the weapon of pass 4 keeps the game's own
+// projection. The weapon model ends just below the game's picture, so a wider angle would show
+// where the arm stops.
+//
 // Averages (the `blend` of this viewer): a frame with motion blur or depth of field is drawn
 // several times and the pictures are averaged (src/clips/blur.ts). Each picture is drawn onto the
 // canvas as always, copied into a texture and added to a float texture; show() draws the sum
@@ -230,6 +235,9 @@ export class Viewer implements ViewerApi {
     this.effects.setTimeline(tl);
     this.viewModel.setTimeline(tl);
     if (!tl) return;
+    // files that were not there for an earlier demo may be there now (fetched, or put in the game folder)
+    this.studio.retryMissing();
+    this.sprites.retryMissing();
     const paths = new Set<string>();
     for (const p of this.players.preloadPaths(tl)) paths.add(p);
     for (const p of this.entities.preloadPaths(tl.resources.models)) paths.add(p);
@@ -395,14 +403,17 @@ export class Viewer implements ViewerApi {
     this.syncColor();
     const plan = this.cameras.compute(snap, spec, opts, this.tl, this.map);
     const aspect = this.cssWidth / this.cssHeight;
+    // the scene may show a wider angle than the game's; the weapon in hand never does
+    const widen = typeof opts.widen === 'number' && opts.widen > 0 ? opts.widen : 1;
+    const fovY = widen === 1 ? plan.fovY : THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(plan.fovY) / 2) * widen));
     for (const cam of [this.camera, this.vmCamera]) {
-      cam.fov = plan.fovY;
+      cam.fov = cam === this.camera ? fovY : plan.fovY;
       cam.aspect = aspect;
       cam.updateProjectionMatrix();
       orientCamera(cam, plan.origin, plan.angles);
     }
     // where the main camera is: on its point of the lens with depth of field, else at the origin
-    const eye = this.applyLens(plan.origin, plan.angles, plan.fovY, opts.lens);
+    const eye = this.applyLens(plan.origin, plan.angles, fovY, opts.lens);
     frameUniforms.viewOrigin.value.set(plan.origin[0], plan.origin[1], plan.origin[2]);
     frameUniforms.viewRight.value.setFromMatrixColumn(this.camera.matrixWorld, 0);
     // set every frame, so a faded x-ray in a reel never carries over into the live view
@@ -461,7 +472,7 @@ export class Viewer implements ViewerApi {
 
     this.lastViewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     this.lastValid = true;
-    return { origin: plan.origin, angles: plan.angles, fovY: plan.fovY, slot: plan.slot, present: plan.present, dead: plan.dead ?? false };
+    return { origin: plan.origin, angles: plan.angles, fovY, slot: plan.slot, present: plan.present, dead: plan.dead ?? false };
   }
 
   /**
@@ -474,7 +485,7 @@ export class Viewer implements ViewerApi {
     if (opts.frameTime === undefined) return { snap, key: '' };
     const key = [
       spec.mode, plan.origin, plan.angles, plan.fovY, plan.firstPerson, opts.time, opts.frameTime, opts.xray, opts.xrayStrength, opts.xrayGlow,
-      opts.showViewModel, opts.fov, opts.hideSlots, opts.flashWhiteout,
+      opts.showViewModel, opts.fov, opts.hideSlots, opts.flashWhiteout, opts.widen,
     ].join('|');
     const was = this.filled;
     return was && was.key !== '' && was.snap === snap && was.key === key ? null : { snap, key };

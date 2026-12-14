@@ -1,7 +1,7 @@
 // DemoTimeline: random access to a parsed demo. sample(t) interpolates players, entities and the
 // recorder's camera between the two network frames around t. No allocation beyond the returned snapshot.
 import type {
-  BombEvent, ChatEvent, DemoInfo, DemoTimeline, EffectEvent, EntityState, KillEvent, PlayerAnimEvent, PlayerInfo, PlayerState, PovState,
+  BombEvent, ChatEvent, DemoInfo, DemoResources, DemoTimeline, EffectEvent, EntityState, KillEvent, PlayerAnimEvent, PlayerInfo, PlayerState, PovState,
   RecorderHud, RoundClock, RoundInfo, ScreenFadeEvent, ShotEvent, Snapshot, SoundEvent, Team,
 } from '../contract/types.ts';
 import { ENT_BLOCK } from './data.ts';
@@ -48,7 +48,7 @@ export class Timeline implements DemoTimeline {
   readonly screenFades: ScreenFadeEvent[];
   readonly lightStyles: { time: number; style: number; pattern: string }[];
   readonly bombEvents: BombEvent[];
-  readonly resources: { models: string[]; sounds: string[]; events: string[]; decals: string[] };
+  readonly resources: DemoResources;
   /** The underlying data (typed arrays), for modules that want direct access. */
   readonly data: TLData;
 
@@ -655,6 +655,7 @@ export class Timeline implements DemoTimeline {
   get damages(): readonly DamageEvent[] { return this.data.hudExtra?.damages ?? NO_EVENTS; }
   get hints(): readonly HudHintEvent[] { return this.data.hudExtra?.hints ?? NO_EVENTS; }
   get audioMessages(): readonly AudioMessageEvent[] { return this.data.hudExtra?.audioMessages ?? NO_EVENTS; }
+  get commandSounds(): readonly CommandSoundEvent[] { return this.data.hudExtra?.commandSounds ?? NO_EVENTS; }
   get weaponMenu(): WeaponMenuData | undefined { return this.data.hudExtra?.weaponMenu; }
 
   private ownAnims: { time: number; sequence: number }[] | null = null;
@@ -723,5 +724,6 @@ type ProgressBarEvent = import('../contract/types.ts').ProgressBarEvent;
 type DamageEvent = import('../contract/types.ts').DamageEvent;
 type HudHintEvent = import('../contract/types.ts').HudHintEvent;
 type AudioMessageEvent = import('../contract/types.ts').AudioMessageEvent;
+type CommandSoundEvent = import('../contract/types.ts').CommandSoundEvent;
 type WeaponMenuData = import('../contract/types.ts').WeaponMenuData;
 type SpectatorUpdateEvent = import('../contract/types.ts').SpectatorUpdateEvent;

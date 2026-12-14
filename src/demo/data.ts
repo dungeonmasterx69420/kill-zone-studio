@@ -1,7 +1,7 @@
 // The shape of TimelineData produced by parseDemo(): plain objects plus typed arrays, so it can be
 // posted from the worker (typed array buffers are transferred, everything else structured-cloned).
 import type {
-  BombEvent, ChatEvent, DemoInfo, EffectEvent, KillEvent, PlayerInfo, RoundInfo, ScreenFadeEvent, ShotEvent, SoundEvent,
+  BombEvent, ChatEvent, DemoInfo, DemoResources, EffectEvent, KillEvent, PlayerInfo, RoundInfo, ScreenFadeEvent, ShotEvent, SoundEvent,
 } from '../contract/types.ts';
 
 /** A value that changes at discrete times: v[i] holds from t[i] until t[i + 1]. */
@@ -90,7 +90,7 @@ export interface TLData {
   /** The server's light style patterns in the order they came ("m" = normal, "a" = off). */
   lightStyles?: { time: number; style: number; pattern: string }[];
   bombEvents: BombEvent[];
-  resources: { models: string[]; sounds: string[]; events: string[]; decals: string[] };
+  resources: DemoResources;
   frameTime: Float64Array;
   pov: PovData;
   weaponAnim: { t: Float64Array; seq: Uint16Array; body: Uint16Array };

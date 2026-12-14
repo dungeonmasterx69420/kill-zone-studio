@@ -53,6 +53,21 @@
   color: var(--BaseText);
 }
 .studio-title-note { flex: none; white-space: nowrap; padding-left: 8px; color: var(--BrightControlText); }
+.studio-files-note { background: none; border: 0; font: inherit; cursor: pointer; padding-top: 0; padding-bottom: 0; }
+.studio-files-note:hover { text-decoration: underline; }
+.studio-files-note.is-quiet { color: var(--DimBaseText); }
+.sf-body { display: flex; flex-direction: column; gap: 4px; padding: 6px 0 2px; }
+.sf-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sf-head { padding-top: 4px; }
+.sf-list { max-height: 220px; overflow-y: auto; }
+.sf-list .vg-list-row > *, .sf-list .vg-list-header > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sf-file { flex: 1 1 42%; min-width: 0; }
+.sf-instead { flex: 1 1 24%; min-width: 0; }
+.sf-why { flex: 1 1 34%; min-width: 0; }
+.sf-size { width: 70px; }
+.settings-files { display: flex; align-items: center; gap: 8px; padding-left: 100px; }
+.settings-files .vg-check { flex: none; }
+.settings-files .vg-label-dim { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .studio-left {
   grid-area: left;

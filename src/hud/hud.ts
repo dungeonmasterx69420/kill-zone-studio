@@ -7,6 +7,14 @@
 // drawn 1:1 in game pixels like the engine does, so at scale = 600 / outputHeight the result is
 // pixel-identical in layout to the real game at that output size.
 //
+// A picture narrower than 4:3 (a vertical video) is laid out by its width instead: the virtual
+// screen is 800 / opts.scale wide and as tall as the picture's shape makes it, so sprites and text
+// have the size they have on a 4:3 picture of that width and the corners stay corners. What the
+// game sizes by the screen's height (fonts, the scoreboard and spectator panels, the kill feed's
+// distance from the top) is sized by `lines` there, the height of the 4:3 screen of that width.
+// The sniper scope is the exception: it belongs to the 3D picture, so its circle keeps its share
+// of the picture's height and the sides of a narrow picture cut it.
+//
 // The drawing is a pure function of (timeline, time, watched, options, size): fades, the blinking
 // clock and the crosshair recoil are computed from demo time, never from the wall clock.
 import type { CsHud, HudOptions } from '../contract/modules.ts';
@@ -16,7 +24,7 @@ import { canonicalWeapon, type HudSprites, type RGB } from './sprites.ts';
 import { zoomFovAt } from '../render/zoom.ts';
 import { TimelineStats } from '../app/stats.ts';
 import {
-  centreMessageAt, chatScroll, damageSides, formatTextMessage, hintAt, killFeedLines, painAt, progressBarAt, recentDamages,
+  centreMessageAt, chatScroll, damageSides, formatTextMessage, hintAt, hudLines, hudScale, killFeedLines, painAt, progressBarAt, recentDamages,
   scoreboardOpenAt, spectatorLabelAt, type ChatState,
 } from './hudlogic.ts';
 
@@ -310,8 +318,9 @@ export class CsHudImpl implements CsHud {
   }
 
   draw(ctx: CanvasRenderingContext2D, width: number, height: number, tl: DemoTimeline, time: number, watched: number, opts: HudOptions): void {
-    const k = (height / 600) * (opts.scale > 0 ? opts.scale : 1);
+    const k = hudScale(width, height, opts.scale);
     const W = width / k, H = height / k;
+    this.lines = hudLines(W, H);
     const idx = indexTimeline(tl);
     ctx.save();
     ctx.scale(k, k);
@@ -320,9 +329,9 @@ export class CsHudImpl implements CsHud {
     const v = this.viewValues(tl, time, watched);
     // what only the recording player's own game showed: its text lines, bars, damage marks
     const own = watched > 0 && watched === tl.info.recorderSlot;
-    if (v.scoped && opts.crosshair) this.drawScope(ctx, W, H);
+    if (v.scoped && opts.crosshair) this.drawScope(ctx, W, H, opts.widen);
     else if (opts.crosshair && v.alive && this.cfg.crosshair && watched > 0) this.drawCrosshair(ctx, W, H, tl, idx, time, watched, v);
-    if (opts.radar && v.alive && watched > 0) this.drawRadar(ctx, H, tl, time, watched, opts.spectatorBars);
+    if (opts.radar && v.alive && watched > 0) this.drawRadar(ctx, tl, time, watched, opts.spectatorBars);
     if (opts.status) {
       // the recorder's own icons stay while dead (the game keeps what the server last sent)
       if (v.alive || v.exact) this.drawStatusIcons(ctx, H, v);
@@ -337,7 +346,7 @@ export class CsHudImpl implements CsHud {
       this.drawCentreMessage(ctx, W, H, tl, idx, time, own);
       if (own) this.drawHint(ctx, W, H, tl, time);
     }
-    if (opts.killFeed) this.drawKillFeed(ctx, W, H, tl, idx, time, opts.spectatorBars);
+    if (opts.killFeed) this.drawKillFeed(ctx, W, tl, idx, time, opts.spectatorBars);
     // chat missing in the options: drawn with the kill feed
     if (opts.chat ?? opts.killFeed) this.drawChat(ctx, W, H, tl, time, opts.spectatorBars);
     // the game's panels go over the HUD
@@ -418,6 +427,9 @@ export class CsHudImpl implements CsHud {
   }
 
   // ------------------------------------------------------------------ numbers
+
+  /** Lines of the 4:3 screen the HUD is laid out for in this draw (see hudLines). */
+  private lines = 600;
 
   private numberWidth(): number { return this.sprites.width('number_0') || 20; }
   private fontHeight(): number { return this.sprites.height('number_0') || 25; }
@@ -595,7 +607,7 @@ export class CsHudImpl implements CsHud {
    * the dropped or planted C4 blinks red. The other team is not on it. With cl_radartype 1 the
    * radar is the solid picture, else the see-through one.
    */
-  private drawRadar(ctx: CanvasRenderingContext2D, H: number, tl: DemoTimeline, time: number, watched: number, specBars: boolean): void {
+  private drawRadar(ctx: CanvasRenderingContext2D, tl: DemoTimeline, time: number, watched: number, specBars: boolean): void {
     const d = this.sprites.def('radar');
     if (!d) return;
     const snap = tl.sample(time);
@@ -604,7 +616,7 @@ export class CsHudImpl implements CsHud {
     const pov = watched === tl.info.recorderSlot && snap.pov && !snap.pov.spectating ? snap.pov : null;
     const eye = pov ? pov.origin : me.origin;
     const yaw = ((pov ? pov.angles[1] : me.viewAngles[1]) * Math.PI) / 180;
-    const top = specBars ? Math.round(H * 66 / 480) + 2 : 0;
+    const top = specBars ? Math.round(this.lines * 66 / 480) + 2 : 0;
     const solid = this.cfg.radarOpaque ? this.sprites.def('radaropaque') : null;
     if (solid) this.sprites.drawSolid(ctx, solid, 0, top, RADAR_SOLID_RGB);
     else this.sprites.drawAdditive(ctx, d, 0, top, RADAR_TINT, 255);
@@ -704,10 +716,12 @@ export class CsHudImpl implements CsHud {
   /** Sniper scope at fov <= 40 (AWP, Scout, G3SG1, SG550): four arcs, black sides, thin cross. */
   /**
    * The sniper scope: a circle of 838 / 960 of the picture's height (measured on the game's own
-   * picture at 1280 x 960), black all round it, and the two hair lines.
+   * picture at 1280 x 960), black all round it, and the two hair lines. A picture that shows
+   * `widen` times the game's angle has the circle that much smaller, so the same things are
+   * inside it.
    */
-  private drawScope(ctx: CanvasRenderingContext2D, W: number, H: number): void {
-    const size = Math.round(H * SCOPE_SIZE);
+  private drawScope(ctx: CanvasRenderingContext2D, W: number, H: number, widen = 1): void {
+    const size = Math.round(H * SCOPE_SIZE / (widen > 0 ? widen : 1));
     const half = size / 2;
     const left = Math.floor((W - size) / 2), top = Math.floor((H - size) / 2);
     const cx = Math.floor(W / 2), cy = Math.floor(H / 2);
@@ -734,21 +748,21 @@ export class CsHudImpl implements CsHud {
 
   // ------------------------------------------------------------------ text
 
-  private engineFont(H: number): { css: string; em: number; tall: number } {
-    const tall = fontTall(ENGINE_FONT_TALL, H);
+  private engineFont(): { css: string; em: number; tall: number } {
+    const tall = fontTall(ENGINE_FONT_TALL, this.lines);
     const em = tall / VERDANA_CELL;
     return { css: `bold ${em.toFixed(2)}px Verdana, Tahoma, sans-serif`, em, tall };
   }
 
   /** The kill feed names: measured on the real game they are one font step (15/16) below the EngineFont. */
-  private killFeedFont(H: number): { css: string; em: number; tall: number } {
-    const tall = fontTall(ENGINE_FONT_TALL, H) * 15 / 16;
+  private killFeedFont(): { css: string; em: number; tall: number } {
+    const tall = fontTall(ENGINE_FONT_TALL, this.lines) * 15 / 16;
     const em = tall / VERDANA_CELL;
     return { css: `bold ${em.toFixed(2)}px Verdana, Tahoma, sans-serif`, em, tall };
   }
 
-  private schemeFont(H: number, bold = true): { css: string; em: number; tall: number } {
-    const tall = fontTall(DEFAULT_FONT_TALL, H);
+  private schemeFont(bold = true): { css: string; em: number; tall: number } {
+    const tall = fontTall(DEFAULT_FONT_TALL, this.lines);
     const em = tall / VERDANA_CELL;
     return { css: `${bold ? 'bold ' : ''}${em.toFixed(2)}px Verdana, Tahoma, sans-serif`, em, tall };
   }
@@ -773,12 +787,12 @@ export class CsHudImpl implements CsHud {
 
   // ------------------------------------------------------------------ kill feed
 
-  private drawKillFeed(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, idx: TlIndex, time: number, specBars: boolean): void {
+  private drawKillFeed(ctx: CanvasRenderingContext2D, W: number, tl: DemoTimeline, idx: TlIndex, time: number, specBars: boolean): void {
     const lines: KillEvent[] = killFeedLines(idx.killTimes, time, this.cfg.deathNoticeTime).map((i) => idx.kills[i]);
     if (!lines.length) return;
-    const font = this.killFeedFont(H);
+    const font = this.killFeedFont();
     // YRES(32); in spectator mode the list starts at the lower edge of the top bar (GetDeathNoticeY)
-    const top = specBars ? Math.round(H * SPEC_BAR / 480) : Math.floor(H * 32 / 480);
+    const top = specBars ? Math.round(this.lines * SPEC_BAR / 480) : Math.floor(this.lines * 32 / 480);
     const hsDef = this.sprites.def('d_headshot');
     for (let i = 0; i < lines.length; i++) {
       const kill = lines[i];
@@ -829,7 +843,7 @@ export class CsHudImpl implements CsHud {
       }
     }
     if (!text) return;
-    const font = this.engineFont(H);
+    const font = this.engineFont();
     const lines = text.split('\n');
     let y = Math.floor(H * 0.35);
     const color = rgbCss(CENTER_RGB);
@@ -853,7 +867,7 @@ export class CsHudImpl implements CsHud {
    * minus 40 is wrapped onto the next line.
    */
   private drawChat(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number, specBars: boolean): void {
-    const font = this.engineFont(H);
+    const font = this.engineFont();
     const c = this.chatLayout(ctx, tl, W - CHAT_WRAP_MARGIN, font);
     const i = upperIndex(c.times, time);
     if (i < 0) return;
@@ -862,7 +876,7 @@ export class CsHudImpl implements CsHud {
     const lineH = font.tall + 1;
     const room = Math.floor(lineH * (CHAT_ROOM_LINES - 0.5)) + Math.floor(lineH * 0.5);
     let y = specBars
-      ? H - Math.round(H * SPEC_BAR / 480) - CHAT_ABOVE_BAR - room
+      ? H - Math.round(this.lines * SPEC_BAR / 480) - CHAT_ABOVE_BAR - room
       : H - Math.floor(this.fontHeight() * CHAT_ABOVE_BOTTOM) - room;
     for (let l = st.first; l < st.first + st.count; l++) {
       let x = CHAT_X;
@@ -1028,7 +1042,7 @@ export class CsHudImpl implements CsHud {
     const st = hintAt(hints, time, (h) => text(h.token, h.args).length, HINT_LETTER_TIME, HINT_HOLD, HINT_HOLD_SPEC_DUCK, HINT_FADE_OUT);
     if (!st) return;
     const full = text(st.hint.token, st.hint.args);
-    const tall = fontTall(CREDITS_FONT_TALL, H);
+    const tall = fontTall(CREDITS_FONT_TALL, this.lines);
     const em = tall / TREBUCHET_CELL;
     ctx.font = `bold ${em.toFixed(2)}px "Trebuchet MS", Verdana, sans-serif`;
     ctx.textAlign = 'left';
@@ -1051,12 +1065,13 @@ export class CsHudImpl implements CsHud {
    * The game's scoreboard (CCSClientScoreBoardDialog): the server's name, the columns HP, Money,
    * Score, Deaths and Latency, the two teams and the spectators. Sizes are in the panel's own
    * units of 1/480 of the height, measured on the game's picture; the row height follows the
-   * number of players as in the game.
+   * number of players as in the game. The panel is in the middle of the screen (70 units from
+   * the top of a 480 unit screen).
    */
   private drawScoreboard(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number, watched: number): void {
-    const U = H / 480;
+    const U = this.lines / 480;
     const pw = 520 * U, ph = 340 * U;
-    const px = Math.round(W / 2 - 260 * U), py = Math.round(70 * U);
+    const px = Math.round(W / 2 - 260 * U), py = Math.round((H - ph) / 2);
     const one = Math.max(1, Math.round(U));
     ctx.save();
     // ListBG 0 0 0 128, a rounded frame in the scheme's dim orange
@@ -1070,7 +1085,7 @@ export class CsHudImpl implements CsHud {
     this.roundRect(ctx, px, py, pw, ph, 4 * U);
     ctx.clip();
 
-    const font = this.schemeFont(H, true);
+    const font = this.schemeFont(true);
     const tall = font.tall;
     ctx.textBaseline = 'alphabetic';
     /** text with its cell's top at `top` */
@@ -1195,13 +1210,13 @@ export class CsHudImpl implements CsHud {
    * the game's picture (the game moves them when it lays the panel out).
    */
   private drawSpectatorBars(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, idx: TlIndex, time: number, watched: number): void {
-    const s = H / 480;
+    const s = this.lines / 480;
     const u = (n: number) => Math.round(n * s);
     const bar = u(SPEC_BAR);
     ctx.fillStyle = `rgba(0, 0, 0, ${SPEC_BAR_ALPHA.toFixed(3)})`;
     ctx.fillRect(0, 0, W, bar);
     ctx.fillRect(0, H - bar, W, bar);
-    const font = this.schemeFont(H, true);
+    const font = this.schemeFont(true);
     /** text with its middle at height `mid` */
     const text = (t: string, x: number, mid: number, color: string, align: CanvasTextAlign) => {
       ctx.font = font.css;
@@ -1237,9 +1252,9 @@ export class CsHudImpl implements CsHud {
       const t = Math.max(0, Math.floor(clock.secondsLeft));
       text(`${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`, W - 41.5 * s, row2, SCHEME_TEXT, 'left');
     }
-    // bottom: the name line
+    // bottom: the name line, 26 units above the lower edge (454 of 480)
     if (watched <= 0) return;
-    const mid = 454 * s;
+    const mid = H - 26 * s;
     if (!own || !tl.spectatorUpdates) {
       // another player's view, or a demo without the reports: name and health when known
       const team = tl.teamAt(watched, time);

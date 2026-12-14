@@ -5,8 +5,9 @@
 import assert from 'node:assert/strict';
 import type { DemoTimeline, PovState, RecorderHud, WeaponMenuData } from '../src/contract/types.ts';
 import { CHAN_AUTO, CHAN_STATIC, CHAN_WEAPON, loopPhase, silences, type PlannedSound } from '../src/audio/catalog.ts';
-import { radioSounds, viewModelNames, viewModelSounds, weaponMenuSounds, type AnimSequence } from '../src/audio/ownsounds.ts';
+import { commandSounds, radioSounds, spokenWords, viewModelNames, viewModelSounds, weaponMenuSounds, type AnimSequence } from '../src/audio/ownsounds.ts';
 import { listenerFor } from '../src/clips/audioplan.ts';
+import { DemoParser, type GameMsg } from '../src/demo/parser.ts';
 
 let passed = 0;
 let failed = 0;
@@ -260,6 +261,61 @@ test('listener: the recorder\'s camera is where the sound is heard from, also wh
   const watching = listenerFor(d, { mode: 'pov', slot: RECORDER }, 12);
   assert.deepEqual(watching.origin, [500, 0, 64]);
   assert.equal(watching.slot, RECORDER);
+});
+
+// ------------------------------------------------------------------ sounds by command of the server
+
+/** The parser's reading of a server command, without a demo file around it. */
+class Commands extends DemoParser {
+  constructor() { super(new Uint8Array(16)); }
+  read(text: string, time: number): GameMsg[] {
+    this.msgs.length = 0;
+    this.serverCommand(text, time);
+    return this.msgs.slice();
+  }
+}
+
+test('server commands: spk, speak and play are kept, anything else is not', () => {
+  const p = new Commands();
+  assert.deepEqual(p.read('spk "events/task_complete.wav"\n', 5), [{ t: 5, k: 'cmdsound', command: 'spk', sound: 'events/task_complete.wav' }]);
+  assert.deepEqual(p.read('speak !MRAD_GO', 1), [{ t: 1, k: 'cmdsound', command: 'spk', sound: '!MRAD_GO' }]);
+  assert.deepEqual(p.read('SPK misc/one two;play misc/win.wav "misc/second one.wav"', 2), [
+    { t: 2, k: 'cmdsound', command: 'spk', sound: 'misc/one two' },
+    { t: 2, k: 'cmdsound', command: 'play', sound: 'misc/win.wav' },
+    { t: 2, k: 'cmdsound', command: 'play', sound: 'misc/second one.wav' },
+  ]);
+  assert.deepEqual(p.read('cl_cmdrate 101;spk;mp3 play sound/x.mp3;echo spk x;say play', 3), []);
+});
+
+test('spk words: files without .wav, each in the folder of the last word that named one', () => {
+  assert.deepEqual(spokenWords('buttons/blip1.wav'), ['buttons/blip1.wav']);
+  assert.deepEqual(spokenWords('misc/HeadShot'), ['misc/headshot.wav']);
+  assert.deepEqual(spokenWords('hello world, misc/one two.'), ['vox/hello.wav', 'vox/world.wav', 'misc/one.wav', 'misc/two.wav']);
+  assert.deepEqual(spokenWords('sound/misc/x'), ['misc/x.wav']);
+  assert.deepEqual(spokenWords('  '), []);
+});
+
+test('command sounds: heard by the recorder at full volume, never cut, a sentence of several words is joined', () => {
+  const tl = { commandSounds: [
+    { time: 8, command: 'spk', sound: 'events/task_complete.wav' },
+    { time: 9, command: 'spk', sound: '!mrad_go' },
+    { time: 10, command: 'spk', sound: 'misc/one two' },
+    { time: 11, command: 'play', sound: 'misc/win' },
+    { time: 12, command: 'play', sound: 'sound/misc/win.wav' },
+    { time: 13, command: 'spk', sound: ' ' },
+  ] } as unknown as DemoTimeline;
+  const { sounds, sentences } = commandSounds(tl);
+  assert.deepEqual(sounds.map((s) => [s.time, s.sample]), [
+    [8, 'events/task_complete.wav'], [9, '!MRAD_GO'], [10, '!SPK:MISC/ONE.WAV MISC/TWO.WAV'], [11, 'misc/win.wav'], [12, 'misc/win.wav'],
+  ]);
+  assert.deepEqual(sentences.get('SPK:MISC/ONE.WAV MISC/TWO.WAV'), ['misc/one.wav', 'misc/two.wav']);
+  for (const s of sounds) {
+    assert.equal(s.volume, 1);
+    assert.equal(s.channel, CHAN_STATIC);
+    assert.equal(s.origin, null);
+    assert.ok(s.local && s.global && !s.stop);
+  }
+  assert.deepEqual(commandSounds({} as DemoTimeline).sounds, []);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
