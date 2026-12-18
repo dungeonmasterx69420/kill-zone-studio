@@ -2,7 +2,8 @@
 // (docs/DESIGN.md, "Steam sign-in"). The review itself comes with the Trainer screen.
 // Watching demos, Clips, Edit and Export never need any of this.
 import type { StudioApp } from '../app/app.ts';
-import { SteamApi, type SteamStatus } from '../app/steamapi.ts';
+import { SteamApi, type SiteStats, type SteamStatus } from '../app/steamapi.ts';
+import { aimTable } from '../trainer/sitestats.ts';
 import { findSignedInPlayer, type WhoResult } from '../trainer/who.ts';
 import { clear, errorText, h } from './dom.ts';
 import { desktop } from './updates.ts';
@@ -38,6 +39,23 @@ export async function trainerDemoState(app: StudioApp, steamId64: string, steam:
   }
 }
 
+/** What kill-zone.net gave for the demo, in one or two lines. The Trainer never needs it. */
+export function siteLines(s: SiteStats | 'reading' | { error: string }): string[] {
+  if (s === 'reading') return ['Reading kill-zone.net...'];
+  if ('error' in s) return [`kill-zone.net: ${s.error} The review works without it.`];
+  const out: string[] = [];
+  if (s.match) {
+    let t = `kill-zone.net: match ${s.match.id}`;
+    if (s.player) {
+      const aim = aimTable(s.player.page);
+      t += ` and your player page${'rows' in aim && aim.note ? ` (Aim: ${aim.note.replace(/\.$/, '').toLowerCase()})` : ''}`;
+    }
+    out.push(t + '.');
+  }
+  out.push(...s.problems);
+  return out;
+}
+
 function demoLines(s: TrainerDemoState): [string, string] {
   switch (s.kind) {
     case 'no-demo': return ['Open a demo to review it.', ''];
@@ -61,8 +79,10 @@ export function openTrainer(app: StudioApp, steam = new SteamApi()): void {
   let closed = false;
   let demo: TrainerDemoState | null = null;
   let demoFor: unknown = null;   // the timeline `demo` was worked out for
+  let site: SiteStats | 'reading' | { error: string } | null = null;
+  let siteFor: unknown = null;   // the timeline `site` was read for
   const stop = () => { closed = true; if (poll) clearTimeout(poll); poll = null; offTimeline(); };
-  const offTimeline = app.on('timeline', () => { demo = null; void refresh(); });
+  const offTimeline = app.on('timeline', () => { demo = null; site = null; void refresh(); });
 
   const line = (text: string, dim = false) => h(dim ? 'div.vg-label-dim' : 'div.vg-label', { style: 'margin:0 0 8px' }, text);
 
@@ -96,6 +116,7 @@ export function openTrainer(app: StudioApp, steam = new SteamApi()): void {
       content.append(line(text));
       if (detail) content.append(line(detail, true));
     }
+    if (site) for (const t of siteLines(site)) content.append(line(t, true));
   };
 
   const refresh = async (): Promise<void> => {
@@ -108,14 +129,30 @@ export function openTrainer(app: StudioApp, steam = new SteamApi()): void {
       demo = await trainerDemoState(app, s.steamId64, steam, () => { demo = { kind: 'asking-site' }; render(s); });
       if (closed) return;
     }
-    if (!s.steamId64) demo = null;
+    if (!s.steamId64) { demo = null; site = null; }
     render(s);
+    // kill-zone.net is read when the Trainer opens, once per demo, and only for a demo you are in
+    const tl = app.timeline;
+    if (demo?.kind === 'found' && tl && siteFor !== tl) {
+      siteFor = tl;
+      site = 'reading';
+      render(s);
+      const path = app.state.demoPath && /[\\/]/.test(app.state.demoPath) ? app.state.demoPath : null;
+      const players = [...new Set(tl.players.filter((p) => !p.isBot).flatMap((p) => [p.name, ...p.names.map((n) => n.name)]))];
+      try {
+        site = await steam.siteStats({ name: tl.info.fileName, map: tl.info.mapName, path, players, me: demo.name });
+      } catch (err) { site = { error: errorText(err) }; }
+      if (closed || siteFor !== tl) return;
+      render(s);
+    }
     if (s.waiting) poll = setTimeout(() => void refresh(), 1000);
   };
 
   const act = async (fn: () => Promise<unknown>) => {
     try { await fn(); } catch (err) { render(null, errorText(err)); return; }
     demo = null;
+    site = null;
+    siteFor = null;
     await refresh();
   };
 

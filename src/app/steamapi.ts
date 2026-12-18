@@ -1,7 +1,15 @@
 // Client for the Steam sign-in routes of the local server (server/steam.ts) and the kill-zone.net
 // lookup used for demos without Steam IDs (server/sources/killzone.ts). The page never sends the
 // SteamID anywhere: the server reads the saved one itself.
+import type { KzStatsPage } from '../trainer/sitestats.ts';
 import type { SiteLink } from '../trainer/who.ts';
+
+/** kill-zone.net for one demo (server/sources/killzone.ts KzTrainerStats). */
+export interface SiteStats {
+  match: { id: number; pageUrl: string; page: KzStatsPage; savedAt: number } | null;
+  player: { id: number; name: string; pageUrl: string; page: KzStatsPage; savedAt: number; fresh: boolean } | null;
+  problems: string[];
+}
 
 export type SignInResult = 'signed-in' | 'cancelled' | 'expired' | 'offline' | 'failed';
 export interface SteamStatus {
@@ -52,5 +60,15 @@ export class SteamApi {
     // the names the demo's players used: the server finds the match whose page lists them
     for (const n of demo.players) q.append('player', n);
     return answer(await fetch(`${this.base}/api/kz/sitelink?${q}`), 'Asking kill-zone.net');
+  }
+  /** The demo's match page and the signed-in player's own page on kill-zone.net, read when the
+   *  Trainer opens (saved pages when the site cannot be reached). `me`: the player's name in the
+   *  demo, tried first among the match's players. */
+  async siteStats(demo: { name: string; map: string; path?: string | null; players: string[]; me?: string }): Promise<SiteStats> {
+    const q = new URLSearchParams({ site: 'nyc', name: demo.name, map: demo.map });
+    if (demo.path) q.set('path', demo.path);
+    if (demo.me) q.set('me', demo.me);
+    for (const n of demo.players) q.append('player', n);
+    return answer(await fetch(`${this.base}/api/kz/trainer?${q}`), 'Reading kill-zone.net');
   }
 }

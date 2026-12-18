@@ -43,6 +43,7 @@ export const KZ_SITES: KzSite[] = [
 import { DATA_DIR, DEFAULT_DOWNLOAD_DIR } from '../paths.ts';
 import { steamId64From } from '../../src/core/steamid.ts';
 import { readAccount } from '../steam.ts';
+import { parseMatchStats, parsePlayerStats, type KzStatsPage } from '../../src/trainer/sitestats.ts';
 
 const INDEX_FILE = path.join(DATA_DIR, 'killzone-downloads.json');
 /** <pid>-<job id>.json per running download: { parts: [absolute .part paths] } */
@@ -283,28 +284,62 @@ export function demoDateStamp(name: string): string | null {
   return `20${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
 }
 
-/** A match or player page: the saved copy, or fetched from the site (same host only) and saved.
- *  Match pages are read once the match is over, and the part read from a player page (the
- *  Steam ID) does not change, so a saved copy is used as it is. */
-async function sitePage(site: KzSite, kind: 'match' | 'player', id: number): Promise<string> {
+/** A saved match or player page and when it was fetched. */
+interface SavedPage { html: string; savedAt: number; fresh: boolean }
+
+/** A match or player page: the saved copy when it is younger than `maxAgeMs`, otherwise fetched
+ *  from the site (same host only) and saved. When the site cannot be reached, an older saved copy
+ *  is used (fresh: false); with none the error is a plain sentence. Match pages never change once
+ *  the match is over, and the Steam ID on a player page does not change either: both are read
+ *  with no age limit. A player's stats change after each match: the Trainer asks for a copy at
+ *  most PLAYER_PAGE_AGE old. */
+async function savedPage(site: KzSite, kind: 'match' | 'player', id: number, maxAgeMs = Infinity): Promise<SavedPage> {
   const file = path.join(PAGE_DIR, `${site.id}-${kind}-${id}.html`);
-  try { return await fsp.readFile(file, 'utf8'); } catch { /* not saved yet */ }
-  if (siteOff()) throw new KzError(NO_CONNECTION);
-  const url = new URL(`${kind}/${id}`, site.url);
-  if (url.host !== new URL(site.url).host) throw new KzError('That page is not on the match site.');
-  let html: string;
+  let saved: SavedPage | null = null;
   try {
-    const r = await fetch(url, { headers: { 'User-Agent': 'Kill-Zone-Demo-Studio' }, redirect: 'error', signal: AbortSignal.timeout(PAGE_TIMEOUT_MS) });
-    if (!r.ok) throw new KzError(`${url.host} answered with an error (HTTP ${r.status}). Try again later.`);
-    html = await r.text();
+    const [html, st] = await Promise.all([fsp.readFile(file, 'utf8'), fsp.stat(file)]);
+    saved = { html, savedAt: st.mtimeMs, fresh: false };
+    if (Date.now() - st.mtimeMs < maxAgeMs) return { ...saved, fresh: true };
+  } catch { /* not saved yet */ }
+  try {
+    if (siteOff()) throw new KzError(NO_CONNECTION);
+    const url = new URL(`${kind}/${id}`, site.url);
+    if (url.host !== new URL(site.url).host) throw new KzError('That page is not on the match site.');
+    let html: string;
+    try {
+      const r = await fetch(url, { headers: { 'User-Agent': 'Kill-Zone-Demo-Studio' }, redirect: 'error', signal: AbortSignal.timeout(PAGE_TIMEOUT_MS) });
+      if (!r.ok) throw new KzError(`${url.host} answered with an error (HTTP ${r.status}). Try again later.`);
+      html = await r.text();
+    } catch (err) {
+      throw new KzError(plainError(err, PAGE_DIR, 'list'));
+    }
+    try {
+      await fsp.mkdir(PAGE_DIR, { recursive: true });
+      await fsp.writeFile(file, html);
+    } catch { /* used without saving */ }
+    return { html, savedAt: Date.now(), fresh: true };
   } catch (err) {
-    throw new KzError(plainError(err, PAGE_DIR, 'list'));
+    if (saved) return saved;
+    throw err;
   }
-  try {
-    await fsp.mkdir(PAGE_DIR, { recursive: true });
-    await fsp.writeFile(file, html);
-  } catch { /* used without saving */ }
-  return html;
+}
+async function sitePage(site: KzSite, kind: 'match' | 'player', id: number): Promise<string> {
+  return (await savedPage(site, kind, id)).html;
+}
+
+/** A player's stats change after every match: a saved player page older than this is fetched
+ *  again when the Trainer opens. */
+export const PLAYER_PAGE_AGE = 30 * 60_000;
+
+/** The site's player whose page shows `steamId64`, among the players of `match`. The player
+ *  named `nameHint` (the name in the demo) is tried first, so usually one page is read. */
+async function sitePlayerOf(site: KzSite, matchId: number, steamId64: string, nameHint?: string): Promise<{ players: KzMatchPlayer[]; me: KzMatchPlayer | null }> {
+  const players = parseMatchPlayers(await sitePage(site, 'match', matchId), site);
+  const order = nameHint ? [...players].sort((a, b) => Number(b.name === nameHint) - Number(a.name === nameHint)) : players;
+  for (const p of order) {
+    if (parsePlayerSteamId(await sitePage(site, 'player', p.playerId)) === steamId64) return { players, me: p };
+  }
+  return { players, me: null };
 }
 
 /** For a demo with no Steam IDs: which name the demo's match page shows for the player page of
@@ -313,13 +348,40 @@ async function sitePage(site: KzSite, kind: 'match' | 'player', id: number): Pro
 export async function siteLinkFor(siteId: string, demo: KzDemoRef, steamId64: string): Promise<{ link: KzSiteLink | null; reason: string }> {
   const site = siteById(siteId);
   const match = await matchOfDemo(siteId, demo);
-  if (!match) return { link: null, reason: `kill-zone.net lists no match that is clearly this demo's (same map and at least ${MATCH_NAMES} of its player names, among the matches its stats page lists).` };
-  const players = parseMatchPlayers(await sitePage(site, 'match', match.id), site);
-  for (const p of players) {
-    const id = parsePlayerSteamId(await sitePage(site, 'player', p.playerId));
-    if (id === steamId64) return { link: { site: site.id, match: match.id, pageUrl: match.pageUrl, name: p.name }, reason: '' };
-  }
+  if (!match) return { link: null, reason: noMatchReason() };
+  const { players, me } = await sitePlayerOf(site, match.id, steamId64);
+  if (me) return { link: { site: site.id, match: match.id, pageUrl: match.pageUrl, name: me.name }, reason: '' };
   return { link: null, reason: `Your Steam account is not among the ${players.length} players kill-zone.net lists for match ${match.id}.` };
+}
+const noMatchReason = () => `kill-zone.net lists no match that is clearly this demo's (same map and at least ${MATCH_NAMES} of its player names, among the matches its stats page lists).`;
+
+/** What the Trainer shows from kill-zone.net for one demo. */
+export interface KzTrainerStats {
+  match: { id: number; pageUrl: string; page: KzStatsPage; savedAt: number } | null;
+  player: { id: number; name: string; pageUrl: string; page: KzStatsPage; savedAt: number; fresh: boolean } | null;
+  /** Why something is missing, as plain sentences. The Trainer works without any of it. */
+  problems: string[];
+}
+
+/** The match page of a demo and the signed-in player's own page, read when the Trainer opens.
+ *  Never throws: a site that cannot be reached is a sentence in `problems`. */
+export async function trainerStats(siteId: string, demo: KzDemoRef, steamId64: string, nameHint?: string): Promise<KzTrainerStats> {
+  const out: KzTrainerStats = { match: null, player: null, problems: [] };
+  const site = siteById(siteId);
+  try {
+    const match = await matchOfDemo(siteId, demo);
+    if (!match) { out.problems.push(noMatchReason()); return out; }
+    const m = await savedPage(site, 'match', match.id);
+    out.match = { id: match.id, pageUrl: match.pageUrl, page: parseMatchStats(m.html), savedAt: m.savedAt };
+    const { me } = await sitePlayerOf(site, match.id, steamId64, nameHint);
+    if (!me) { out.problems.push(`kill-zone.net does not list your Steam account in match ${match.id}.`); return out; }
+    const p = await savedPage(site, 'player', me.playerId, PLAYER_PAGE_AGE);
+    out.player = { id: me.playerId, name: me.name, pageUrl: me.pageUrl, page: parsePlayerStats(p.html), savedAt: p.savedAt, fresh: p.fresh };
+    if (!p.fresh) out.problems.push(`kill-zone.net could not be reached, so your player page is the copy saved on ${new Date(p.savedAt).toISOString().slice(0, 16).replace('T', ' ')} UTC.`);
+  } catch (err) {
+    out.problems.push(plainError(err, PAGE_DIR, 'list'));
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ zip
@@ -663,7 +725,8 @@ function json(res: ServerResponse, code: number, body: unknown) {
 
 /** GET /api/kz/sites, GET /api/kz/matches?site=nyc[&refresh=1], POST /api/kz/download?site=nyc&id=12,
  *  GET /api/kz/job?id=, POST /api/kz/cancel?id=,
- *  GET /api/kz/sitelink?site=nyc&name=<demo file name>&map=<map>&player=<name>...[&path=<demo path>] */
+ *  GET /api/kz/sitelink?site=nyc&name=<demo file name>&map=<map>&player=<name>...[&path=<demo path>],
+ *  GET /api/kz/trainer?site=nyc&name=&map=&player=...[&path=][&me=<name in the demo>] */
 export async function killzoneRoutes(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
   if (!url.pathname.startsWith('/api/kz/')) return false;
   try {
@@ -692,6 +755,17 @@ export async function killzoneRoutes(req: IncomingMessage, res: ServerResponse, 
         const map = url.searchParams.get('map') ?? '';
         if (!name || !map) { json(res, 400, { error: 'name and map are needed' }); return true; }
         json(res, 200, await siteLinkFor(site, { path: url.searchParams.get('path') ?? undefined, name, map, players: url.searchParams.getAll('player').slice(0, 64) }, steamId64));
+        return true;
+      }
+      case '/api/kz/trainer': {
+        // the match page and the signed-in player's page, read when the Trainer opens
+        const steamId64 = await readAccount();
+        if (!steamId64) { json(res, 409, { error: 'Sign in with Steam first.' }); return true; }
+        const name = url.searchParams.get('name') ?? '';
+        const map = url.searchParams.get('map') ?? '';
+        if (!name || !map) { json(res, 400, { error: 'name and map are needed' }); return true; }
+        const demo = { path: url.searchParams.get('path') ?? undefined, name, map, players: url.searchParams.getAll('player').slice(0, 64) };
+        json(res, 200, await trainerStats(site, demo, steamId64, url.searchParams.get('me') ?? undefined));
         return true;
       }
       case '/api/kz/job': {

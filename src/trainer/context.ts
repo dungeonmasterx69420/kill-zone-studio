@@ -4,7 +4,7 @@
 // timeline and, when given, the map's line traces: no DOM, no Three.js, runs in Node and workers.
 import type { DemoTimeline, KillEvent, PlayerInfo, PlayerState, RoundInfo, ScreenFadeEvent, Snapshot, Team, Vec3 } from '../contract/types.ts';
 import { angleBetween, anglesTo, angleVectors, wrapDegrees } from '../core/angles.ts';
-import { SmokeIndex } from '../demo/smoke.ts';
+import { SMOKE_LIFE, SmokeIndex } from '../demo/smoke.ts';
 import { isLiveRound } from '../app/nav.ts';
 import { bulletWorld, type BulletMap } from '../render/bulletworld.ts';
 import { FlashBlind } from '../render/flashblind.ts';
@@ -509,10 +509,19 @@ export class TrainerContext {
         out.push({ kind, time: e.time, origin: e.origin, owner: this.ownerAt(e.time, e.origin, Number(e.data?.entity ?? 0), kind), thrown: null });
       }
     }
+    // one smoke grenade sends several first puffs and can make several clouds: one grenade per
+    // grenade entity (or, without one, per place and smoke lifetime)
+    const smokes: { g: Grenade; entity: number | null }[] = [];
     for (const c of this.smoke.clouds) {
       if (!inLive(c.start)) continue;
       const o = c.anchors[0].o;
-      out.push({ kind: 'smokegrenade', time: c.start, origin: o, owner: this.ownerAt(c.start, o, 0, 'smokegrenade'), thrown: null });
+      const ent = this.grenadeEntityAt(c.start, o, 0, 'smokegrenade');
+      const same = smokes.find((k) => c.start - k.g.time < SMOKE_LIFE
+        && (ent && k.entity !== null ? k.entity === ent.index : this.dist(k.g.origin, o) < 150));
+      if (same) continue;
+      const g: Grenade = { kind: 'smokegrenade', time: c.start, origin: o, owner: ent?.owner ?? null, thrown: null };
+      smokes.push({ g, entity: ent?.index ?? null });
+      out.push(g);
     }
     out.sort((a, b) => a.time - b.time);
     // the thrower's throw animation: the last throw of that kind before it went off
@@ -533,11 +542,16 @@ export class TrainerContext {
   }
 
   private ownerAt(t: number, origin: Vec3, entity: number, kind: string): number | null {
+    return this.grenadeEntityAt(t, origin, entity, kind)?.owner ?? null;
+  }
+
+  /** The grenade entity just before it went off, and the player who threw it. */
+  private grenadeEntityAt(t: number, origin: Vec3, entity: number, kind: string): { index: number; owner: number } | null {
     for (const dt of [0.02, 0.06, 0.12]) {
       const ents = this.tl.sample(t - dt).entities;
       const g = ents.find((e) => entity > 0 && e.index === entity && GRENADE_MODEL.test(e.model))
         ?? ents.find((e) => e.model.includes(kind) && this.dist(e.origin, origin) < 120);
-      if (g && g.owner >= 1 && g.owner <= this.tl.info.maxClients) return g.owner;
+      if (g && g.owner >= 1 && g.owner <= this.tl.info.maxClients) return { index: g.index, owner: g.owner };
     }
     return null;
   }

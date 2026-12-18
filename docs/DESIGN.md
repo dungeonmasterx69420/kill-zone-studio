@@ -909,6 +909,7 @@ commands are left out.
 | GET | `/api/kz/job?id=` | | `KzJob` (`downloading`, `unpacking`, `done` with `file`, `error` with a plain sentence) |
 | POST | `/api/kz/cancel?id=` | JSON `{}` | `KzJob` once the download has stopped and its `.part` files are deleted (`error` "Stopped."); a finished job stays as it is; 404 for an unknown job |
 | GET | `/api/kz/sitelink?site=nyc&name=&map=&player=...[&path=]` | | `{ link, reason }`: for a demo with no Steam IDs, the name kill-zone.net shows for the signed-in account in the demo's match (see "Steam sign-in"); 409 when nobody is signed in |
+| GET | `/api/kz/trainer?site=nyc&name=&map=&player=...[&path=][&me=]` | | `{ match, player, problems }`: the demo's match page and the signed-in player's own page, read into sections (see "kill-zone.net stats"); 409 when nobody is signed in |
 | GET | `/api/steam` | | `{ steamId64, steamId, waiting, result }`: the signed-in account (or null), a sign-in waiting, how the last one ended |
 | POST | `/api/steam/signin` | JSON `{}` | `{ url, expires }`: the Steam address to open in the player's browser |
 | POST | `/api/steam/cancel` / `/api/steam/signout` | JSON `{}` | the status; stops the waiting sign-in / deletes the saved account |
@@ -996,6 +997,47 @@ program: the server reads the saved one and compares it with the pages.
 
 One person can have several Steam accounts (kill-zone.net lists them as different players); the
 Trainer opens the demos of the account signed in.
+
+## kill-zone.net stats (`src/trainer/sitestats.ts`, `src/trainer/sitecompare.ts`, `server/sources/killzone.ts`)
+
+The site has no JSON feed: the Trainer reads its HTML pages. It never needs them: a review works
+with no connection and with no page at all.
+
+- Match page `/stats/match/<id>`: the scoreboard (the tables before the first heading, one per
+  team) and the sections Sides, Rounds, Damage, Duels, Weapons, Utility, Economy, Bomb and Misc.
+- Player page `/stats/player/<id>`: the summary cards (with their hover text, such as "321 kills,
+  448 deaths"), and sections such as Aim, Duels, Utility and Misc. The Aim table has Avg, N (the
+  samples behind the average), Pct (the share of ranked players with a worse value, so higher is
+  better) and Trend (a small chart, read as its points from 0 to 1). The note under the heading
+  ("Average of the last 20 analyzed matches.") is shown with it.
+
+Reading rules: sections are found by their heading text and columns by their header text, never
+by position. Each section is read on its own: one the site dropped, or one without a table, is
+named in `problems` and the rest still read. A cell keeps its text as shown and the numbers in it
+(`"2 (12%)"` gives 2 and 12); `"-"` or an empty cell is no data, never zero. The hover text of
+headers and first cells (the site's own definitions) is kept.
+
+When it reads: only when the Trainer opens, and only for a demo the signed-in player is in
+(`GET /api/kz/trainer`). The demo's match comes from the download index, or from the match list
+by map and player names (see "Steam sign-in"); the signed-in player's site page is the one whose
+header shows their SteamID (the player with their demo name is tried first). Pages are saved in
+`<data>/kz-pages/`. A match page is read once, as it does not change after the match. A player
+page is read again when the saved copy is older than 30 minutes; when the site cannot be reached
+the saved copy is used and the Trainer says from when. With `KZDS_KZ_OFFLINE=1` only saved pages
+are used. Requests go only to the site's own host, time out after 20 s, and fail as plain
+sentences.
+
+The demo next to the site (`compareWithSite`): only counts both define the same way are listed:
+kills, deaths, headshot kills, untraded deaths, deaths traded, flashbangs, HE and smoke grenades
+thrown, died reloading, died holding a grenade. A round's counts run until the next round starts,
+since the game and the site also count kills after a round was won. Each side keeps its own number
+and source (`kill-zone.net, <section>, "<column>"`); they are never averaged or mixed into one.
+When they differ both are shown. On a real match the two agreed on 70 of the 72 counts that had
+data on both sides.
+
+Test pages: `test/fixtures/killzone/` holds real match and player pages with made-up player names
+and Steam IDs, a copy without the Duels section, and copies with columns moved, a column added
+and a section without a table.
 
 ## The CS 1.6 look
 
