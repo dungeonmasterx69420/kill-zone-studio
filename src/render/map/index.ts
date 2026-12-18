@@ -5,6 +5,8 @@
 //   every frame: map.setTime(opts.time); map.sky?.position.copy(camera.position);
 //
 // Coordinates are GoldSrc units, Z up. Colours are display space (see materials.ts).
+import { entityRender, isHiddenBrushClass, NON_SOLID_CLASSES } from './brushclass.ts';
+export { entityRender, isHiddenBrushClass } from './brushclass.ts';
 import * as THREE from 'three';
 import type { MapModel } from '../../contract/modules.ts';
 import type { Vec3 } from '../../contract/types.ts';
@@ -61,20 +63,6 @@ export interface MapStats {
   skyMissing: string[];
   animatedSequences: number;
 }
-
-/** Brush entities the game never draws (or draws with render amount 0). createBrushModel returns null. */
-export function isHiddenBrushClass(cls: string): boolean {
-  if (cls.startsWith('trigger_') || cls.startsWith('env_') || cls.startsWith('game_') || cls.startsWith('info_')) return true;
-  return HIDDEN_CLASSES.has(cls);
-}
-const HIDDEN_CLASSES = new Set([
-  'func_buyzone', 'func_bomb_target', 'func_hostage_rescue', 'func_escapezone', 'func_vip_safetyzone',
-  'func_ladder', 'func_friction', 'func_mortar_field', 'func_monsterclip', 'func_grencatch',
-  'func_weaponcheck', 'func_traincontrols', 'func_clip', 'func_nobuild', 'func_noclip',
-]);
-
-/** Drawn brush entities that bullets and players pass through. */
-const NON_SOLID_CLASSES = new Set(['func_illusionary', 'func_water', 'func_rain', 'func_snow']);
 
 const NORMAL_RENDER = { mode: 0, amt: 255, color: [255, 255, 255] as Vec3 };
 
@@ -377,14 +365,6 @@ export class BspMap implements MapModel {
     }
     this.world.clear();
   }
-}
-
-/** rendermode / renderamt / rendercolor keys of an entity lump entry. */
-export function entityRender(e: Record<string, string>): { mode: number; amt: number; color: Vec3 } {
-  const mode = parseInt(e.rendermode ?? '0', 10) || 0;
-  const amt = parseFloat(e.renderamt ?? '0') || 0;
-  const c = (e.rendercolor ?? '0 0 0').trim().split(/\s+/).map((x) => parseFloat(x) || 0);
-  return { mode, amt, color: [c[0] ?? 0, c[1] ?? 0, c[2] ?? 0] };
 }
 
 function normalizeMapName(name: string): string {

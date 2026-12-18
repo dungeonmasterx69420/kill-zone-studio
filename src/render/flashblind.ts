@@ -9,20 +9,27 @@
 // strength * 1.75. A second flash while still blind adds to the hold and keeps the longer clearing
 // time. The server rolls the height of the point it checks (0.5 to 1.1 of the eye height); 0.8 is
 // used here, so a flash that only just reaches around a corner can differ from what the player saw.
-import type { DemoTimeline, ScreenFadeEvent, Vec3 } from '../contract/types.ts';
-import { angleVectors } from '../core/goldsrc.ts';
-import type { ShotSim } from './shotsim.ts';
+import type { DemoTimeline, ScreenFadeEvent, Snapshot, Vec3 } from '../contract/types.ts';
+import { angleVectors } from '../core/angles.ts';
+import type { BulletWorld } from './bullets.ts';
+
+/** What the flash needs to trace through: the timeline and the world at a moment (ShotSim, or
+ *  bulletWorld from ./bulletworld.ts in plain Node). */
+export interface FlashWorld {
+  readonly tl: DemoTimeline;
+  world(snap: Snapshot, skip: number): Pick<BulletWorld, 'trace'>;
+}
 
 const RADIUS = 1500;
 const DAMAGE = 4;
 
 export class FlashBlind {
   private tl: DemoTimeline;
-  private sim: ShotSim;
+  private sim: FlashWorld;
   private flashes: { time: number; origin: Vec3 }[];
   private cache = new Map<number, ScreenFadeEvent[]>();
 
-  constructor(sim: ShotSim) {
+  constructor(sim: FlashWorld) {
     this.sim = sim;
     this.tl = sim.tl;
     this.flashes = sim.tl.effects.filter((e) => e.type === 'flashbang').map((e) => ({ time: e.time, origin: e.origin }));

@@ -4,7 +4,7 @@
 // while the weapon has penetrations left. The texture it hits decides the colour of the puff,
 // whether sparks fly and how much power is left. Pure: the same shot always gives the same result.
 import type { Vec3 } from '../contract/types.ts';
-import { angleVectors } from '../core/goldsrc.ts';
+import { angleVectors } from '../core/angles.ts';
 
 /** Bullet kinds of the game: how far into a wall the bullet restarts and how far it still penetrates. */
 const AMMO: Record<string, { power: number; reach: number }> = {
