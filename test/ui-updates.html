@@ -2,15 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Kill-Zone Demo Studio UI test (update while exporting)</title>
+    <title>Kill-Zone Demo Studio UI test (updates in Settings)</title>
   </head>
   <body>
     <div id="app"></div>
     <!-- The real app with a made-up desktop bridge (window.kzds) and the made-up demo of
-         test/ui-mock.ts. Version 9.9.9 "finishes downloading" while a held export runs (its
-         exportBegin waits until the test lets it fail): the question waits for the export, "Restart
-         now" while another export runs does not restart and asks again after it, and the restart
-         comes after the reels are written. The same for Settings, "Restart and update".
+         test/ui-mock.ts. The start-up splash asks about new versions, so inside the program nothing
+         pops up: version 9.9.9 "finishes downloading" and no question appears. Settings shows
+         "Download update" for a version that is out, "Restart and update" once it is downloaded
+         (refused while a held export runs, its exportBegin waits until the test lets it fail; the
+         restart comes after the reels are written) and the splash switch.
          Nothing is installed (installUpdate only counts), nothing is saved (PUT /api/config is
          refused) and the kill-zone routes answer empty lists. Open with ?mute=1; ?selftest=1 writes
          the results as JSON into <pre id="result">. -->
@@ -30,14 +31,17 @@
       const now = () => Math.round(performance.now());
       const listeners = new Set();
       let status = { state: 'idle', current: '1.0.0' };
-      const bridge = { log, installs: 0 };
+      const bridge = { log, installs: 0, downloads: 0, splash: true };
       window.__bridge = bridge;
       window.kzds = {
         version: '1.0.0',
         pickFolder: async () => null,
         pickFile: async () => null,
         checkForUpdates: async () => {},
+        downloadUpdate: () => { bridge.downloads++; },
         installUpdate: () => { bridge.installs++; log.push(['install', now()]); },
+        getSplash: async () => bridge.splash,
+        setSplash: (on) => { bridge.splash = on; },
         getUpdateStatus: async () => ({ ...status }),
         onUpdate: (cb) => { listeners.add(cb); return () => listeners.delete(cb); },
         openExternal: () => {},
@@ -88,33 +92,26 @@
               .then(() => log.push(['saved', now()]));
           });
 
-          // 1. the update is ready while an export runs: no question until it ends
-          const ex1 = holdExport();
-          res.exportRunning = exporter.exportRunning();
+          // 1. a downloaded update asks nothing inside the program
           emit({ state: 'ready', current: '1.0.0', version: '9.9.9', notes: 'Test notes.' });
           await sleep(2500);
-          res.askedDuringExport = boxes('Update ready').length;
-          res.ex1 = await ex1.end();
-          res.askedAfterExport = await until(() => boxes('Update ready').length === 1, 4000);
-          res.questionText = boxes('Update ready')[0]?.querySelector('.vg-frame-body .vg-label')?.textContent ?? null;
+          res.noQuestion = boxes('Update ready').length === 0;
+          emit({ state: 'available', current: '1.0.0', version: '9.9.9' });
 
-          // 2. an export starts while the question is open: "Restart now" does not restart, asks again after it
-          const ex2 = holdExport();
-          press(boxes('Update ready')[0], 'Restart now');
-          await sleep(2500);
-          res.installsDuringExport2 = bridge.installs;
-          res.askedDuringExport2 = boxes('Update ready').length;
-          res.ex2 = await ex2.end();
-          res.askedAgain = await until(() => boxes('Update ready').length === 1, 4000);
-          press(boxes('Update ready')[0], 'Restart now');
-          res.installed = await until(() => bridge.installs === 1, 20000);
-          // in the order they happened (a restart that did not wait would log "install" before "saved")
-          const i = (k) => log.findIndex((e) => e[0] === k);
-          res.flushThenSavedThenInstall = i('flush') >= 0 && i('flush') < i('saved') && i('saved') < i('install');
-
-          // 3. Settings, "Restart and update"
+          // 2. Settings: "Download update" for a version that is out, and the splash switch
           [...document.querySelectorAll('.studio-top button')].find((x) => x.textContent === 'Settings...')?.click();
           res.settingsOpen = await until(() => boxes('Settings').length === 1);
+          const btn = (label) => [...(boxes('Settings')[0]?.querySelectorAll('button') ?? [])].find((x) => x.textContent === label);
+          res.downloadButtonShown = await until(() => !!btn('Download update') && !btn('Download update').hidden);
+          btn('Download update')?.click();
+          res.downloadAsked = bridge.downloads === 1;
+          const splashBox = [...(boxes('Settings')[0]?.querySelectorAll('label.vg-check') ?? [])].find((x) => x.textContent === 'Show the splash at start')?.querySelector('input');
+          res.splashSwitchOn = await until(() => splashBox?.checked === true);
+          splashBox?.click();
+          res.splashTurnedOff = bridge.splash === false;
+          emit({ state: 'ready', current: '1.0.0', version: '9.9.9' });
+
+          // 3. Settings, "Restart and update"
           const restartBtn = () => [...(boxes('Settings')[0]?.querySelectorAll('button') ?? [])].find((x) => x.textContent === 'Restart and update');
           res.restartButtonShown = await until(() => !!restartBtn() && !restartBtn().hidden);
           const ex3 = holdExport();
@@ -126,7 +123,9 @@
           res.ex3 = await ex3.end();
           await until(() => !restartBtn()?.disabled);
           restartBtn()?.click();
-          res.installedFromSettings = await until(() => bridge.installs === 2, 20000);
+          res.installedFromSettings = await until(() => bridge.installs === 1, 20000);
+          const i = (k) => log.findIndex((e) => e[0] === k);
+          res.flushThenSavedThenInstall = i('flush') >= 0 && i('flush') < i('saved') && i('saved') < i('install');
           press(boxes('Settings')[0], 'Cancel');
           res.exportRunningAtEnd = exporter.exportRunning();
         } catch (err) {

@@ -10,6 +10,8 @@ without any connection, using the game files of your own Counter-Strike 1.6 inst
 kill-zone.net tab also lists the public pug matches of the kill-zone.net stats site and downloads
 their HLTV demos for you.
 
+<p align="center"><img src="docs/screenshots/splash.png" width="480" height="300" alt="Start-up splash: a camcorder screen with a blinking REC light, a tape counter, the Kill-Zone Studio title, a made-up loading line and a filling bar"></p>
+
 ![Clips screen: an HLTV demo of de_inferno with a 4K clip picked, its start and end on the timeline under the view, and four clips kept for the movie](docs/screenshots/clips-screen.png)
 
 ![Edit screen: the four kept clips on the movie timeline, with x-ray, slow motion, camera, HUD and field of view ranges on the effect lanes and a transition between each pair](docs/screenshots/edit-screen.png)
@@ -60,8 +62,9 @@ Download the latest version from the
 [Releases page](https://github.com/dungeonmasterx69420/kill-zone-studio/releases/latest):
 
 - **Installer** (recommended): `Kill-Zone-Demo-Studio-Setup-<version>.exe`. Installs for your
-  Windows user only (no admin prompt), adds Start menu and desktop shortcuts, and updates itself
-  from this repository's Releases.
+  Windows user only (no admin prompt), adds Start menu and desktop shortcuts, and checks this
+  repository's Releases for a new version while its start-up splash plays. If there is one, it asks
+  whether to update now or later; Settings can update any time.
 - **Portable**: `Kill-Zone-Demo-Studio-<version>-portable.zip`. Unzip anywhere and run
   `Kill-Zone Demo Studio.exe`. It does not update itself; download new versions from the Releases
   page.

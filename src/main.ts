@@ -14,7 +14,6 @@ import { errorText, h } from './ui/dom.ts';
 import { loadMarlett, menuBackground } from './ui/gameres.ts';
 import { MainWindow } from './ui/mainwindow.ts';
 import { openSettings } from './ui/settings.ts';
-import { watchForUpdates } from './ui/updates.ts';
 import { messageBox } from './ui/widgets.ts';
 
 async function boot(): Promise<void> {
@@ -69,7 +68,6 @@ async function boot(): Promise<void> {
   });
   root.replaceChildren(win.el);
   app.start();
-  watchForUpdates();
 
   // the game's main menu picture behind the empty view
   menuBackground(fs).then((url) => win.view.setBackground(url), () => {});

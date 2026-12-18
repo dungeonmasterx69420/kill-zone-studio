@@ -1,13 +1,14 @@
 // Kill-Zone Demo Studio, the installed program (Electron main process).
 // It runs the same local API as the development server on 127.0.0.1 at a free port, serves the
-// built app from dist/, opens one window, and keeps the program up to date from GitHub Releases.
+// built app from dist/, opens one window, and keeps the program up to date from GitHub Releases:
+// the start-up splash (electron/splash/) checks for a new version and asks whether to install it.
 // The window shows the page at a fixed address (http://kzds.localhost/) whose requests are passed to
 // that server, so the page's saved choices (localStorage, kept per address) survive a restart.
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, shell } from 'electron';
 import electronUpdater from 'electron-updater';
 import http from 'node:http';
 import path from 'node:path';
-import { promises as fsp, createReadStream, appendFile, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { promises as fsp, createReadStream, appendFile, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { AddressInfo } from 'node:net';
@@ -164,7 +165,7 @@ function forwardToServer(req: Request): Promise<Response> {
 
 // ------------------------------------------------------------------ updates
 
-type UpdateState = 'idle' | 'checking' | 'none' | 'downloading' | 'ready' | 'error' | 'dev' | 'portable';
+type UpdateState = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'error' | 'dev' | 'portable';
 
 /** The portable zip has no uninstaller next to the program; the installer puts one there. Updates
  *  install with the installer, so a portable copy only says where new versions are. */
@@ -178,11 +179,11 @@ const update: { state: UpdateState; current: string; version?: string; percent?:
   state: UPDATES ? 'idle' : PORTABLE ? 'portable' : 'dev',
   current: app.getVersion(),
 };
-if (!UPDATES) {
-  // nothing may download or install an update outside the installed program (test runs included)
-  autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = false;
-}
+// An update downloads only when the player says so (the splash's UPDATE NOW, or Settings) and
+// installs only with a restart they asked for. Outside the installed program (test runs included)
+// nothing downloads or installs at all.
+autoUpdater.autoDownload = false;
+autoUpdater.autoInstallOnAppQuit = false;
 
 function sendUpdate() {
   win?.webContents.send('kzds:update', { ...update });
@@ -196,38 +197,60 @@ function logUpdate(level: string, msg: unknown) {
 }
 
 function checkForUpdates() {
-  // a downloaded update installs when the program closes; checking again would hide "Restart and update"
-  if (update.state === 'ready') { sendUpdate(); return; }
+  // checking again would hide "Restart and update" or a download under way
+  if (update.state === 'ready' || update.state === 'downloading') { sendUpdate(); return; }
   autoUpdater.checkForUpdates().catch(() => { /* reported through 'error' */ });
+}
+
+/** Downloads the update that the last check found (the splash's UPDATE NOW or Settings). */
+function downloadUpdate() {
+  if (!UPDATES || update.state !== 'available') return;
+  update.state = 'downloading'; update.percent = 0; sendUpdate();
+  autoUpdater.downloadUpdate().catch(() => { /* reported through 'error' */ });
 }
 
 function setupUpdates() {
   if (!UPDATES) return;
   try { if (statSync(UPDATE_LOG).size > 256 * 1024) writeFileSync(UPDATE_LOG, ''); } catch { /* no log yet */ }
   autoUpdater.logger = { info: (m: unknown) => logUpdate('info', m), warn: (m: unknown) => logUpdate('warn', m), error: (m: unknown) => logUpdate('error', m) };
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
   const ready = () => update.state === 'ready';
   autoUpdater.on('checking-for-update', () => { if (ready()) return; update.state = 'checking'; sendUpdate(); });
-  autoUpdater.on('update-not-available', () => { if (ready()) return; update.state = 'none'; sendUpdate(); });
+  autoUpdater.on('update-not-available', () => { if (ready()) return; update.state = 'none'; sendUpdate(); splashCheckResult('none'); });
   autoUpdater.on('update-available', (info) => {
     if (ready()) return;
-    update.state = 'downloading'; update.version = info.version; update.percent = 0; update.notes = notesText(info.releaseNotes); sendUpdate();
+    update.state = 'available'; update.version = info.version; update.notes = notesText(info.releaseNotes); update.error = undefined; sendUpdate();
+    splashCheckResult('found', info.version);
   });
-  autoUpdater.on('download-progress', (p) => { if (ready()) return; update.state = 'downloading'; update.percent = p.percent; sendUpdate(); });
+  autoUpdater.on('download-progress', (p) => {
+    if (ready()) return;
+    update.state = 'downloading'; update.percent = p.percent; sendUpdate();
+    splashSend({ kind: 'progress', percent: p.percent });
+  });
   autoUpdater.on('update-downloaded', (info) => {
     update.state = 'ready'; update.version = info.version; update.notes = notesText(info.releaseNotes) ?? update.notes; update.error = undefined; sendUpdate();
+    if (splashUpdating) installFromSplash();
   });
   autoUpdater.on('error', (err) => {
     logUpdate('error', err);
     if (ready()) return;
+    if (update.state === 'downloading') {
+      // the download failed: the update is still there to get
+      update.state = 'available';
+      update.error = undefined;
+      sendUpdate();
+      if (splashUpdating) { splashUpdating = false; splashSend({ kind: 'failed' }); }
+      return;
+    }
     const p = updateProblem(err);
     update.state = p.state;
     update.error = p.state === 'error' ? p.text : undefined;
     sendUpdate();
+    splashCheckResult('none');
   });
-  setTimeout(checkForUpdates, 3000);
-  setInterval(checkForUpdates, 4 * 60 * 60 * 1000); // and every 4 hours while it stays open
+  // the splash makes the first check itself; without it the check comes a little after the start
+  if (!splash) setTimeout(checkForUpdates, 3000);
+  // and every 4 hours while it stays open; that only changes the line in Settings
+  setInterval(checkForUpdates, 4 * 60 * 60 * 1000);
 }
 
 function notesText(n: unknown): string | undefined {
@@ -256,6 +279,143 @@ async function confirmStopExports(action: 'quit' | 'update'): Promise<boolean> {
   });
   return r.response === 1;
 }
+
+// ------------------------------------------------------------------ start-up splash
+
+/** Whether the splash shows at the start (Settings can turn it off). */
+const SPLASH_FILE = path.join(app.getPath('userData'), 'splash.json');
+function splashEnabled(): boolean {
+  try { return (JSON.parse(readFileSync(SPLASH_FILE, 'utf8')) as { enabled?: boolean }).enabled !== false; } catch { return true; }
+}
+function setSplashEnabled(on: boolean) {
+  try { writeFileSync(SPLASH_FILE, JSON.stringify({ enabled: on })); } catch { /* the next start shows it */ }
+}
+
+/** Longest wait for GitHub's answer before the program opens without it. */
+const SPLASH_CHECK_MS = 3000;
+/** Development runs only (npm run app): KZDS_SPLASH_TEST=found plays a made-up update (9.9.9) whose
+ *  first download fails, so every screen of the splash can be seen without a real release. */
+const SPLASH_TEST = !app.isPackaged && process.env.KZDS_SPLASH_TEST === 'found';
+
+let splash: BrowserWindow | null = null;
+let splashChecking = false;
+/** The player chose UPDATE NOW (or RETRY) and the download runs. */
+let splashUpdating = false;
+let pageReady = false;
+const splashQueue: unknown[] = [];
+let splashListening = false;
+
+function splashSend(m: unknown) {
+  if (!splash || splash.isDestroyed()) return;
+  if (splashListening) splash.webContents.send('kzds:splash', m);
+  else splashQueue.push(m);
+}
+
+function openSplash() {
+  const s = new BrowserWindow({
+    width: 480,
+    height: 300,
+    useContentSize: true,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    center: true,
+    show: false,
+    backgroundColor: '#08090a',
+    title: APP_NAME,
+    icon: ICON,
+    webPreferences: {
+      preload: path.join(APP_ROOT, 'electron', 'splash', 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  splash = s;
+  s.once('ready-to-show', () => s.show());
+  s.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  s.webContents.on('will-navigate', (ev) => ev.preventDefault());
+  // the download cannot be stopped once the player said yes
+  s.on('close', (ev) => { if (splashUpdating) ev.preventDefault(); });
+  // whatever ends the splash (done, closed, broken page), the program opens
+  s.webContents.on('did-fail-load', () => s.destroy());
+  s.webContents.on('render-process-gone', () => { if (!s.isDestroyed()) s.destroy(); });
+  s.on('closed', () => {
+    if (splash === s) splash = null;
+    splashChecking = false;
+    showMain();
+  });
+  splashSend({ kind: 'version', current: app.getVersion() });
+  void s.loadFile(path.join(APP_ROOT, 'electron', 'splash', 'index.html'));
+}
+
+/** The first update check, while the splash plays. No answer in time counts as up to date. */
+function splashCheck() {
+  if (!splash) return;
+  splashChecking = true;
+  if (SPLASH_TEST) { setTimeout(() => splashCheckResult('found', '9.9.9'), 900); return; }
+  if (!UPDATES) { splashCheckResult('none'); return; }
+  setTimeout(() => splashCheckResult('none'), SPLASH_CHECK_MS);
+  checkForUpdates();
+}
+
+function splashCheckResult(result: 'none' | 'found', version?: string) {
+  if (!splashChecking) return;
+  splashChecking = false;
+  splashSend({ kind: 'check', result, version });
+}
+
+let splashTestTries = 0;
+function splashChoice(answer: string) {
+  if (answer !== 'update' && answer !== 'retry') return; // LATER: nothing downloads
+  splashUpdating = true;
+  if (SPLASH_TEST) {
+    // the made-up download: fails halfway the first time, then finishes
+    const fail = splashTestTries++ === 0;
+    let p = 0;
+    const t = setInterval(() => {
+      p += 7;
+      if (fail && p > 45) { clearInterval(t); splashUpdating = false; splashSend({ kind: 'failed' }); return; }
+      if (p >= 100) { clearInterval(t); splashSend({ kind: 'installing' }); setTimeout(() => { splashUpdating = false; splash?.close(); }, 1200); return; }
+      splashSend({ kind: 'progress', percent: p });
+    }, 120);
+    return;
+  }
+  if (update.state === 'ready') { installFromSplash(); return; }
+  downloadUpdate();
+  if (update.state !== 'downloading') { splashUpdating = false; splashSend({ kind: 'failed' }); }
+}
+
+/** The update the splash downloaded is there: close and install it (the program starts again). */
+function installFromSplash() {
+  splashSend({ kind: 'installing' });
+  allowQuit = true;
+  setTimeout(() => autoUpdater.quitAndInstall(false, true), 800);
+}
+
+/** Shows the main window once its page is ready and the splash has gone. */
+function showMain() {
+  if (!win || win.isDestroyed() || win.isVisible() || !pageReady || splash || SMOKE) return;
+  win.maximize();
+  win.show();
+}
+
+ipcMain.on('kzds:splashListening', (ev) => {
+  if (!splash || ev.sender !== splash.webContents) return;
+  splashListening = true;
+  for (const m of splashQueue.splice(0)) splash.webContents.send('kzds:splash', m);
+});
+ipcMain.on('kzds:splashChoice', (ev, answer: string) => { if (splash && ev.sender === splash.webContents) splashChoice(answer); });
+ipcMain.on('kzds:splashDone', (ev) => {
+  if (!splash || ev.sender !== splash.webContents) return;
+  const s = splash;
+  splash = null;
+  showMain(); // first, so the screen never goes empty between the two windows
+  s.destroy();
+});
 
 // ------------------------------------------------------------------ window
 
@@ -288,7 +448,11 @@ function createWindow() {
     // the local server (for requests from the test) and the page address
     w.webContents.once('did-finish-load', () => process.stdout.write(`KZDS_SMOKE_READY ${serverUrl}?mute=1 page=${PAGE_URL}?mute=1\n`));
   } else if (SMOKE) smokeTest(w);
-  else w.once('ready-to-show', () => { w.maximize(); w.show(); });
+  else w.once('ready-to-show', () => {
+    pageReady = true;
+    if (splash) splashSend({ kind: 'ready' });
+    else showMain();
+  });
   // links to web sites (kill-zone.net match pages) open in the user's browser
   w.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
@@ -375,6 +539,9 @@ ipcMain.handle('kzds:checkForUpdates', async () => {
   if (!UPDATES) { update.state = PORTABLE ? 'portable' : 'dev'; sendUpdate(); return; }
   checkForUpdates();
 });
+ipcMain.on('kzds:downloadUpdate', () => downloadUpdate());
+ipcMain.handle('kzds:getSplash', () => splashEnabled());
+ipcMain.on('kzds:setSplash', (_ev, on: unknown) => { if (typeof on === 'boolean') setSplashEnabled(on); });
 ipcMain.on('kzds:installUpdate', () => {
   if (!UPDATES || update.state !== 'ready') return;
   void confirmStopExports('update').then(async (ok) => {
@@ -402,10 +569,13 @@ function main() {
     // no spell checking anywhere: nothing to check, and no dictionary download
     session.defaultSession.setSpellCheckerEnabled(false);
     if (SMOKE_AUTO_DIR) void removeOldSmokeFolders();
+    // the splash first, so something answers the click on the icon at once
+    if (!SMOKE && splashEnabled()) openSplash();
     try {
       serverPort = await startServer();
       serverUrl = `http://127.0.0.1:${serverPort}/`;
     } catch (err) {
+      splash?.destroy();
       if (!SMOKE) dialog.showErrorBox(APP_NAME, `The program could not start its local server:\n${String((err as Error)?.message ?? err)}`);
       else process.stdout.write(`KZDS_SMOKE_FAILED ${String((err as Error)?.message ?? err)}\n`);
       app.quit();
@@ -420,6 +590,7 @@ function main() {
     });
     createWindow();
     setupUpdates();
+    splashCheck();
   });
   app.on('window-all-closed', () => app.quit());
   // unfinished videos and kill-zone downloads are stopped and their partial files deleted before
@@ -439,6 +610,7 @@ if (SMOKE) {
   app.quit();
 } else {
   app.on('second-instance', () => {
+    if (splash) { splash.focus(); return; }
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
   main();

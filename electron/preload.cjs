@@ -7,7 +7,10 @@ contextBridge.exposeInMainWorld('kzds', {
   pickFolder: (start) => ipcRenderer.invoke('kzds:pickFolder', start),
   pickFile: (filters) => ipcRenderer.invoke('kzds:pickFile', filters),
   checkForUpdates: () => ipcRenderer.invoke('kzds:checkForUpdates'),
+  downloadUpdate: () => ipcRenderer.send('kzds:downloadUpdate'),
   installUpdate: () => ipcRenderer.send('kzds:installUpdate'),
+  getSplash: () => ipcRenderer.invoke('kzds:getSplash'),
+  setSplash: (on) => ipcRenderer.send('kzds:setSplash', on),
   getUpdateStatus: () => ipcRenderer.invoke('kzds:updateStatus'),
   onUpdate: (cb) => {
     const fn = (_ev, s) => cb(s);

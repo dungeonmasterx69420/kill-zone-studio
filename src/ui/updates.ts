@@ -1,11 +1,13 @@
-// Program version and automatic updates. These exist only in the installed program, where
+// Program version and updates. These exist only in the installed program, where
 // electron/preload.cjs puts a small bridge on window.kzds; in a plain browser (npm run dev) this
-// shows a note instead and nothing else changes.
+// shows a note instead and nothing else changes. The start-up splash asks about a new version
+// (electron/splash/); after that nothing pops up, and Settings has the version, the update state
+// and the buttons to download and install it.
 import { h, setText } from './dom.ts';
 import { button, messageBox } from './widgets.ts';
 
 export interface UpdateStatus {
-  state: 'idle' | 'checking' | 'none' | 'downloading' | 'ready' | 'error' | 'dev' | 'portable';
+  state: 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'error' | 'dev' | 'portable';
   current: string;          // installed version
   version?: string;         // the new version, when there is one
   percent?: number;         // download progress 0..100
@@ -18,7 +20,10 @@ export interface DesktopBridge {
   pickFolder(start?: string): Promise<string | null>;
   pickFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null>;
   checkForUpdates(): Promise<void>;
+  downloadUpdate(): void;
   installUpdate(): void;
+  getSplash(): Promise<boolean>;
+  setSplash(on: boolean): void;
   getUpdateStatus(): Promise<UpdateStatus>;
   onUpdate(cb: (s: UpdateStatus) => void): () => void;
   openExternal(url: string): void;
@@ -32,6 +37,7 @@ function statusText(s: UpdateStatus): string {
   switch (s.state) {
     case 'checking': return 'Checking for updates...';
     case 'none': return 'This is the newest version.';
+    case 'available': return `Version ${s.version ?? ''} is out.`;
     case 'downloading': return `Downloading version ${s.version ?? ''}... ${Math.round(s.percent ?? 0)}%`;
     case 'ready': return `Version ${s.version} is downloaded.`;
     case 'error': return `Could not check for updates: ${s.error ?? 'unknown error'}`;
@@ -41,8 +47,9 @@ function statusText(s: UpdateStatus): string {
   }
 }
 
-/** The "Program" group for the Settings dialog: version, update state, Check / Restart buttons. */
-export function updateSection(): HTMLElement {
+/** The "Program" group for the Settings dialog: version, update state, Check / Download / Restart
+ *  buttons, and `extra` (the start-up splash switch, which the dialog saves with OK). */
+export function updateSection(extra?: HTMLElement): HTMLElement {
   const d = desktop();
   const group = h('div.vg-group.settings-updates', null, h('div.vg-group-title', null, 'Program'));
   if (!d) {
@@ -60,10 +67,13 @@ export function updateSection(): HTMLElement {
     }
   }, { isDefault: true });
   const check = button('Check for updates', () => { void d.checkForUpdates(); });
+  const download = button('Download update', () => d.downloadUpdate(), { isDefault: true });
   restart.hidden = true;
+  download.hidden = true;
   const show = (s: UpdateStatus) => {
     setText(state, statusText(s));
     restart.hidden = s.state !== 'ready';
+    download.hidden = s.state !== 'available';
     check.disabled = s.state === 'checking' || s.state === 'downloading';
   };
   void d.getUpdateStatus().then(show);
@@ -71,34 +81,9 @@ export function updateSection(): HTMLElement {
   // stop listening when the dialog is removed
   const obs = new MutationObserver(() => { if (!group.isConnected) { off(); obs.disconnect(); } });
   queueMicrotask(() => obs.observe(document.body, { childList: true, subtree: true }));
-  group.append(line, state, h('div.settings-update-buttons', null, check, restart));
+  group.append(line, state, h('div.settings-update-buttons', null, check, download, restart));
+  if (extra) group.append(extra);
   return group;
-}
-
-/** Ask once per new version, when it has finished downloading, whether to restart now. While a
- *  video export runs the question waits until it has ended. */
-export function watchForUpdates(): void {
-  const d = desktop();
-  if (!d) return;
-  let asked = '';
-  d.onUpdate(async (s) => {
-    if (s.state !== 'ready' || !s.version || asked === s.version) return;
-    asked = s.version;
-    const version = s.version;
-    const notes = s.notes ? `\n\nWhat's new:\n${s.notes}` : '';
-    for (;;) {
-      await exportEnded();
-      // a newer version may have started downloading in the meantime
-      const now = await d.getUpdateStatus().catch(() => s);
-      if (now.state !== 'ready' || now.version !== version) return;
-      const choice = await messageBox('Update ready',
-        `Kill-Zone Demo Studio ${version} is downloaded (you have ${s.current}).${notes}`,
-        ['Restart now', 'Later']);
-      if (choice !== 0) return;
-      // false: an export started while the question was open; ask again after it
-      if (await restartForUpdate(d)) return;
-    }
-  });
 }
 
 // ------------------------------------------------------------------ before the restart
@@ -122,12 +107,6 @@ async function clipsWork(): Promise<ClipsWork | null> {
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-/** Resolves when no video export is running. */
-async function exportEnded(): Promise<void> {
-  const clips = await clipsWork();
-  while (clips?.exportRunning()) await sleep(1000);
-}
 
 /** Longest wait for the highlight edits to be written before the restart goes ahead anyway. */
 const FLUSH_TIMEOUT_MS = 15_000;

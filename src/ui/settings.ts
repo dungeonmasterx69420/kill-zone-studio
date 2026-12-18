@@ -50,6 +50,11 @@ async function showSettings(api: ServerApiClient, opts: SettingsOptions): Promis
   const fetchFiles = checkBox('Get missing server files', cfg.fetchServerFiles !== false, () => {},
     'A demo lists the maps, models, sounds and sprites its server required. Files that are in no game folder are fetched from the download address in the demo into this program\'s own folder. Nothing is written into the game folders.');
   const fetched = h('div.vg-label-dim');
+  // the start-up splash (installed program only); saved with OK like the rest
+  const d = desktop();
+  const splash = d ? checkBox('Show the splash at start', true, () => {},
+    'The camcorder screen when the program starts. It also checks for a new version and asks whether to install it.') : null;
+  if (d && splash) void d.getSplash().then((on) => { splash.checked = on; }, () => {});
   const removeFetched = button('Delete fetched files', async () => {
     removeFetched.disabled = true;
     try { await clearContent(); } catch (err) { setText(status, errorText(err)); status.className = 'vg-label settings-status is-error'; }
@@ -86,7 +91,7 @@ async function showSettings(api: ServerApiClient, opts: SettingsOptions): Promis
     field('Download folder', dl),
     field('Video folder', out),
     h('div.settings-files', null, fetchFiles.el, fetched, removeFetched),
-    updateSection(),
+    updateSection(splash?.el),
     status,
   ), dlg.buttons);
   game.value = cfg.gameDir;
@@ -102,6 +107,7 @@ async function showSettings(api: ServerApiClient, opts: SettingsOptions): Promis
       downloadDir: dl.value.trim(),
       fetchServerFiles: fetchFiles.checked,
     };
+    if (d && splash) d.setSplash(splash.checked);
     setText(status, 'Saving...');
     status.className = 'vg-label-dim settings-status';
     ok.disabled = true;

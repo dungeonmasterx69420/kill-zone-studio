@@ -1,0 +1,62 @@
+/* The start-up splash: 480x300, black camcorder screen. */
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #08090a; user-select: none; cursor: default; }
+#screen { position: absolute; inset: 0; color: #f2f2f2; font: bold 15px "Courier New", Consolas, monospace; letter-spacing: .06em; }
+/* scan lines over everything */
+#screen::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(0deg, #0000 0 2px, #0006 2px 3px); }
+.noise { position: absolute; left: 0; right: 0; height: 14%; top: -15%;
+  background: linear-gradient(#fff0, #ffffff10, #fff0); animation: roll 3.2s linear infinite; }
+@keyframes roll { from { top: -15%; } to { top: 100%; } }
+
+.fringe, .counter, .date, #line, #percent, #menu { text-shadow: 2px 0 #ff00404d, -2px 0 #00e5ff4d; }
+.rec { position: absolute; left: 22px; top: 18px; font-size: 16px; display: flex; align-items: center; gap: .4em; }
+.dot { width: .75em; height: .75em; border-radius: 50%; background: #ff2a1f; box-shadow: 0 0 8px #ff2a1f; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.counter { position: absolute; right: 22px; top: 18px; font-size: 16px; }
+.date { position: absolute; right: 22px; bottom: 44px; font-size: 13px; }
+
+.icon { position: absolute; left: 204px; top: 54px; width: 72px; height: 72px; image-rendering: pixelated; }
+#title { position: absolute; left: 0; right: 0; top: 142px; text-align: center; text-shadow: 3px 0 #ff0040a0, -3px 0 #00e5ffa0; }
+#title .name { font-size: 24px; letter-spacing: .14em; }
+#title .sub { margin-top: 6px; font-size: 14px; letter-spacing: .4em; }
+
+#line { position: absolute; left: 22px; bottom: 44px; font-size: 15px; white-space: nowrap; }
+#percent { position: absolute; right: 22px; bottom: 44px; font-size: 15px; }
+#bar { position: absolute; left: 22px; right: 22px; bottom: 24px; height: 10px; display: flex; gap: 4px; }
+#bar i { flex: 1; background: #f2f2f2; opacity: .15; }
+#bar i.on { opacity: 1; }
+
+/* the update question: the icon and title move up and left, like the camcorder's own menu */
+body.asking .icon { left: 30px; top: 58px; width: 56px; height: 56px; }
+body.asking #title { left: 104px; right: auto; top: 64px; text-align: left; }
+body.asking #title .name { font-size: 18px; }
+body.asking #title .sub { font-size: 12px; letter-spacing: .3em; }
+body.asking .date, body.downloading .date { bottom: 16px; }
+#menu { position: absolute; left: 30px; top: 136px; right: 22px; }
+#menu-head { font-size: 15px; }
+#menu-head.error { color: #ff5a4f; }
+#menu-note { margin-top: 6px; font-size: 12px; opacity: .7; }
+#menu .item { margin-top: 8px; font-size: 16px; opacity: .55; cursor: pointer; }
+#menu .item:first-of-type { margin-top: 18px; }
+#menu .item::before { content: "\00a0\00a0"; }
+#menu .item.sel { opacity: 1; }
+#menu .item.sel::before { content: "\25b6\00a0"; }
+
+/* leaving: the picture tears sideways like a tape losing tracking, then goes black */
+body.leaving #screen { animation: tear .26s steps(1) forwards; }
+@keyframes tear {
+  0%   { transform: translateX(0); clip-path: inset(0 0 0 0); filter: none; }
+  15%  { transform: translateX(-14px) skewX(-8deg); clip-path: inset(10% 0 30% 0); filter: contrast(1.6); }
+  30%  { transform: translateX(22px); clip-path: inset(40% 0 5% 0); }
+  45%  { transform: translateX(-30px) skewX(12deg); clip-path: inset(0 0 60% 0); filter: brightness(1.8); }
+  60%  { transform: translateX(40px); clip-path: inset(55% 0 20% 0); }
+  75%  { transform: scaleY(.04); clip-path: inset(0 0 0 0); filter: brightness(3); }
+  100% { transform: scaleY(0); opacity: 0; }
+}
+
+#bar[hidden], #menu[hidden] { display: none; }
+/* downloading: the line and the bar sit under the title, the date stamp in the corner */
+body.downloading #line, body.downloading #percent { bottom: auto; top: 150px; }
+body.downloading #bar { bottom: auto; top: 180px; left: 30px; }
+
+body.downloading #line { left: 30px; }
