@@ -4,10 +4,15 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.0.0] - 2026-12-17
 
 ### Added
 
+- A start-up splash: a small camcorder screen with a REC light, a tape counter and loading lines,
+  which tears out like a tape when the main window is ready. While it plays, the installed
+  version checks for a new release for up to 3 seconds. If there is one it asks "Update now" or
+  "Later"; "Update now" shows the download on the splash, then installs and restarts, and a
+  failed download offers "Retry". Settings has a switch to turn the splash off.
 - Grenades the demo never shows are put back. A demo carries at most 256 objects at a time, and on
   maps full of props a newly thrown grenade often does not fit: the game then plays its bounces
   and the pop but draws nothing. The Studio now draws it from the thrower's throw (16 units ahead
@@ -22,6 +27,9 @@ All notable changes to this project are listed here. The format is based on
 
 ### Changed
 
+- Updates no longer download or install on their own, and nothing pops up while the program is
+  open. The check every 4 hours only changes the update line in Settings, which now has a
+  "Download update" button.
 - The view in your own recordings now trails the demo the way the game's playback does: the game
   reads each recorded frame on the first frame it draws after it and shows the view from 20 ms
   before that, so how far it trails depends on how often it draws. The Studio works this out for
