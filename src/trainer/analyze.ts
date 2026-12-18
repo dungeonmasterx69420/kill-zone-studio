@@ -41,8 +41,8 @@ export async function analyzeInSlices(
 function start(input: TrainerInput, rules: readonly Rule[]) {
   const ctx = new TrainerContext(input);
   const checks: RuleCheck[] = rules.map((r) => {
-    const missing = r.needs.map((n) => ctx.needs[n]).find((s) => !s.ok);
-    return { rule: r.id, group: r.group, title: r.title, checked: !missing, reason: missing ? missing.reason : r.limits?.(ctx) ?? null, findings: 0 };
+    const missing = r.needs.map((n) => ctx.needs[n]).find((s) => !s.ok)?.reason ?? r.unavailable?.(ctx) ?? null;
+    return { rule: r.id, group: r.group, title: r.title, checked: !missing, reason: missing ?? r.limits?.(ctx) ?? null, findings: 0 };
   });
   const active = rules.filter((_, i) => checks[i].checked);
   const findings: Finding[] = [];

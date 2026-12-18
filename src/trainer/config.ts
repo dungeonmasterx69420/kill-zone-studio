@@ -137,6 +137,16 @@ export const LATE_STOP_DROP = 0.25;
  *  share counts within 5 degrees; starting points to be tuned. */
 export const CROSSHAIR_OFF_TOTAL = 10;
 export const CROSSHAIR_OFF_HEIGHT = 5;
+/** Close up an enemy fills more of the view, so the limits also allow this many units beside and
+ *  above or below his head at his distance (100: about three body widths; 24: head to chest). At
+ *  200 units that is 27 and 7 degrees; the degree limits above take over past about 570 units
+ *  (total) and 270 units (height). */
+export const CROSSHAIR_OFF_UNITS = 100;
+export const CROSSHAIR_OFF_HEIGHT_UNITS = 24;
+/** An enemy who comes into view more than this far to the side came from a direction the player
+ *  was not watching: that is about which angle to hold, not where the crosshair sat, so only the
+ *  height error is judged then (starting point, from the match 1 review of 2026-12-18). */
+export const CROSSHAIR_SIDE_MAX = 20;
 /** long-spray: bullets in one spray of an automatic rifle at an enemy at least this far away
  *  (starting points: past about 8 bullets the AK and M4 recoil leaves the head at 1000 units). */
 export const LONG_SPRAY_BULLETS = 8;
@@ -146,7 +156,11 @@ export const LONG_SPRAY_RANGE = 1000;
  *  window the site uses. */
 export const SLOW_REACTION = 0.5;
 export const REACTION_WINDOW = 1;
-/** Air: the jump shot check of the highlight detector (gait jump animation, height bend, no ground). */
+/** shot-in-air uses the jump shot check of the highlight detector (gait jump animation, height
+ *  bend, no ground under the hull): src/highlights/detect.ts isJumpShot. */
+/** crosshair-off and slow-reaction count a spot only when it led to a fight: the player fired
+ *  within REACTION_WINDOW, or that enemy hurt or killed him within this many seconds. */
+export const FIGHT_WINDOW = 3;
 
 // ------------------------------------------------------------------ deaths and duels
 
@@ -162,11 +176,26 @@ export const REPEEK_WINDOW = 6;
 /** lost-advantage: seen first by at least this many seconds, or this much more health. */
 export const ADVANTAGE_FIRST_SEEN = 0.3;
 export const ADVANTAGE_HEALTH = 40;
+/** lost-advantage: the enemy counts as blind only when his screen was this white (0..1) when the
+ *  player saw him and 0.3 s later. The flash is worked out, not read from the demo. */
+export const BLIND_EDGE = 0.9;
 /** dry-peek: died this soon after coming into the view of an enemy who was holding still. */
 export const DRY_PEEK_DEATH = 2;
 export const HOLDING_SPEED = 30;
 /** dry-peek: a flash or smoke by the player or a teammate this soon before counts as utility. */
 export const DRY_PEEK_UTILITY = 3;
+/** dry-peek: the enemy's crosshair was this close (degrees) to the player's head or chest as he
+ *  came into view: he was holding that angle (starting point). */
+export const HOLD_AIM = 15;
+/** multi-peek and dry-peek: the player was moving into the fight when his speed in the second
+ *  before was above this (starting point; footsteps stop at 150, the site's walk line). */
+export const PEEK_SPEED = 100;
+/** multi-peek: a line counts as opened by the player when, from where the enemy stood, the player
+ *  was out of sight this many seconds earlier (starting point). */
+export const PEEK_LOOKBACK = 0.4;
+/** repeek-hurt: the player had broken the line to the enemy and moved at least this far back
+ *  into it, rather than the enemy walking into him. */
+export const REPEEK_MOVED = 32;
 
 // ------------------------------------------------------------------ teamplay
 
@@ -215,3 +244,16 @@ export const MONEY_FOR_FULL = 4000;
  *  least SAVE_ODDS more than his team, or no time to defuse). */
 export const SAVE_WEAPON_VALUE = 2500;
 export const SAVE_ODDS = 2;
+/** lost-save: and his team down to this many players or fewer (3 against 5 is still played). */
+export const SAVE_MAX_ALIVE = 2;
+/** he-no-damage: an enemy hurt this soon after an HE went off, within its damage radius, was hurt
+ *  by it. The game's HE does 100 damage over a radius of 3.5 times that (ReGameDLL_CS
+ *  CGrenade::Explode, flRadius = flDamage * 3.5). */
+export const HE_DAMAGE_RADIUS = 350;
+export const HE_DAMAGE_DELAY = 0.15;
+/** Buying: money spent from the round start until this long after freeze time counts as the buy
+ *  (the bulk of buys; kill rewards later in the round only add money). */
+export const BUY_WINDOW = 20;
+/** lost-save: the round counts as lost for the player once it has been so for this long while he
+ *  was alive (time to see it and decide). */
+export const SAVE_DECIDE = 2;

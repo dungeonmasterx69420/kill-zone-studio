@@ -15,6 +15,9 @@ export interface Rule {
   round?(ctx: TrainerContext, r: RoundInfo): RawFinding[];
   /** Runs once for the whole match (habits). */
   match?(ctx: TrainerContext): RawFinding[];
+  /** Why this rule cannot run on this demo or map beyond its needs ("the map has no bomb sites"),
+   *  or null when it can. The rule is then reported as not checked. */
+  unavailable?(ctx: TrainerContext): string | null;
   /** What the rule could not check with this data even though it ran, or null. */
   limits?(ctx: TrainerContext): string | null;
 }

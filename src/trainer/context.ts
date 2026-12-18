@@ -87,7 +87,7 @@ export class TrainerContext {
   private shotCache = new Map<number, Shot[]>();
   private spotCache = new Map<string, Spot[]>();
   private dropCache = new Map<string, HealthDrop[]>();
-  private snapCache = new Map<number, Snapshot>();
+  private snapCache = new Map<number, { snap: Snapshot; world: ReturnType<typeof bulletWorld> | null }>();
   private grenadeList: Grenade[] | null = null;
 
   constructor(input: TrainerInput) {
@@ -312,23 +312,24 @@ export class TrainerContext {
 
   // ------------------------------------------------------------------ sight
 
-  private snapAt(t: number): Snapshot {
+  /** The moment's doors and crates (no players), sampled every 0.25 s, and the world built from them. */
+  private worldAt(t: number): ReturnType<typeof bulletWorld> | null {
     const key = Math.round(t * 4);
     let s = this.snapCache.get(key);
     if (!s) {
       if (this.snapCache.size > 64) this.snapCache.clear();
-      const full = this.tl.sample(key / 4);
-      s = { ...full, players: [] };
+      const snap = { ...this.tl.sample(key / 4), players: [] };
+      s = { snap, world: this.map?.traceModel ? bulletWorld(this.map, snap, 0) : null };
       this.snapCache.set(key, s);
     }
-    return s;
+    return s.world;
   }
 
   /** Nothing solid (world, doors, crates) and no dense smoke on the line a -> b. Without a map only
    *  the smoke is checked. */
   clearLine(a: Vec3, b: Vec3, t: number): boolean {
     if (this.map) {
-      const world = this.map.traceModel ? bulletWorld(this.map, this.snapAt(t), 0) : null;
+      const world = this.map.traceModel ? this.worldAt(t) : null;
       const hit = world ? world.trace(a, b) : this.map.traceLine(a, b).fraction < 1 ? true : null;
       if (hit) return false;
     }
@@ -502,7 +503,8 @@ export class TrainerContext {
     const inLive = (t: number) => this.live.some((r) => t >= r.freezeEndTime && t <= r.endTime + 3);
     for (const e of this.tl.effects) {
       if (!inLive(e.time)) continue;
-      if (e.type === 'flashbang' || e.type === 'explosion') {
+      // an HE sends two explosions at once (the fireball fexplo.spr, then eexplo.spr): count the fireball
+      if (e.type === 'flashbang' || (e.type === 'explosion' && /fexplo/i.test(String(e.data?.sprite ?? '')))) {
         const kind = e.type === 'flashbang' ? 'flashbang' : 'hegrenade';
         out.push({ kind, time: e.time, origin: e.origin, owner: this.ownerAt(e.time, e.origin, Number(e.data?.entity ?? 0), kind), thrown: null });
       }
@@ -586,7 +588,7 @@ export class TrainerContext {
       'enemy-health': foeHealth >= 0.9 ? ok() : no(this.hltv ? `Enemy health is known only ${pct(foeHealth)} of the time.` : 'A player\'s own recording does not show enemy health.'),
       'teammate-health': mateHealth >= 0.9 ? ok() : no(`Teammates' health is known only ${pct(mateHealth)} of the time.`),
       'money': money >= 0.9 ? ok() : no(`Money of your team is known only ${pct(money)} of the time.`),
-      'own-inventory': this.own && tl.weaponMenu ? ok() : no('Which grenades you carried is only in your own recording (an HLTV demo shows only the weapon in hand).'),
+      'own-inventory': this.own && tl.weaponMenu ? ok() : no('Which grenades you carried is only in your own recording (an HLTV demo shows only the weapon in hand). The site\'s Unused rate will be shown as a match total instead.'),
       'grenade-owners': ok(),
       'shots': shotsOk ? ok() : no('The demo has no shots for you.'),
     };

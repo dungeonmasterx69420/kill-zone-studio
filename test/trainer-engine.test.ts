@@ -98,6 +98,14 @@ test('shot-moving: a pistol counts from the HLTV floor, an SMG never', () => {
   assert.equal(found(smg, 'shot-moving').length, 0);
 });
 
+test('shot-moving: limits under the HLTV speed floor (AWP 10 u/s) count from the floor', () => {
+  const awp = (v: number) => run({ rounds: [R1], shots: [shot(210, ME, { weapon: 'awp', angles: [0, 180, 0] })], state: (s) => ({ ...facing(s), ...(s === ME ? { velocity: [v, 0, 0] } : {}) }) }, 'shot-moving');
+  assert.equal(found(awp(C.ZERO_LIMIT_MIN_SPEED_HLTV - 10), 'shot-moving').length, 0);
+  const f = found(awp(C.ZERO_LIMIT_MIN_SPEED_HLTV + 60), 'shot-moving')[0];
+  assert.ok(f);
+  assert.match(f.measures[0].limit!, /10 u\/s or less \(AWP\); counted from 40 u\/s/);
+});
+
 test('shot-moving: no shot events and no player models to read shots from is "not checked"', () => {
   const rv = analyze({ tl: fakeTimeline({ rounds: [R1], shots: [] }), slot: ME, map: openMap, labels: null }, [rule('shot-moving')]);
   assert.equal(check(rv, 'shot-moving').checked, false);
