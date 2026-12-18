@@ -30,6 +30,8 @@ from them, with optional editing tools. It looks like CS 1.6's own menus (VGUI2 
 - Players panel: "All players" and both teams, K/D, kills this round; click a player to watch them
   and show their highlights, click them again (or "All players") to show everybody's.
 - Kills-per-round table for the watched player and the rounds list, as two tabs under the players.
+- The Trainer (a fourth screen, apart from the three below): the signed-in player's own play
+  reviewed round by round, each finding played in the 3D view; see "The Trainer screen".
 - Making a video is three screens, picked in the top bar (`StudioState.screen`): Clips, Edit,
   Export. The project of the open demo (`src/highlights/project.ts`) holds what all three work on.
   - Clips (`src/highlights/`): highlights are found automatically per player (`detect.ts`, numbers
@@ -950,7 +952,7 @@ Clips, Edit and Export never ask for it and work with no connection.
 
 How it works (Steam OpenID 2.0, no Steam Web API key):
 
-1. The Trainer window's "Sign in through Steam" button (with the note "Opens steamcommunity.com in
+1. The Trainer screen's "Sign in through Steam" button (with the note "Opens steamcommunity.com in
    your browser. This program never sees your password.") calls `POST /api/steam/signin`. The
    server makes a one-time random state (24 bytes) that expires after 10 minutes and answers the
    address of `https://steamcommunity.com/openid/login` with `checkid_setup`, realm
@@ -1039,6 +1041,51 @@ Test pages: `test/fixtures/killzone/` holds real match and player pages with mad
 and Steam IDs, a copy without the Duels section, and copies with columns moved, a column added
 and a section without a table.
 
+## The Trainer screen (`src/ui/trainer.ts`, `src/trainer/play.ts`, `src/app/trainerinput.ts`)
+
+The Trainer button in the top bar sits apart from Clips, Edit and Export and opens a fourth
+screen (`StudioState.screen` is `'trainer'`; `SCREENS` still lists only the three a video is made
+on). It shows the demo itself, so the transport bar, the round strip, the scrubber and the
+watching keys stay; the Clips screen's picked clip does not play there.
+
+Entering it remembers the time, camera, watched player, speed and x-ray; leaving (another
+screen's button, or the Trainer button again) puts them back, unless another demo was opened in
+the meantime. Signed in and found in the demo (see "Steam sign-in"), the view goes to that
+player's first person.
+
+The review: the map's traces and bomb sites (`traceMap`, the same code as the tests and
+`tools/trainer-review.ts`, so the app and the tool give the same review) and the sequence names
+of the player models are read through the game files (`trainerInput`), then `analyzeInSlices`
+runs a round at a time with a progress bar. The review is kept per demo for as long as the demo
+is open. kill-zone.net is read at the same time and never waited for.
+
+- Left column, "Rounds" tab: a filter for the four groups (with counts), the data notes of the
+  demo, then every live round with side, result, kills and whether the player died, and its
+  findings, the most costly first ("No mistakes found" for a round with none; "None in the groups
+  shown" when the filter hides them). Habits over the whole match come last. Under the list, the
+  rules that were not checked with their reason, and those checked only in part, once each.
+  Clicking a round goes to its start.
+- "Practice" tab: the practice plan made from the findings (not built yet: the tab says so).
+- Right column: the picked finding (what happened with every number and its limit, what it cost,
+  the players, what to do instead, measured or estimated) and its buttons: Play again, Slow motion
+  (0.25x), Enemy's view (the first enemy of the finding, in first person), Previous finding, Next
+  finding, and the Proof overlay check box. With no finding picked: the demo's counts next to
+  kill-zone.net's (see "kill-zone.net stats").
+- Clicking a finding plays it (`playWindow`): from 3 s before its start or key moment, whichever
+  is earlier, until 1.5 s after its end or key moment, inside its round; playback stops there by
+  itself. Seeking more than a second outside that stretch lets it go.
+- Proof overlay: while a finding plays, top centre of the picture, the rule, the time to the key
+  moment, the first four numbers with their limits and the reviewed player's speed at that frame;
+  a box and name over each player the finding is about (and over the reviewed player in the
+  enemy's view), placed with `project` from the frame's camera; a frame round the picture at the
+  key moment. It is drawn through `StudioApp.overlayDraw`, which only the main view's demo
+  picture calls: never on another screen, a preview or an export.
+- Marks: `StudioApp.findingMarks` (the findings in the groups shown) are drawn on the Trainer
+  screen only: a second row of marks in each round strip cell, and ticks on the scrubber's track
+  (orange for a high cost, dimmer for medium, grey for low).
+- Keys: N plays the next finding, Shift+N the one before (from the picked finding, or from the
+  playhead with none picked). The Clips screen's watching keys work here too.
+
 ## The CS 1.6 look
 
 Colours from the game's own `valve/resource/TrackerScheme.res`:
@@ -1105,7 +1152,7 @@ Export: the view playing what is exported, the Export panel on the right, play b
 
 "Back to the demo" in the top bar (`StudioApp.backToDemo`) shows whenever the view is not the demo
 itself (the Edit and Export screens, a clip playing on the Clips screen) and returns to the demo
-on the Clips screen at the time it was left.
+on the Clips screen at the time it was left. The Trainer screen shows the demo, so it has none.
 
 Keys. Every screen: Space play/pause, Ctrl+Z / Ctrl+Y undo / redo. Clips: Left/Right 5 s,
 Shift+Left/Right previous/next kill, PgUp/PgDn previous/next round, X x-ray, H HUD, F free camera
@@ -1118,6 +1165,7 @@ clip under the playhead to the playhead, S split, M marker, Delete removes the p
 key, speed point or marker, Escape clears the picks, F fly camera on / off, C camera key at the
 playhead (fly camera on), V field of view key at the playhead (fly camera off), R speed point at
 the playhead. While the fly camera is on, W A S D Q E move it, so Q, W and S do not trim or split.
+Trainer: the Clips keys for watching (not I / O, comma, period), N next finding, Shift+N previous.
 
 ## Testing
 

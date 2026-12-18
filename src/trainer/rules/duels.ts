@@ -277,7 +277,7 @@ const dryPeek: Rule = {
       measures: [
         { label: 'His speed as you came into view', value: u(hisSpeed), unit: 'u/s', limit: `holding means under ${C.HOLDING_SPEED}` },
         { label: 'His crosshair to you', value: d1(aim), unit: 'degrees', limit: `holding the angle means ${C.HOLD_AIM} or less` },
-        { label: 'Your speed', value: u(mySpeed), unit: 'u/s' },
+        { label: 'Your top speed in the second before', value: u(mySpeed), unit: 'u/s' },
         { label: 'Flash or smoke from your team in the last 3 s', value: 'none' },
         { label: 'From his sight of you to your death', value: ms(d.time - seen), unit: 'ms' },
       ],

@@ -1,8 +1,9 @@
-// Main window (docs/DESIGN.md): the top bar with the three screens, and per screen what is around
-// the 3D view. Clips: players + rounds on the left, the rough cut timeline under the view, the
-// clip list on the right, transport + round strip + scrubber below. Edit: the movie timeline
-// under the view and the tools on the right. Export: the export panel on the right.
-import { SCREENS, type Screen, type StudioApp } from '../app/app.ts';
+// Main window (docs/DESIGN.md): the top bar with the three screens and the Trainer, and per screen
+// what is around the 3D view. Clips: players + rounds on the left, the rough cut timeline under the
+// view, the clip list on the right, transport + round strip + scrubber below. Edit: the movie
+// timeline under the view and the tools on the right. Export: the export panel on the right.
+// Trainer: the review on the left, the picked finding on the right, transport and strips below.
+import { SCREENS, type StudioApp, type VideoScreen } from '../app/app.ts';
 import { CameraControl } from '../app/cameracontrol.ts';
 import { installKeys } from '../app/keys.ts';
 import type { DemoInfo } from '../contract/types.ts';
@@ -16,7 +17,7 @@ import { ViewArea, type Aspect } from './viewarea.ts';
 import { button } from './widgets.ts';
 import { reportNote } from '../app/serverfiles.ts';
 import { openServerFiles } from './serverfiles.ts';
-import { openTrainer } from './trainer.ts';
+import { TrainerScreen } from './trainer.ts';
 
 export interface MainWindowActions {
   openBrowser: () => void;
@@ -34,7 +35,8 @@ export class MainWindow {
     clipsPanel: HTMLElement; clipTimeline: HTMLElement; editTools: HTMLElement; editTimeline: HTMLElement; exportPanel: HTMLElement;
   };
   readonly cams: CameraControl;
-  private screenButtons = new Map<Screen, HTMLButtonElement>();
+  private screenButtons = new Map<VideoScreen, HTMLButtonElement>();
+  private trainerButton: HTMLButtonElement;
   private app: StudioApp;
   private title: HTMLElement;
   /** "Recording cut off" / "Damaged data skipped" after the title. */
@@ -58,6 +60,9 @@ export class MainWindow {
       editTimeline: h('div.timeline-host.on-edit'),
       exportPanel: h('div.screen-host.on-export'),
     };
+    const trainer = new TrainerScreen(app);
+    this.trainerButton = button('Trainer', () => app.set({ screen: app.state.screen === 'trainer' ? 'clips' : 'trainer' }),
+      { title: 'Review your own play in this demo (sign in with Steam)' });
     const screens = h('div.studio-screens', null, ...SCREENS.map((s) => {
       const b = button(SCREEN_LABEL[s], () => app.set({ screen: s }), { title: SCREEN_TITLE[s] });
       this.screenButtons.set(s, b);
@@ -83,7 +88,7 @@ export class MainWindow {
         button('Open Demo...', () => actions.openBrowser(), { title: 'Choose a demo to open' }),
         screens,
         // apart from the three screens: the Trainer reviews the signed-in player's own play
-        h('div.studio-screens', null, button('Trainer', () => openTrainer(app), { title: 'Review your own play in this demo (sign in with Steam)' })),
+        h('div.studio-screens', null, this.trainerButton),
         this.view.backBtn,
         this.title,
         this.titleNote,
@@ -95,9 +100,10 @@ export class MainWindow {
       h('div.studio-left', null,
         h('div.vg-group.group-players', null, h('div.vg-group-title', null, 'Players'), this.players.el),
         h('div.vg-group.group-rounds', null, h('div.vg-group-title', null, 'Rounds'), rounds.el),
+        h('div.vg-group.group-trainer.on-trainer', null, h('div.vg-group-title', null, 'Trainer'), trainer.left),
       ),
       h('div.studio-center', null, this.view.el, this.hosts.clipTimeline, this.hosts.editTimeline),
-      h('div.studio-right', null, this.hosts.clipsPanel, this.hosts.editTools, this.hosts.exportPanel),
+      h('div.studio-right', null, this.hosts.clipsPanel, this.hosts.editTools, this.hosts.exportPanel, h('div.screen-host.on-trainer', null, trainer.right)),
       h('div.studio-bottom', null, transport.el, strip.el, scrubber.el),
       this.dropHint,
     );
@@ -119,6 +125,8 @@ export class MainWindow {
       toggleClass(b, 'is-active', s === now);
       b.disabled = !this.app.timeline && s !== 'clips';
     }
+    toggleClass(this.el, 'screen-trainer', now === 'trainer');
+    toggleClass(this.trainerButton, 'is-active', now === 'trainer');
   }
 
   private updateTitle(): void {
@@ -182,8 +190,8 @@ export class MainWindow {
   }
 }
 
-const SCREEN_LABEL: Record<Screen, string> = { clips: 'Clips', edit: 'Edit', export: 'Export' };
-const SCREEN_TITLE: Record<Screen, string> = {
+const SCREEN_LABEL: Record<VideoScreen, string> = { clips: 'Clips', edit: 'Edit', export: 'Export' };
+const SCREEN_TITLE: Record<VideoScreen, string> = {
   clips: 'Watch the demo, find the clips and set where each starts and ends',
   edit: 'The kept clips on one timeline: cut, order, effects and transitions',
   export: 'Make the video or the demo files',
