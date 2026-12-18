@@ -382,7 +382,11 @@ export class EffectsRenderer {
   private teDecals: number[] = [];
   /** Spray logos stay through the round wipes: their own list, filled in as the demo time reaches them. */
   private sprayIdx: number[] = [];
+  /** Effect number of a player attachment -> when it goes. */
+  private attachEnd = new Map<number, number>();
   private sprayLog: DecalSpan | null = null;
+  /** The map's own decals (infodecal): made once, drawn all the time. */
+  private mapDecalLog: DecalSpan | null = null;
   private teTimes = new Float64Array(0);
   private decalSig = '';
   private assets: Promise<unknown> | null = null;
@@ -412,6 +416,7 @@ export class EffectsRenderer {
     this.cuts = new Float64Array(0);
     this.teDecals = [];
     this.sprayIdx = [];
+    this.attachEnd = new Map();
     this.teTimes = new Float64Array(0);
     if (!tl) {
       this.effectTimes = new Float64Array(0);
@@ -440,6 +445,15 @@ export class EffectsRenderer {
       if (e.type === 'other' && e.data?.te === 'decal_reset') marks.push(e.time);
       if (e.type === 'decal' || e.type === 'bullethole') this.teDecals.push(i);
       if (e.type === 'other' && e.data?.te === 'spray') this.sprayIdx.push(i);
+      if (e.type === 'other' && e.data?.te === 'attach') {
+        // it goes when its life is over or when the game takes the player's attachments away
+        let end = e.time + (Number(e.data.life) || 0);
+        for (let k = i + 1; k < tl.effects.length && tl.effects[k].time < end; k++) {
+          const u = tl.effects[k];
+          if (u.type === 'other' && u.data?.te === 'unattach' && u.slot === e.slot) { end = u.time; break; }
+        }
+        this.attachEnd.set(i, end);
+      }
     });
     marks.sort((a, b) => a - b);
     const cuts: number[] = [];
@@ -456,6 +470,7 @@ export class EffectsRenderer {
     this.bloodDrops.clear();
     this.spans.clear();
     this.sprayLog = null;
+    this.mapDecalLog = null;
     this.decalSig = '';
   }
 
@@ -521,6 +536,7 @@ export class EffectsRenderer {
           if (e.data?.te === 'smoke') this.teSmoke(e, i, age);
           else if (e.data?.te === 'brass') this.drawShell(sim.brass(i), age, t, fx);
           else if (e.data?.te === 'breakmodel') this.breakModel(e, i, age, fx);
+          else if (e.data?.te === 'attach' && t < (this.attachEnd.get(i) ?? 0)) this.attachment(e, age);
           break;
         default: break;
       }
@@ -793,6 +809,28 @@ export class EffectsRenderer {
     return log;
   }
 
+  /**
+   * The map's own decals (infodecal): the game puts them on while it loads (TE_BSPDECAL) and keeps
+   * them through every round restart, under all other marks.
+   */
+  private mapDecals(): DecalSpan {
+    let log = this.mapDecalLog;
+    if (log) return log;
+    log = this.mapDecalLog = { index: -2, to: Infinity, recs: [], times: [], shot: 0, te: 0, dynamic: false };
+    const tl = this.tl!;
+    const start = tl.info.startTime;
+    for (const d of tl.info.staticDecals ?? []) {
+      const tex = this.decals.get(d.decal);
+      if (!tex) continue;
+      if (!d.entity) { this.addDecal(log, -Infinity, tex, 0, 0, d.origin, null); continue; }
+      const n = parseInt(d.model.slice(1), 10);
+      const ent = tl.sample(start).entities.find((x) => x.index === d.entity);
+      if (!Number.isFinite(n) || !ent || ent.kind !== 'brush') continue;
+      this.addDecal(log, -Infinity, tex, n, d.entity, toLocal(entityTransform(ent.origin, ent.angles, 1, new Float32Array(12)), d.origin), null);
+    }
+    return log;
+  }
+
   /** Bring a span's list of marks up to time t: bullet holes from the shots; blood and scorch marks from the server. */
   private extend(span: DecalSpan, t: number): void {
     const tl = this.tl!;
@@ -823,8 +861,10 @@ export class EffectsRenderer {
     const hi = upperBound(span.times, fx.time);
     const lo = Math.max(0, hi - MAX_DECALS);
     const logos = this.sprays(fx.time).recs.filter((r) => r.time <= fx.time && r.until > fx.time);
+    const mapDecals = this.mapDecals();
+    logos.unshift(...mapDecals.recs);
     const sig = `${span.index}:${lo}:${hi}|${logos.map((r) => r.time).join(',')}`;
-    if (sig === this.decalSig && !span.dynamic && !this.sprayLog?.dynamic) return;
+    if (sig === this.decalSig && !span.dynamic && !this.sprayLog?.dynamic && !mapDecals.dynamic) return;
     this.decalSig = sig;
     const list: DecalDraw[] = [];
     let byIndex: Map<number, EntityState> | null = null;
@@ -1044,6 +1084,20 @@ export class EffectsRenderer {
     });
   }
 
+  /**
+   * R_AttachTentToPlayer (hw.dll): a sprite that stays `height` units over the player's origin, drawn
+   * as it is (normal render mode, full bright), its frames played at 1 a second in a loop.
+   */
+  private attachment(e: EffectEvent, age: number): void {
+    const atlas = this.sprites.get(String(e.data?.sprite ?? ''));
+    const ps = e.slot ? this.tl?.playerAt(e.slot, e.time + age) : null;
+    if (!atlas || !ps) return;
+    this.batch(atlas, atlas.blend).add({
+      center: [ps.origin[0], ps.origin[1], ps.origin[2] + e.origin[2]],
+      scale: 1, frame: Math.floor(age) % atlas.frames.length, roll: 0, color: [1, 1, 1], alpha: 1, orient: 'parallel',
+    });
+  }
+
   private explosion(e: EffectEvent, id: number, age: number, bomb: boolean): void {
     const d = e.data ?? {};
     const parts: { path: string; scale: number; fps: number; at: number; off: Vec3 }[] = [];
@@ -1070,9 +1124,9 @@ export class EffectsRenderer {
       if (lt < 0) continue;
       const frame = lt * p.fps;
       if (frame >= atlas.frames.length) continue;
-      // R_Sprite_Explode: an additive sprite at 180 of 255
+      // R_Sprite_Explode (hw.dll): an additive sprite at 180 of 255, put 10 units up, rising 8 a second
       this.batch(atlas, 'additive').add({
-        center: [e.origin[0] + p.off[0], e.origin[1] + p.off[1], e.origin[2] + p.off[2]],
+        center: [e.origin[0] + p.off[0], e.origin[1] + p.off[1], e.origin[2] + p.off[2] + 10 + 8 * lt],
         scale: p.scale, frame, roll: 0, color: [1, 1, 1], alpha: EXPLOSION_AMOUNT, orient: 'parallel',
       });
     }
@@ -1216,12 +1270,14 @@ export class EffectsRenderer {
 
   /** Sprites, decal pictures, shell and piece models, spray logos, the texture material list and the particle palette. */
   preload(): Promise<unknown> {
-    const pieceModels = new Set<string>();
+    const pieceModels = new Set<string>(), attached = new Set<string>();
     for (const e of this.tl?.effects ?? []) {
       const m = e.type === 'other' && e.data?.te === 'breakmodel' ? String(e.data.model ?? '') : '';
       if (m.endsWith('.mdl')) pieceModels.add(m);
+      const a = e.type === 'other' && e.data?.te === 'attach' ? String(e.data.sprite ?? '') : '';
+      if (a.endsWith('.spr')) attached.add(a);
     }
-    const perDemo = [this.logos.load().then(() => { this.sprayLog = null; this.decalSig = ''; }), ...[...pieceModels].map((p) => this.studio.load(p))];
+    const perDemo = [...[...attached].map((p) => this.sprites.load(p)),this.logos.load().then(() => { this.sprayLog = null; this.decalSig = ''; }), ...[...pieceModels].map((p) => this.studio.load(p))];
     this.assets ??= Promise.all([
       this.decals.load(),
       this.shells.preload(),

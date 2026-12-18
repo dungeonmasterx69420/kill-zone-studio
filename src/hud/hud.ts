@@ -18,14 +18,17 @@
 // The drawing is a pure function of (timeline, time, watched, options, size): fades, the blinking
 // clock and the crosshair recoil are computed from demo time, never from the wall clock.
 import type { CsHud, HudOptions } from '../contract/modules.ts';
-import type { ChatEvent, DemoTimeline, KillEvent, PlayerState, RecorderHud, RoundInfo, ShotEvent, Team, TextMessageEvent } from '../contract/types.ts';
+import type {
+  ChatEvent, DemoTimeline, KillEvent, PlayerState, RecorderHud, RoundInfo, ShotEvent, StatusIconState, Team, TextMessageEvent,
+} from '../contract/types.ts';
 import { HUD_RGB, TEAM_RGB } from '../core/goldsrc.ts';
 import { canonicalWeapon, type HudSprites, type RGB } from './sprites.ts';
 import { zoomFovAt } from '../render/zoom.ts';
 import { TimelineStats } from '../app/stats.ts';
 import {
   centreMessageAt, chatScroll, damageSides, formatTextMessage, hintAt, hudLines, hudScale, killFeedLines, painAt, progressBarAt, recentDamages,
-  scoreboardOpenAt, spectatorLabelAt, type ChatState,
+  scoreboardOpenAt, spectatorLabelAt, type ChatState, clockHiddenAt, clockRedAt, moneyLookAt, statusLine, pickupHistoryAt,
+  historyRows, weaponMenuSteps, weaponMenuAt, type MenuStep,
 } from './hudlogic.ts';
 
 export interface HudConfig {
@@ -36,10 +39,12 @@ export interface HudConfig {
   dynamicCrosshair: boolean;          // cl_dynamiccrosshair (movement spread; firing spread is always on)
   deathNoticeTime: number;            // seconds a kill feed line stays: hud_deathnotice_time of the user's config (game default 6)
   userDeathNoticeTime: number;        // the same value (kept for callers that read it)
-  plantedC4Icon: boolean;             // after the plant: blinking C4 where the clock was (the real game shows nothing)
   conColor: RGB;                      // con_color, the colour of chat lines
   sayTextTime: number;                // hud_saytext_time
   radarOpaque?: boolean;              // cl_radartype 1: the solid radar instead of the see-through one
+  centerId?: number;                  // hud_centerid: 0 = the status line ("Enemy: name") bottom left, else in the middle
+  fastSwitch?: boolean;               // hud_fastswitch: a row of one weapon switches without the weapon menu
+  historyTime?: number;               // hud_drawhistory_time: seconds a pickup stays in the list on the right (5)
 }
 
 export interface ScopeArcs { nw: HTMLCanvasElement; ne: HTMLCanvasElement; sw: HTMLCanvasElement; se: HTMLCanvasElement }
@@ -70,6 +75,13 @@ const STATUS_Y_FIX = 1;
 const RGB_REDISH: RGB = [255, 16, 16];
 const HEALTH_LOW_RGB: RGB = [250, 0, 0];
 const STATUS_GREEN: RGB = [0, 160, 0];
+// CHudStatusIcons::Draw: a blinking icon turns red for 0.1 s, then back for 0.1 s
+const ICON_FLASH = 0.1;
+const ICON_FLASH_RGB: RGB = [250, 0, 0];
+const STATUS_YELLOW: RGB = [255, 178, 0];    // g_ColorYellow (1, 0.7, 0)
+const AMMO_BAR_GREEN: RGB = [0, 160, 0];
+// gHR.iHistoryGap: the tallest weapon picture of the menu (45 at 640 sprites)
+const HISTORY_GAP = 45;
 const TEAMKILL_RGB: RGB = [10, 240, 10];
 const SCHEME_TEXT = 'rgb(255, 176, 0)';  // ClientScheme BaseText (VGUI2 panels)
 
@@ -259,6 +271,7 @@ interface ViewValues {
   hasBomb: boolean;
   hasDefuser: boolean;
   inBuyZone: boolean;
+  icons: readonly StatusIconState[] | null;   // the recorder's status icons as the game lists them
   player: PlayerState | null;
   // seconds since each value last changed (Infinity when unknown or > 5 s)
   sinceHealth: number;
@@ -334,14 +347,17 @@ export class CsHudImpl implements CsHud {
     if (opts.radar && v.alive && watched > 0) this.drawRadar(ctx, tl, time, watched, opts.spectatorBars);
     if (opts.status) {
       // the recorder's own icons stay while dead (the game keeps what the server last sent)
-      if (v.alive || v.exact) this.drawStatusIcons(ctx, H, v);
+      if (v.alive || v.exact) this.drawStatusIcons(ctx, H, v, time);
       // spectator mode replaces the status row with the bars (name, health and clock are in them)
       if (!opts.spectatorBars) {
         this.drawStatusRow(ctx, W, H, tl, time, v);
         if (own && v.alive) {
           this.drawPain(ctx, W, H, tl, time, watched, v);
           this.drawProgressBar(ctx, W, H, tl, time);
+          this.drawWeaponMenu(ctx, W, tl, time);
+          this.drawPickups(ctx, W, H, tl, time);
         }
+        if (own && !(tl.sample(time).pov?.spectating ?? false)) this.drawStatusLine(ctx, W, H, tl, time);
       }
       this.drawCentreMessage(ctx, W, H, tl, idx, time, own);
       if (own) this.drawHint(ctx, W, H, tl, time);
@@ -374,8 +390,10 @@ export class CsHudImpl implements CsHud {
         health: hud.health, armor: hud.armor, helmet: hud.helmet, money: hud.money,
         weapon: hud.weapon, clip: hud.clip, reserve: hud.reserve,
         // spectating in eye, the game's fov is the zoom of the player watched (90 in the other modes)
-        fov, scoped: (alive || spectating) && fov > 0 && fov <= 40,
-        hasBomb: hud.hasBomb, hasDefuser: hud.hasDefuser, inBuyZone: hud.inBuyZone,
+        // His own scope goes with the HUD's own zoom (SetFOV), a frame before the view's: in the game
+        // the scope is gone for one frame while the picture is still zoomed.
+        fov, scoped: spectating ? fov > 0 && fov <= 40 : alive && hud.fov > 0 && hud.fov <= 40,
+        hasBomb: hud.hasBomb, hasDefuser: hud.hasDefuser, inBuyZone: hud.inBuyZone, icons: hud.icons ?? null,
         player, ...since,
       };
     }
@@ -404,6 +422,7 @@ export class CsHudImpl implements CsHud {
       hasBomb: carries(player).bomb,
       hasDefuser: carries(player).defuser,
       inBuyZone: false,
+      icons: null,
       player,
       sinceHealth, sinceArmor: Infinity, sinceMoney: Infinity, sinceAmmo: Infinity,
     };
@@ -516,14 +535,24 @@ export class CsHudImpl implements CsHud {
       this.drawHudNumber(ctx, x + (empty?.w ?? 24), y, 3, true, v.armor, HUD_RGB, a);
     }
 
-    // money (CHudMoney::Draw): dollar sign + 5 right-aligned digits, one row above the ammo
+    // money (CHudAccountBalance::Draw): dollar sign + 5 right-aligned digits, one row above the ammo;
+    // after a change green or red fading back to orange, with the change itself above (moneyLookAt)
     if (v.money !== null) {
-      const a = fadeA(v.sinceMoney);
+      const look = v.exact && tl.moneyChanges ? moneyLookAt(tl.moneyChanges, time) : { rgb: HUD_RGB, alpha: fadeA(v.sinceMoney), delta: null };
       const my = Math.floor(H - fh * 3) + STATUS_Y_FIX;
       const dollarW = this.sprites.width('dollar') || 18;
       const x = Math.floor(W - 5 * nw - dollarW - 16);
-      this.sprites.draw(ctx, 'dollar', x, my, HUD_RGB, a);
-      this.drawHudNumber2(ctx, x + dollarW + 1, my, false, 5, v.money, HUD_RGB, a);
+      this.sprites.draw(ctx, 'dollar', x, my, look.rgb, look.alpha);
+      this.drawHudNumber2(ctx, x + dollarW + 1, my, false, 5, v.money, look.rgb, look.alpha);
+      if (look.delta) {
+        // the colour already scaled for the money, scaled again by what is left of the 2.5 s
+        const rgb = look.rgb.map((c) => Math.trunc((c * look.alpha) / 255)) as RGB;
+        const a = Math.min(255, look.delta.scale);
+        const dy = my - (fh + Math.trunc(fh / 2));
+        const sign = this.sprites.def(look.delta.amount < 0 ? 'minus' : 'plus');
+        if (sign) this.sprites.drawAdditive(ctx, sign, x + dollarW - sign.w, dy, rgb, a);
+        this.drawHudNumber2(ctx, x + dollarW + 1, dy, false, 5, Math.abs(look.delta.amount), rgb, a);
+      }
     }
 
     // ammo (CHudAmmo::Draw): clip | reserve + ammo icon
@@ -548,33 +577,35 @@ export class CsHudImpl implements CsHud {
     }
   }
 
-  /** CHudTimer::Draw; after the bomb is planted the clock is replaced by a blinking C4. */
+  /**
+   * CHudRoundTimer::Draw: orange at brightness 100; from 30 seconds left it flips to full red and
+   * back, faster as the time runs out (clockRedAt), and stays red at 0:00. From the plant to the
+   * next ShowTimer it is not drawn at all. Nothing stops it at the end of a round: it keeps
+   * counting down until the next round's RoundTime.
+   */
   private drawClock(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number): void {
     const clock = tl.roundClockAt(time);
-    if (clock.phase === 'none') return;
+    if (clock.phase === 'none' || !clock.round) return;
+    const r = clock.round;
+    const planted = r.bombPlantTime !== null && r.bombPlantTime <= time;
+    if (clockHiddenAt(tl.clockHidden, time)) return;
+    // also from the plant to the round's end (all a timeline without BombDrop / ShowTimer can tell)
+    if (clock.phase === 'bomb' || (clock.phase === 'over' && planted)) return;
+    let left = clock.secondsLeft;
+    if (clock.phase === 'over') left = Math.max(0, left - (time - r.endTime));
+    const resetAt = clock.phase === 'freeze' ? r.startTime : r.freezeEndTime;
+    const red = clockRedAt(time + left, resetAt, time);
     const fh = this.fontHeight();
     const nw = this.numberWidth();
     const watchW = this.sprites.width('stopwatch') || 24;
     const y = Math.floor(H - 1.5 * fh) + STATUS_Y_FIX;
     const x0 = Math.floor(W / 2) - watchW - 2 * nw;
-    if (clock.phase === 'bomb') {
-      if (!this.cfg.plantedC4Icon) return;
-      const plant = clock.round?.bombPlantTime ?? time;
-      const on = Math.floor((time - plant) * 2) % 2 === 0;
-      const c4 = this.sprites.def('c4');
-      if (c4) this.sprites.drawAdditive(ctx, c4, Math.floor(W / 2 - c4.w / 2), Math.floor(H - fh - fh / 2) - 4, RGB_REDISH, on ? 255 : MIN_ALPHA);
-      return;
-    }
-    const total = Math.max(0, Math.floor(clock.secondsLeft));
+    const total = Math.max(0, Math.trunc(left));
     const minutes = Math.floor(total / 60);
     const seconds = total - minutes * 60;
-    let rgb: RGB = HUD_RGB;
-    if (total <= 20) {
-      // m_flPanicTime: flips colour every (seconds / 40 + 0.1) s
-      const period = seconds / 40 + 0.1;
-      rgb = Math.floor(time / period) % 2 === 0 ? RGB_REDISH : HUD_RGB;
-    }
-    const a = MIN_ALPHA;
+    // red is set as it is (255, 16, 16), orange scaled down to 100 (ScaleColors)
+    const rgb: RGB = red ? RGB_REDISH : HUD_RGB;
+    const a = red ? 255 : MIN_ALPHA;
     this.sprites.draw(ctx, 'stopwatch', x0, y, rgb, a);
     const x = this.drawHudNumber2(ctx, x0 + watchW, y, false, 2, minutes, rgb, a);
     // the colon: two 2x2 dots (FillRGBA with the already dimmed colour at alpha 100)
@@ -584,18 +615,186 @@ export class CsHudImpl implements CsHud {
     this.drawHudNumber2(ctx, x + Math.floor(watchW / 4), y, true, 2, seconds, rgb, a);
   }
 
-  /** CHudStatusIcons: buy zone / C4 / defuse kit, stacked upward from the middle of the left edge. */
-  private drawStatusIcons(ctx: CanvasRenderingContext2D, H: number, v: ViewValues): void {
-    const icons: string[] = [];
-    if (v.inBuyZone) icons.push('buyzone');
-    if (v.hasBomb) icons.push('c4');
-    if (v.hasDefuser) icons.push('defuser');
+  /**
+   * CHudStatusIcons: buy zone / C4 / defuse kit, stacked upward from the middle of the left edge.
+   * An icon the server set to blink (the C4 in a bomb site) is drawn red (250, 0, 0) and in its own
+   * colour by turns, 0.1 s each.
+   */
+  private drawStatusIcons(ctx: CanvasRenderingContext2D, H: number, v: ViewValues, time: number): void {
+    // without the messages in order: buy zone, C4 and defuse kit, in green
+    const icons: readonly StatusIconState[] = v.icons ?? [
+      ...(v.inBuyZone ? ['buyzone'] : []), ...(v.hasBomb ? ['c4'] : []), ...(v.hasDefuser ? ['defuser'] : []),
+    ].map((name) => ({ name, rgb: null, flashing: false }));
     let y = Math.floor(H / 2);
-    for (const name of icons) {
-      const d = this.sprites.def(name);
+    const flashOn = Math.floor(time / ICON_FLASH) % 2 === 1;
+    for (const icon of icons) {
+      const d = this.sprites.def(icon.name);
       if (!d) continue;
       y -= d.h + 5;
-      this.sprites.drawAdditive(ctx, d, 5, y, STATUS_GREEN, 255);
+      const rgb = icon.flashing && !flashOn ? ICON_FLASH_RGB : icon.rgb ?? STATUS_GREEN;
+      this.sprites.drawAdditive(ctx, d, 5, y, rgb, 255);
+    }
+  }
+
+  // ------------------------------------------------------------------ status line, weapon menu, pickups
+
+  /**
+   * CHudStatusBar::Draw: the line about the player under the crosshair ("Enemy: name"), built by
+   * statusLine from the server's text and values. With hud_centerid 0 at x 10, 2.75 number heights
+   * above the bottom; else centred, hud_centerid lines of text below the middle. Yellow, or the
+   * team colour of the player it names. Not drawn while spectating.
+   */
+  private drawStatusLine(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number): void {
+    const events = tl.statusBar;
+    if (!events?.length) return;
+    let i = -1;
+    for (let lo = 0, hi = events.length; lo < hi;) { const m = (lo + hi) >> 1; if (events[m].time <= time) { i = m; lo = m + 1; } else hi = m; }
+    if (i < 0) return;
+    const e = events[i];
+    if (!e.text) return;
+    const line = statusLine(this.localize(e.text), e.values, (slot) => (slot >= 1 && slot <= tl.info.maxClients ? tl.nameAt(slot, time) : null));
+    if (!line.text) return;
+    const font = this.engineFont();
+    const center = this.cfg.centerId ?? 0;
+    let x = 10, y = H - Math.trunc(this.fontHeight() * 2.75);
+    if (center !== 0) {
+      const w = this.textWidth(ctx, line.text, font);
+      x = Math.trunc(Math.max(2, W - w) / 2);
+      y = Math.trunc(H / 2 + font.tall * center);
+    }
+    const rgb = line.colorSlot ? TEAM_RGB[tl.teamAt(line.colorSlot, time)] ?? STATUS_YELLOW : STATUS_YELLOW;
+    this.drawConsoleString(ctx, x, y, line.text, rgbCss(rgb), font);
+  }
+
+  private menuSteps = new WeakMap<DemoTimeline, MenuStep[]>();
+
+  /**
+   * CHudAmmo::DrawWList: while the recorder picks a weapon, the five row headers along the top from
+   * x 138 (70 below 640 wide), the open row with a picture of each of its weapons (the picked one
+   * highlighted, a bar of the rounds carried) and small boxes for the weapons of the other rows,
+   * orange, red when out of ammo.
+   */
+  private drawWeaponMenu(ctx: CanvasRenderingContext2D, W: number, tl: DemoTimeline, time: number): void {
+    const menu = tl.weaponMenu;
+    if (!menu?.keys.length) return;
+    let steps = this.menuSteps.get(tl);
+    if (!steps) { steps = weaponMenuSteps(tl, this.cfg.fastSwitch ?? false); this.menuSteps.set(tl, steps); }
+    const pick = weaponMenuAt(steps, time, tl.rounds, true);
+    if (!pick) return;
+    let bits = -1;
+    for (const c of menu.carried) { if (c.time <= time) bits = c.bits; else break; }
+    const has = (id: number) => bits === -1 || (id < 32 && (bits & (1 << id)) !== 0);
+    const hud = tl.recorderHudAt(time);
+    const inHand = (hud?.weapon ?? '').toLowerCase();
+    const rows: (typeof menu.weapons[number])[][] = [[], [], [], [], []];
+    for (const w of menu.weapons) if (w.slot >= 0 && w.slot < 5 && has(w.id)) rows[w.slot].push(w);
+    for (const r of rows) r.sort((a, b) => a.position - b.position);
+    const nameOf = (w: typeof menu.weapons[number]) => canonicalWeapon(w.name ?? '') ?? '';
+    const ammoOf = (w: typeof menu.weapons[number]) => (w.ammo1 !== undefined && w.ammo1 >= 0 ? tl.ammoCountAt?.(w.ammo1, time) ?? null : null);
+    // WeaponsResource::HasAmmo: no ammo type, rounds carried, a loaded weapon in hand, or "select on empty"
+    const hasAmmo = (w: typeof menu.weapons[number]) => {
+      if (w.max1 === -1 || w.ammo1 === undefined || w.ammo1 < 0 || ((w.flags ?? 0) & 1)) return true;
+      const n = ammoOf(w);
+      if (n === null || n > 0) return true;
+      if (nameOf(w) === canonicalWeapon(inHand)) return (hud?.clip ?? 0) > 0;
+      return true;   // a gun not in hand: the game knows its clip, the demo does not
+    };
+    let active = pick === 'list' ? -1 : pick.slot;
+    if (active >= 0 && !rows[active].length) active = -1;
+    const bucket = this.sprites.def('bucket1');
+    const bw = bucket?.w ?? 20, bh = bucket?.h ?? 20;
+    const pictureOf = (w: typeof menu.weapons[number], kind: 'weapon' | 'weapon_s') => this.sprites.weaponDef(nameOf(w), kind);
+    const activeW = active >= 0 ? pictureOf(rows[active][0], 'weapon_s')?.w ?? bw : bw;
+    const x0 = W < 640 ? 70 : 138;
+    let x = x0;
+    for (let i = 0; i < 5; i++) {
+      this.sprites.draw(ctx, `bucket${i + 1}`, x, 10, HUD_RGB, 255);
+      x += (i === active ? activeW : bw) + 5;
+    }
+    x = x0;
+    const abW = W < 640 ? 10 : 20, abH = W < 640 ? 2 : 4;
+    for (let i = 0; i < 5; i++) {
+      let y = bh + 10;
+      if (i === active) {
+        for (const w of rows[i]) {
+          const full = hasAmmo(w);
+          const rgb = full ? HUD_RGB : RGB_REDISH, a = full ? 192 : 128;
+          const picked = pick !== 'list' && w.slot === pick.slot && w.position === pick.position;
+          const pic = pictureOf(w, picked ? 'weapon_s' : 'weapon');
+          this.sprites.drawAdditive(ctx, pic, x, y, rgb, a);
+          if (picked) this.sprites.draw(ctx, 'selection', x, y, rgb, a);
+          this.drawAmmoBar(ctx, x + Math.trunc(abW / 2), y + 3, abW, abH, ammoOf(w), w.max1 ?? 0);
+          y += (pictureOf(w, 'weapon_s')?.h ?? 45) + 5;
+        }
+        x += activeW + 5;
+      } else {
+        for (const w of rows[i]) {
+          const full = hasAmmo(w);
+          this.fillAdditive(ctx, x, y, bw, bh, full ? HUD_RGB : RGB_REDISH, full ? 128 : 96);
+          y += bh + 5;
+        }
+        x += bw + 5;
+      }
+    }
+  }
+
+  /** DrawAmmoBar: green for the share of the most rounds carried, orange (alpha 128) for the rest. */
+  private drawAmmoBar(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, count: number | null, max: number): void {
+    if (!count || max <= 0) return;
+    const f = Math.min(1, count / max);
+    let filled = 0;
+    if (f > 0) {
+      filled = Math.max(1, Math.trunc(f * w));
+      this.fillAdditive(ctx, x, y, filled, h, AMMO_BAR_GREEN, 255);
+    }
+    this.fillAdditive(ctx, x + filled, y, w - filled, h, HUD_RGB, 128);
+  }
+
+  /**
+   * HistoryResource::DrawAmmoHistory: what the recorder picked up or bought, a row each going up
+   * from the bottom right, for hud_drawhistory_time seconds: ammo as its icon with the rounds to its
+   * left, a weapon as its menu picture (red when out of ammo), an item as its HUD sprite.
+   */
+  private drawPickups(ctx: CanvasRenderingContext2D, W: number, H: number, tl: DemoTimeline, time: number): void {
+    const pickups = tl.pickups;
+    if (!pickups?.length) return;
+    const weapons = [...(tl.weaponMenu?.weapons ?? [])].sort((a, b) => a.id - b.id);
+    const byId = new Map(weapons.map((w) => [w.id, w]));
+    const shown = pickups.filter((p) => p.kind !== 'item' || this.sprites.def(p.name));
+    const gap = HISTORY_GAP;
+    const lines = pickupHistoryAt(shown, time, this.cfg.historyTime ?? 5, historyRows(H, gap));
+    const font = this.engineFont();
+    for (const l of lines) {
+      const p = l.item;
+      const y = H - ((gap + 5) * l.row + 2 * gap + 72);
+      if (p.kind === 'ammo') {
+        // the icon of the first weapon using that ammo (GetAmmoPicFromWeapon)
+        const w = weapons.find((x) => x.ammo1 === p.id) ?? weapons.find((x) => x.ammo2 === p.id);
+        const icon = w ? this.sprites.weaponDef(canonicalWeapon(w.name ?? '') ?? '', 'ammo') : null;
+        const xpos = W - 24;
+        if (icon) this.sprites.drawAdditive(ctx, icon, xpos, y, HUD_RGB, l.alpha);
+        // DrawHudNumberString: the number right-aligned ending at the icon
+        const text = String(p.count);
+        const tw = this.textWidth(ctx, text, font);
+        const prevOp = ctx.globalCompositeOperation;
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.font = font.css;
+        ctx.textBaseline = 'alphabetic';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = rgbCss(HUD_RGB.map((c) => Math.trunc((c * l.alpha) / 255)) as RGB);
+        ctx.fillText(text, Math.max(W - 124, xpos - tw), y + font.em * VERDANA_ASCENT);
+        ctx.globalCompositeOperation = prevOp;
+      } else if (p.kind === 'weapon') {
+        const w = byId.get(p.id);
+        const pic = w ? this.sprites.weaponDef(canonicalWeapon(w.name ?? '') ?? '', 'weapon') : null;
+        if (!pic) continue;
+        const n = w?.ammo1 !== undefined && w.ammo1 >= 0 ? tl.ammoCountAt?.(w.ammo1, time) ?? null : null;
+        const empty = w?.max1 !== -1 && n === 0 && !((w?.flags ?? 0) & 1);
+        this.sprites.drawAdditive(ctx, pic, W - pic.w, y, empty ? RGB_REDISH : HUD_RGB, l.alpha);
+      } else {
+        const d = this.sprites.def(p.name);
+        if (d) this.sprites.drawAdditive(ctx, d, W - d.w - 10, y, HUD_RGB, l.alpha);
+      }
     }
   }
 
@@ -800,8 +999,8 @@ export class CsHudImpl implements CsHud {
       const icon = this.killIconDef(kill.weapon);
       const iconW = icon?.w ?? 0;
       const suicide = kill.killer === 0 || kill.killer === kill.victim;
-      const victim = tl.nameAt(kill.victim, kill.time);
-      const killer = suicide ? '' : tl.nameAt(kill.killer, kill.time);
+      const victim = kill.victimName ?? tl.nameAt(kill.victim, kill.time);
+      const killer = suicide ? '' : kill.killerName ?? tl.nameAt(kill.killer, kill.time);
       const victimW = this.textWidth(ctx, victim, font);
       let x = W - KF_RIGHT - victimW - KF_ICON_GAP_R - iconW - KF_ICON_GAP_L;
       if (kill.headshot && hsDef) x -= hsDef.w;

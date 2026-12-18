@@ -3,7 +3,8 @@
 // key, the watched player's health reports, the scoreboard's title and latency column.
 // Built once from the raw demo by buildHudExtra(); the Timeline hands it out.
 import type {
-  AudioMessageEvent, CommandSoundEvent, DamageEvent, HudHintEvent, ProgressBarEvent, SpectatorUpdateEvent, TextMessageEvent, WeaponMenuData,
+  AudioMessageEvent, CommandSoundEvent, DamageEvent, HudHintEvent, MoneyChangeEvent, PickupEvent, ProgressBarEvent, SpectatorUpdateEvent,
+  StatusBarEvent, StatusIconState, TextMessageEvent, WeaponMenuData,
 } from '../contract/types.ts';
 import type { GameMsg, RawDemo } from './parser.ts';
 import type { Series } from './data.ts';
@@ -25,6 +26,98 @@ export interface HudExtraData {
   pings: { slot: number; s: Series }[];
   /** Per slot: who sat in it over time, as the server announced it. name '' = the slot was freed. */
   roster: { slot: number; changes: { time: number; name: string }[] }[];
+  /** Missing in data saved by older versions. */
+  moneyChanges?: MoneyChangeEvent[];
+  clockHidden?: { from: number; to: number }[];
+  statusBar?: StatusBarEvent[];
+  pickups?: PickupEvent[];
+}
+
+/**
+ * The money messages as the HUD takes them (CHudAccountBalance::MsgFunc_Money): the change is the
+ * new amount less the one it had, and ResetHUD sets that back to 0 (CHudAccountBalance::Reset), so
+ * the first amount after a respawn counts as gained.
+ */
+export function moneyChanges(msgs: readonly GameMsg[]): MoneyChangeEvent[] {
+  const out: MoneyChangeEvent[] = [];
+  let had = 0;
+  for (const m of msgs) {
+    if (m.k === 'resethud') had = 0;
+    else if (m.k === 'money' && Number.isFinite(m.t)) {
+      out.push({ time: m.t, money: m.money, delta: m.money - had, showDelta: m.showDelta });
+      had = m.money;
+    }
+  }
+  return out;
+}
+
+/**
+ * When the round clock is hidden: CHudRoundTimer::Draw draws nothing while IsBombPlanted(), which a
+ * BombDrop message with the planted flag sets and only the next ShowTimer clears (CHud::Init,
+ * MsgFunc_BombDrop and MsgFunc_ShowTimer are the only places the game touches it). So a player's
+ * demo from a server that sends no ShowTimer has no clock after the first plant, as in the game.
+ * An HLTV proxy gets no ShowTimer and the game shows it the spectator panel instead; the player's
+ * HUD drawn over an HLTV demo shows the clock again from the next RoundTime.
+ */
+export function clockHiddenSpans(msgs: readonly GameMsg[], endTime: number, hltv = false): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  let from: number | null = null;
+  for (const m of msgs) {
+    if (!Number.isFinite(m.t)) continue;
+    if (m.k === 'bombdrop' && m.planted === 1) { if (from === null) from = m.t; }
+    else if (from !== null && (m.k === 'showtimer' || (hltv && m.k === 'roundtime'))) {
+      if (m.t > from) out.push({ from, to: m.t });
+      from = null;
+    }
+  }
+  if (from !== null && endTime > from) out.push({ from, to: endTime });
+  return out;
+}
+
+/**
+ * CHudStatusIcons' list at a time (EnableIcon / DisableIcon): an icon switched on keeps its place
+ * or takes the first free one, switched off it frees its place. The game draws them upward from
+ * the middle of the screen in this order. Status 2 blinks.
+ */
+export function statusIconList(events: readonly { t: number; name: string; status: number; rgb: number }[], time: number): StatusIconState[] {
+  const slots: (StatusIconState | null)[] = [];
+  for (const e of events) {
+    if (e.t > time) break;
+    const key = e.name.toLowerCase();
+    let i = slots.findIndex((s) => s?.name.toLowerCase() === key);
+    if (e.status === 0) { if (i >= 0) slots[i] = null; continue; }
+    if (i < 0) { i = slots.indexOf(null); if (i < 0) i = slots.length; }
+    const rgb: StatusIconState['rgb'] = e.rgb >= 0 ? [(e.rgb >> 16) & 255, (e.rgb >> 8) & 255, e.rgb & 255] : null;
+    slots[i] = { name: e.name, rgb, flashing: e.status === 2 };
+  }
+  return slots.filter((s): s is StatusIconState => s !== null);
+}
+
+/**
+ * The status line's text and values after every change (CHudStatusBar). Only line 0 is drawn;
+ * ResetHUD empties both (value 0 always reads as set).
+ */
+export function statusBarEvents(msgs: readonly GameMsg[]): StatusBarEvent[] {
+  const out: StatusBarEvent[] = [];
+  let text = '';
+  let values: number[] = [1, 0, 0, 0, 0, 0, 0, 0];
+  for (const m of msgs) {
+    if (!Number.isFinite(m.t)) continue;
+    if (m.k === 'resethud') {
+      if (!text && values.every((v, i) => v === (i === 0 ? 1 : 0))) continue;
+      text = '';
+      values = [1, 0, 0, 0, 0, 0, 0, 0];
+    } else if (m.k === 'statustext') {
+      if (m.line !== 0) continue;
+      text = m.text;
+    } else if (m.k === 'statusvalue') {
+      if (m.index < 1 || m.index > 7) continue;
+      values = values.slice();
+      values[m.index] = m.value;
+    } else continue;
+    out.push({ time: m.t, text, values });
+  }
+  return out;
 }
 
 // TextMsg destinations (the game's HUD_PRINT... numbers). 1 and 2 only go to the console.
@@ -148,9 +241,15 @@ export function buildHudExtra(raw: RawDemo, msgs: readonly GameMsg[], t0: number
       keys: raw.menuKeys ?? [],
       textMenus,
       carried: (raw.ownWeaponBits ?? []).map(([time, bits]) => ({ time, bits })),
-      weapons: raw.hud.weaponList.map((w) => ({ id: w.id, slot: w.slot, position: w.pos })),
+      weapons: raw.hud.weaponList.map((w) => ({
+        id: w.id, slot: w.slot, position: w.pos, name: w.name, ammo1: w.ammo1, max1: w.max1, ammo2: w.ammo2, max2: w.max2, flags: w.flags,
+      })),
     },
     scoreboardSpans: scoreboardSpans(raw.scoreKeys ?? [], tEnd),
     spectatorUpdates, serverNames, pings, roster,
+    moneyChanges: moneyChanges(msgs),
+    clockHidden: clockHiddenSpans(msgs, tEnd, raw.hltv),
+    statusBar: statusBarEvents(msgs),
+    pickups: msgs.flatMap((m) => (m.k === 'pickup' && Number.isFinite(m.t) ? [{ time: m.t, kind: m.kind, id: m.id, count: m.count, name: m.name }] : [])),
   };
 }

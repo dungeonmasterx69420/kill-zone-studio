@@ -1,9 +1,14 @@
 // Studio model lighting from the map, after the engine's StudioDynamicLight:
 //  - sky light: when a trace from the model along the sun direction reaches the sky, the light is
-//    the sky colour (sv_skycolor, from the map's light_environment) coming along the sun vector;
-//  - otherwise the lightmap colour of the floor below (MapModel.lightAt), coming from above, tilted
-//    towards the brighter side by a 4-sample gradient;
-//  - shade = 0.9 * strongest channel, ambient = the rest (capped at 128, sum at 255).
+//    the sky colour (sv_skycolor) coming along the sun vector. Both come from the demo's
+//    svc_newmovevars, which is what the server's light_environment really set; the map's own keys
+//    are only the fallback (they can disagree: de_tuscan's sun is flat in the game);
+//  - otherwise (no sky colour, or the trace ends on a wall) the lightmap colour of the floor below
+//    (MapModel.lightAt), coming from above, tilted towards the brighter side by a 4-sample gradient
+//    of the raw light;
+//  - dynamic lights add radius minus distance each and pull the direction their way;
+//  - shade = 0.9 * the length of the summed light vector, ambient = the total minus that (capped
+//    at 128, sum at 255).
 import type { MapModel } from '../contract/modules.ts';
 import type { Vec3 } from '../contract/types.ts';
 import { lightCurveInverse } from './lighting.ts';
@@ -58,6 +63,13 @@ export class ModelLighting {
     this.skyTopZ = map ? map.bounds.max[2] : 0;
   }
 
+  /** The sun the demo's server sent (svc_newmovevars); null keeps the map's own. */
+  useDemoSky(sky: SkyLight | null | undefined): void {
+    if (!sky) return;
+    const l = Math.hypot(sky.vec[0], sky.vec[1], sky.vec[2]);
+    this.sky = { color: [sky.color[0], sky.color[1], sky.color[2]], vec: l > 0 ? [sky.vec[0] / l, sky.vec[1] / l, sky.vec[2] / l] : [0, 0, -1] };
+  }
+
   /** Whether a world trace from `start` along `end` ends on the sky. */
   private hitsSky(start: Vec3, end: Vec3): boolean {
     const map = this.map;
@@ -92,7 +104,7 @@ export class ModelLighting {
     let dir: Vec3 = [0, 0, -1];
     let light: Vec3 = [0, 0, 0];
     const src: Vec3 = [origin[0], origin[1], origin[2] + 8];
-    if (this.sky) {
+    if (this.sky && this.sky.color[0] + this.sky.color[1] + this.sky.color[2] !== 0) {
       const v = this.sky.vec;
       const end: Vec3 = [origin[0] - v[0] * 8192, origin[1] - v[1] * 8192, origin[2] - v[2] * 8192];
       if (this.hitsSky(src, end)) {
@@ -100,25 +112,37 @@ export class ModelLighting {
         light = [this.sky.color[0], this.sky.color[1], this.sky.color[2]];
       }
     }
-    if (light[0] + light[1] + light[2] < 16) {
+    if (light[0] + light[1] + light[2] <= 0) {
       // lightAt gives the floor's light as the walls draw it (after the light curve): undo the curve.
-      const l = map.lightAt(origin);
-      light = [lightCurveInverse(l[0]) * 255, lightCurveInverse(l[1]) * 255, lightCurveInverse(l[2]) * 255];
-      // Gradient of the floor light around the point gives a sideways tilt.
+      const raw = (p: Vec3): Vec3 => {
+        if (map.lightRawAt) return map.lightRawAt(p);
+        const l = map.lightAt(p);
+        return [lightCurveInverse(l[0]) * 255, lightCurveInverse(l[1]) * 255, lightCurveInverse(l[2]) * 255];
+      };
+      light = raw(src);
+      // Gradient of the raw floor light around the point gives a sideways tilt.
       const g = (dx: number, dy: number) => {
-        const c = map.lightAt([origin[0] + dx, origin[1] + dy, origin[2]]);
-        return (c[0] + c[1] + c[2]) / 3;
+        const c = raw([src[0] + dx, src[1] + dy, src[2]]);
+        return (c[0] + c[1] + c[2]) / 768;
       };
       const g0 = g(-16, -16), g1 = g(16, -16), g2 = g(16, 16), g3 = g(-16, 16);
       dir = normalize([g0 - g1 - g2 + g3, g1 + g0 - g2 - g3, -1]);
     }
-    if (this.dlights.length) addDlightsToModel(this.dlights, origin, light, dir);
+    // StudioDynamicLight: the light as a vector (direction times strength) plus each dlight's pull;
+    // the total counts every dlight's full amount, the shade only the length of the sum.
     let total = Math.max(light[0], light[1], light[2]);
+    if (total === 0) total = 1;
+    const vec: Vec3 = [dir[0] * total, dir[1] * total, dir[2] * total];
+    if (this.dlights.length) {
+      const add = addDlightsToModel(this.dlights, origin, light, vec);
+      total += add;
+      if (add > 0) dir = normalize(vec);
+    }
     // The engine's normalised lightcolor: raw light / strongest channel (a yellow sun stays as yellow
     // on models as in the game; checked on a real CS 1.6 frame (1280x960)).
-    const hue: Vec3 = total > 0 ? [light[0] / total, light[1] / total, light[2] / total] : [1, 1, 1];
-    if (total === 0) total = 1;
-    let shade = total * 0.9;
+    const top = Math.max(light[0], light[1], light[2]);
+    const hue: Vec3 = top > 0 ? [light[0] / top, light[1] / top, light[2] / top] : [1, 1, 1];
+    let shade = Math.hypot(vec[0], vec[1], vec[2]) * 0.9;
     let ambient = total - shade;
     if (ambient > 128) ambient = 128;
     if (ambient + shade > 255) shade = 255 - ambient;

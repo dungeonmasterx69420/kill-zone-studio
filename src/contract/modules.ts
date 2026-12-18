@@ -54,6 +54,8 @@ export interface MapModel {
   traceLine(start: Vec3, end: Vec3): { fraction: number; endPos: Vec3; normal: Vec3 | null };
   /** Light level at a point, 0..1 per channel (from lightmaps), for lighting studio models. */
   lightAt(point: Vec3): [number, number, number];
+  /** The raw light (0..255, before any curve) of the floor below a point, as models are lit by it. */
+  lightRawAt?(point: Vec3): [number, number, number];
   /** Animated textures and water follow demo time (the viewer calls it every frame). */
   setTime?(t: number): void;
   /** BSP contents at a point (-1 empty, -2 solid, -6 sky, ...); the viewer uses it for sky light. */

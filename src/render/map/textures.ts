@@ -93,6 +93,11 @@ function makeTexture(rgba: Uint8Array, w: number, h: number, anisotropy: number)
   return t;
 }
 
+/** "-0name".."-9name": a random tiling texture, keyed by the rest of the name. */
+export function tileKeyOf(name: string): string | null {
+  return name.length > 2 && name[0] === '-' && name[1] >= '0' && name[1] <= '9' ? name.substring(2).toLowerCase() : null;
+}
+
 export async function loadMapTextures(fs: GameFS, bsp: BspFile, tables: GammaTables, opts: TextureLoadOptions): Promise<MapTextureSet> {
   // Which textures do faces use (any model), plus every frame of the animated ones.
   const used = new Set<number>();
@@ -104,6 +109,10 @@ export async function loadMapTextures(fs: GameFS, bsp: BspFile, tables: GammaTab
   const usedAnimKeys = new Set<string>();
   for (const i of used) { const k = animKeyOf(bsp.textures[i].name); if (k) usedAnimKeys.add(k); }
   for (const t of bsp.textures) { const k = animKeyOf(t.name); if (k && usedAnimKeys.has(k)) used.add(t.index); }
+  // every variant of a random tiling texture ("-0name".."-9name"): the game picks one per face
+  const usedTileKeys = new Set<string>();
+  for (const i of used) { const k = tileKeyOf(bsp.textures[i].name); if (k) usedTileKeys.add(k); }
+  for (const t of bsp.textures) { const k = tileKeyOf(t.name); if (k && usedTileKeys.has(k)) used.add(t.index); }
 
   const needWad = [...used].filter((i) => {
     const t = bsp.textures[i];

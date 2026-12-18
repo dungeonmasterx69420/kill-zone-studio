@@ -2,7 +2,7 @@
 // would have on screen at that moment. No drawing here, so the rules can be tested without a canvas.
 // The numbers come from the game's client library; each is named with the function it was read from.
 import type {
-  DamageEvent, HudHintEvent, ProgressBarEvent, SpectatorUpdateEvent, TextMessageEvent, Vec3,
+  DamageEvent, HudHintEvent, MoneyChangeEvent, ProgressBarEvent, SpectatorUpdateEvent, TextMessageEvent, Vec3, WeaponMenuData,
 } from '../contract/types.ts';
 
 /** Index of the last element with time <= t in a list sorted by time, -1 if none. */
@@ -268,4 +268,301 @@ export function scoreboardOpenAt(tl: { scoreboardSpans?: readonly { from: number
     if (time < s.to) return true;
   }
   return false;
+}
+
+// ------------------------------------------------------------------ money
+
+/** The money's look at a time (CHudAccountBalance::Draw); `delta` is the amount drawn above it. */
+export interface MoneyLook {
+  rgb: [number, number, number];
+  alpha: number;
+  delta: { amount: number; scale: number } | null;
+}
+
+/**
+ * After a Money message that changed the amount the money fades for 5 s from green (gained) or
+ * red (spent) back to orange, and its brightness from 228 to 100. A message with the server's
+ * flag set also shows the change above the money, fading out over 2.5 s. A message that changes
+ * nothing turns the change off and leaves the fade running, in orange.
+ */
+export function moneyLookAt(changes: readonly MoneyChangeEvent[], time: number): MoneyLook {
+  const plain: MoneyLook = { rgb: [255, 160, 0], alpha: 100, delta: null };
+  const i = lastAt(changes, time);
+  if (i < 0) return plain;
+  const last = changes[i];
+  let k = i;
+  while (k >= 0 && changes[k].delta === 0) k--;
+  if (k < 0) return plain;
+  const fade = MONEY_FADE - (time - changes[k].time);
+  if (fade <= 0) return plain;
+  const q = fade / MONEY_FADE;
+  const alpha = Math.trunc(100 + 128 * q);
+  let rgb: [number, number, number] = [255, 160, 0];
+  if (last.delta > 0) rgb = [Math.trunc(255 * (1 - q)), Math.trunc(160 * (1 - q) + 255 * q), 0];
+  else if (last.delta < 0) rgb = [255, Math.trunc(160 * (1 - q)), 0];
+  let delta: MoneyLook['delta'] = null;
+  const left = MONEY_DELTA_FADE - (time - last.time);
+  if (last.delta !== 0 && last.showDelta && left > 0) delta = { amount: last.delta, scale: Math.trunc((left / MONEY_DELTA_FADE) * 256) };
+  return { rgb, alpha, delta };
+}
+const MONEY_FADE = 5, MONEY_DELTA_FADE = 2.5;
+
+// ------------------------------------------------------------------ round clock
+
+/**
+ * Whether the round clock is drawn red (CHudRoundTimer::Draw). From 30 seconds left it flips
+ * between red and orange, every 0.8 s, then 0.4 s from 20, 0.2 s from 10, 0.1 s from 5 and
+ * 0.05 s from 2 seconds; the first flip (to red) comes on the first frame at 30 or less after the
+ * last RoundTime message. At 0 it stays red. `endsAt` is when the clock reaches 0:00.
+ */
+export function clockRedAt(endsAt: number, resetAt: number, time: number): boolean {
+  const secondsAt = (t: number) => Math.trunc(endsAt - t);
+  if (secondsAt(time) <= 0) return true;
+  // the first frame with 30 or less: the clock's seconds drop to 30 when endsAt - t < 31
+  let flip = Math.max(resetAt, endsAt - 31);
+  if (time < flip) return false;
+  let red = false;
+  for (let n = 0; n < 10000; n++) {
+    red = !red;
+    const s = secondsAt(flip);
+    const step = s <= 2 ? 0.05 : s <= 5 ? 0.1 : s <= 10 ? 0.2 : s <= 20 ? 0.4 : 0.8;
+    const next = flip + step;
+    if (next >= time) break;
+    flip = next;
+  }
+  return red;
+}
+
+/** Whether a time falls in one of the stretches the clock was hidden (planted bomb to ShowTimer). */
+export function clockHiddenAt(spans: readonly { from: number; to: number }[] | undefined, time: number): boolean {
+  if (!spans) return false;
+  for (const s of spans) {
+    if (s.from > time) break;
+    if (time < s.to) return true;
+  }
+  return false;
+}
+
+// ------------------------------------------------------------------ status line
+
+/**
+ * The status line as CHudStatusBar::ParseStatusString builds it from the server's text and
+ * values. The text has parts split by line breaks, each starting with the number of the value
+ * that must be set for the part to show; the parts that show are joined. %pN puts in the name of
+ * player N (and gives the line that player's team colour), %cN "Friend" / "Enemy" / "Hostage" for
+ * 1 / 2 / 3, %hN "Health", %iN the value as a number, %% a percent sign.
+ */
+export function statusLine(text: string, values: readonly number[], nameOf: (slot: number) => string | null): { text: string; colorSlot: number } {
+  let out = '';
+  let colorSlot = 0;
+  let i = 0;
+  const digits = (from: number) => { let j = from; while (j < text.length && text[j] >= '0' && text[j] <= '9') j++; return j; };
+  const numberAt = (from: number) => {
+    let j = from;
+    while (j < text.length && /\s/.test(text[j])) j++;
+    let sign = 1;
+    if (text[j] === '-' || text[j] === '+') { if (text[j] === '-') sign = -1; j++; }
+    const e = digits(j);
+    return e > j ? sign * Number(text.slice(j, e)) : 0;
+  };
+  while (i < text.length) {
+    while (text[i] === '\n') i++;
+    if (i >= text.length) break;
+    const idx = numberAt(i);
+    if (idx >= 0 && idx <= 7 && values[idx]) {
+      i = digits(i);
+      while (i < text.length && text[i] !== '\n') {
+        if (text[i] !== '%') { out += text[i++]; continue; }
+        const kind = text[i + 1];
+        if (kind === '%') { out += '%'; i += 2; continue; }
+        const n = numberAt(i + 2);
+        i = digits(i + 2);
+        if (n < 0 || n > 7) continue;
+        const v = values[n] ?? 0;
+        if (kind === 'h') out += 'Health';
+        else if (kind === 'i') out += String(v);
+        else if (kind === 'p') { out += nameOf(v) ?? '******'; colorSlot = v; }
+        else if (kind === 'c') out += v === 1 ? 'Friend' : v === 2 ? 'Enemy' : v === 3 ? 'Hostage' : '';
+      }
+    } else {
+      while (i < text.length && text[i] !== '\n') i++;
+    }
+  }
+  return { text: out, colorSlot };
+}
+
+// ------------------------------------------------------------------ pickup history
+
+/** One line of the pickup list on the right (HistoryResource). */
+export interface HistoryLine<T> { item: T; row: number; alpha: number }
+
+/**
+ * The pickup list at a time (HistoryResource::AddToHistory / DrawAmmoHistory): each pickup takes
+ * the next row up from the bottom and stays `hold` seconds (hud_drawhistory_time), fading for the
+ * last 3.2 s (brightness 80 per second left, at most 255). Rows go back to the bottom once the list
+ * is empty or the next row would be higher than `rows` allows. Ammo pickups of 0 rounds are left out.
+ */
+export function pickupHistoryAt<T extends { time: number; kind: string; count: number }>(
+  items: readonly T[], time: number, hold: number, rows: number,
+): HistoryLine<T>[] {
+  const slots: ({ item: T; until: number } | null)[] = new Array(HISTORY_SLOTS).fill(null);
+  let next = 0;
+  const expire = (t: number) => {
+    let any = false;
+    for (let s = 0; s < slots.length; s++) {
+      const e = slots[s];
+      if (e && e.until <= t) slots[s] = null;
+      if (slots[s]) any = true;
+    }
+    if (!any) next = 0;
+  };
+  for (const it of items) {
+    if (it.time > time) break;
+    if (it.kind === 'ammo' && !it.count) continue;
+    expire(it.time);
+    if (next >= rows || next >= HISTORY_SLOTS) next = 0;
+    slots[next++] = { item: it, until: it.time + hold };
+  }
+  expire(time);
+  const out: HistoryLine<T>[] = [];
+  for (let s = 0; s < slots.length; s++) {
+    const e = slots[s];
+    if (e) out.push({ item: e.item, row: s, alpha: Math.min(255, Math.trunc((e.until - time) * 80)) });
+  }
+  return out;
+}
+const HISTORY_SLOTS = 12;
+
+/** How many rows of the pickup list fit (AMMO_PICKUP_GAP, AMMO_PICKUP_PICK_HEIGHT, the limit at 100 above the bottom). */
+export function historyRows(H: number, gap: number): number {
+  let n = 0;
+  while ((gap + 5) * n + 2 * gap + 72 <= H - 100) n++;
+  return n;
+}
+
+// ------------------------------------------------------------------ weapon menu
+
+/** What the weapon menu shows: a weapon picked in a row, or only the rows ('list': the row was empty). */
+export type MenuPick = { slot: number; position: number } | 'list';
+
+/** A key that reached the weapon menu: the sound it made and the menu after it (null = closed). */
+export interface MenuStep { time: number; sound: 'row' | 'step' | 'chosen' | 'closed' | null; open: MenuPick | null }
+
+/** What weaponMenuSteps reads of a timeline. */
+export interface MenuTimeline {
+  readonly info: { recorderSlot: number | null };
+  readonly rounds: readonly { startTime: number }[];
+  readonly weaponMenu?: WeaponMenuData;
+  recorderViewAt?(time: number): { spectating: boolean } | null;
+  recorderHudAt(time: number): { health: number; weapon: string | null } | null;
+}
+
+/** Rows of the weapon menu (the game's MAX_WEAPON_SLOTS): number keys 1 to 6. */
+const MENU_LAST_ROW = 5;
+/** The suit: a bit the game sets for every player, not a weapon. */
+const SUIT_BIT = 0x80000000;
+
+/**
+ * The recorder's weapon menu, key by key (CHudAmmo, WeaponsResource::SelectSlot, UserCmd_NextWeapon
+ * in the game's client). A number key opens its row on the first weapon there ("wpn_hudon"), the
+ * same key again steps through the row ("wpn_moveselect"), fire takes the weapon picked
+ * ("wpn_select"), cancelselect closes the menu ("wpn_hudoff"). With hud_fastswitch on, a row of one
+ * weapon and the next / previous weapon keys switch at once with the sound of picking a row,
+ * without opening the menu. A text menu of the server takes the number keys while it is up; dead
+ * players and a new round close the menu. `fastSwitch` is the viewer's hud_fastswitch: the game
+ * runs the recorded keys through the HUD of whoever plays the demo.
+ */
+export function weaponMenuSteps(tl: MenuTimeline, fastSwitch: boolean): MenuStep[] {
+  const menu = tl.weaponMenu;
+  if (!menu || !menu.keys.length || !tl.info.recorderSlot) return [];
+  const rows = new Map<number, { id: number; position: number; name: string }[]>();
+  for (const w of menu.weapons) {
+    let r = rows.get(w.slot);
+    if (!r) rows.set(w.slot, (r = []));
+    r.push({ id: w.id, position: w.position, name: (w.name ?? '').toLowerCase().replace(/^weapon_/, '') });
+  }
+  for (const r of rows.values()) r.sort((a, b) => a.position - b.position);
+  const order = [...rows.keys()].sort((a, b) => a - b).flatMap((slot) => rows.get(slot)!.map((w) => ({ slot, ...w })));
+
+  const out: MenuStep[] = [];
+  let carriedAt = -1, bits = 0;
+  const carriedKnown = menu.carried.length > 0;
+  let menuAt = 0, menuSlots = 0, menuUntil = -1, menuUp = false;
+  let roundAt = 0;
+  let chosen: MenuPick | null = null;
+  const has = (id: number) => !carriedKnown || (id < 32 && (bits & (1 << id)) !== 0);
+  const first = (slot: number) => rows.get(slot)?.find((w) => has(w.id)) ?? null;
+  const next = (slot: number, position: number) => rows.get(slot)?.find((w) => w.position > position && has(w.id)) ?? null;
+  const step = (time: number, sound: MenuStep['sound'], open: MenuPick | null) => {
+    chosen = open;
+    out.push({ time, sound, open });
+  };
+
+  for (const key of menu.keys) {
+    const t = key.time;
+    while (carriedAt + 1 < menu.carried.length && menu.carried[carriedAt + 1].time <= t) bits = menu.carried[++carriedAt].bits;
+    for (; menuAt < menu.textMenus.length && menu.textMenus[menuAt].time <= t; menuAt++) {
+      const m = menu.textMenus[menuAt];
+      menuSlots = m.slots;
+      menuUp = m.slots !== 0;
+      menuUntil = m.seconds > 0 ? m.time + m.seconds : -1;
+    }
+    if (menuUp && menuUntil > 0 && t >= menuUntil) menuUp = false;
+    // a new round puts the HUD back as it starts
+    while (roundAt < tl.rounds.length && tl.rounds[roundAt].startTime <= t) { roundAt++; chosen = null; }
+    const view = tl.recorderViewAt?.(t) ?? null;
+    const hud = tl.recorderHudAt(t);
+    const dead = !!view?.spectating || (hud !== null && hud.health <= 0);
+    if (dead) chosen = null;
+
+    const slotKey = /^slot(\d+)$/.exec(key.command);
+    if (slotKey) {
+      const slot = Number(slotKey[1]) - 1;
+      // a text menu takes the number keys before the weapon menu sees them
+      if (menuUp) { if (menuSlots & (1 << slot)) menuUp = false; continue; }
+      if (slot > MENU_LAST_ROW || dead) continue;
+      if (carriedKnown && (bits & ~SUIT_BIT) === 0) continue;
+      const cur = chosen as MenuPick | null;
+      if (cur === null || cur === 'list' || cur.slot !== slot) {
+        const w = first(slot);
+        // one weapon in the row and fast switch on: the game changes to it and leaves the menu as it was
+        if (w && fastSwitch && !next(slot, w.position)) { step(t, 'row', cur); continue; }
+        step(t, 'row', w ? { slot, position: w.position } : fastSwitch ? null : 'list');
+      } else {
+        const w = next(cur.slot, cur.position) ?? first(slot);
+        step(t, 'step', w ? { slot, position: w.position } : fastSwitch ? null : 'list');
+      }
+    } else if (key.command === '+attack') {
+      if (!dead && chosen !== null) step(t, 'chosen', null);
+    } else if (key.command === 'cancelselect') {
+      if (chosen !== null) step(t, 'closed', null);
+    } else if (!dead && (key.command === 'invnext' || key.command === 'invprev')) {
+      // from the weapon picked, or the one in hand when the menu is closed
+      const owned = order.filter((w) => has(w.id));
+      if (!owned.length) continue;
+      const cur = chosen as MenuPick | null;
+      let at: number;
+      if (cur !== null && cur !== 'list') at = owned.findIndex((w) => w.slot === cur.slot && w.position === cur.position);
+      else {
+        const inHand = (hud?.weapon ?? '').toLowerCase();
+        at = owned.findIndex((w) => w.name === inHand);
+      }
+      const d = key.command === 'invnext' ? 1 : -1;
+      const w = owned[at < 0 ? (d > 0 ? 0 : owned.length - 1) : (at + d + owned.length) % owned.length];
+      if (fastSwitch) step(t, 'row', null);
+      else step(t, null, { slot: w.slot, position: w.position });
+    }
+  }
+  return out;
+}
+
+/** The menu on screen at a time: the last step's, unless the player died or a round started since. */
+export function weaponMenuAt(steps: readonly MenuStep[], time: number, rounds: readonly { startTime: number }[], alive: boolean): MenuPick | null {
+  if (!alive) return null;
+  const i = lastAt(steps, time);
+  if (i < 0) return null;
+  const s = steps[i];
+  if (!s.open) return null;
+  for (const r of rounds) if (r.startTime > s.time && r.startTime <= time) return null;
+  return s.open;
 }

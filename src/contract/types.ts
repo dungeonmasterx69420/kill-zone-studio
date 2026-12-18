@@ -23,6 +23,10 @@ export interface DemoInfo {
   endTime: number;          // demo time of the last playback frame
   frameCount: number;       // number of network frames in the playback segment
   skyName: string;          // from svc_newmovevars (e.g. "des"); "" if not sent
+  /** sv_skycolor and sv_skyvec from svc_newmovevars: the light models get from the sun. */
+  sky?: { color: Vec3; vec: Vec3 } | null;
+  /** The map's own decals (infodecal, TE_BSPDECAL while loading): on for the whole demo. */
+  staticDecals?: { origin: Vec3; decal: string; entity: number; model: string }[];
   /** The file was not closed (game crash, or the file was cut): the demo ends at endTime, earlier than the match may have. */
   cutOff?: boolean;
   /** Bytes of damaged data the parser skipped (0 for a healthy file). */
@@ -149,6 +153,11 @@ export interface KillEvent {
   victimTeam: Team;
   killerOrigin: Vec3 | null; // last known positions, null when not in the demo
   victimOrigin: Vec3 | null;
+  /** The names the kill feed shows: the players' names the moment the kill message came, as the
+   *  game copies them (a kill-assist plugin's short-lived "killer + assister" name included).
+   *  Missing = the name at the kill's time. */
+  killerName?: string;
+  victimName?: string;
 }
 
 export interface RoundInfo {
@@ -183,6 +192,8 @@ export interface ShotEvent {
   /** The shooter's punch angle at the shot, degrees [pitch, yaw] (event iparam1 / iparam2 / 100): the
    *  bullet leaves along angles + punch. */
   punch?: [number, number];
+  /** The shooter's velocity as his own game had it (the recorder's own events only). */
+  velocity?: Vec3;
 }
 
 export interface SoundEvent {
@@ -216,6 +227,8 @@ export interface EffectEvent {
   //   | 'breakmodel' (model, sx, sy, sz, vx, vy, vz, random, count, life, flags)
   //   | 'spray' (TE_PLAYERDECAL: slot = the player, data.entity) | 'logo' (svc_customization: slot, md5 of the player's logo file)
   //   | 'brass' (shell: vx, vy, vz, yaw, model, life, sound)
+  //   | 'attach' (TE_PLAYERATTACHMENT: slot = the player, origin[2] = height over him, sprite, life)
+  //   | 'unattach' (TE_KILLPLAYERATTACHMENTS: slot)
   //   | 'decal_reset' (the game wipes every decal at a round restart)
   origin: Vec3;
   end?: Vec3;               // tracer end / direction end
@@ -258,13 +271,25 @@ export interface RecorderHud {
   hasDefuser: boolean;
   hasBomb: boolean;
   inBuyZone: boolean;
+  /** The status icons on the left as the game lists them (CHudStatusIcons: a switched-on icon takes
+   *  its old place or the first free one, drawn upward from the middle in that order), with the
+   *  colour the server gave (null when unknown) and whether it blinks ("c4" in a bomb site). */
+  icons?: readonly StatusIconState[];
 }
+
+export interface StatusIconState { name: string; rgb: [number, number, number] | null; flashing: boolean }
 
 export interface RoundClock { round: RoundInfo | null; phase: 'freeze' | 'live' | 'bomb' | 'over' | 'none'; secondsLeft: number }
 
 // ---------------------------------------------------------------- the parsed demo
 
 export interface DemoTimeline {
+  /**
+   * Demo seconds between two drawn pictures (speed / frame rate of an export). The game draws the
+   * recorder's view from a history of what it read, 20 ms back (CL_DemoInterpolate), so where it
+   * stands on its frames shows in the view. 0 = live playback: the average delay of 25 ms.
+   */
+  viewStep?: number;
   readonly info: DemoInfo;
   readonly players: PlayerInfo[];
   readonly rounds: RoundInfo[];
@@ -361,7 +386,27 @@ export interface DemoTimeline {
   /** Health and money of a player as the game's scoreboard had them (HealthInfo / Account messages):
    *  null when never sent or hidden from the recorder. */
   scoreboardInfoAt?(slot: number, time: number): { health: number | null; money: number | null };
+  /** The recorder's money messages: the HUD colours the money green or red for 5 s after a change
+   *  and, when the server asks for it, shows the amount gained or spent above it. */
+  readonly moneyChanges?: readonly MoneyChangeEvent[];
+  /** Stretches the round clock was hidden: from a planted bomb (BombDrop) to the next ShowTimer. */
+  readonly clockHidden?: readonly { from: number; to: number }[];
+  /** The line about the player under the crosshair (StatusText / StatusValue), each time it changed. */
+  readonly statusBar?: readonly StatusBarEvent[];
+  /** What the recorder picked up or bought (AmmoPickup, WeapPickup, ItemPickup), in time order. */
+  readonly pickups?: readonly PickupEvent[];
+  /** How many rounds of an ammo type the recorder carried (AmmoX), null when unknown. */
+  ammoCountAt?(ammoType: number, time: number): number | null;
 }
+
+/** A Money message: `delta` is the change the HUD saw (it forgets the old amount on ResetHUD). */
+export interface MoneyChangeEvent { time: number; money: number; delta: number; showDelta: boolean }
+
+/** The status line as the server last set it: its text ("1 %c1: %p2") and the seven values it reads. */
+export interface StatusBarEvent { time: number; text: string; values: readonly number[] }
+
+/** ammo: an ammo type and count; weapon: a weapon id; item: the HUD sprite's name ("item_kevlar"). */
+export interface PickupEvent { time: number; kind: 'ammo' | 'weapon' | 'item'; id: number; count: number; name: string }
 
 /** One file of the list the server sent when the recorder joined (svc_resourcelist). */
 export interface ResourceFile {
@@ -394,7 +439,12 @@ export interface WeaponMenuData {
   /** The weapons the recorder carried, a bit per weapon id, each time it changed. */
   carried: readonly { time: number; bits: number }[];
   /** Where each weapon sits in the menu: its row (slot, 0 = the first number key) and its place in the row. */
-  weapons: readonly { id: number; slot: number; position: number }[];
+  weapons: readonly {
+    id: number; slot: number; position: number;
+    /** From the WeaponList message (missing in data saved by older versions): the weapon's name
+     *  ("weapon_ak47"), its ammo types (-1 none) with their most rounds, and its flags. */
+    name?: string; ammo1?: number; max1?: number; ammo2?: number; max2?: number; flags?: number;
+  }[];
 }
 
 /** SendAudio: the game plays `sound` for the recorder, not placed in the world. A text starting with

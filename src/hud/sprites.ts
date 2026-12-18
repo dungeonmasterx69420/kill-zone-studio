@@ -58,7 +58,10 @@ export class HudSprites {
     }));
     const files = new Set<string>();
     for (const d of s.defs.values()) files.add(d.file.toLowerCase());
-    for (const m of s.weaponDefs.values()) { const a = m.get('ammo'); if (a) files.add(a.file.toLowerCase()); }
+    // the ammo icon, and the weapon's pictures of the weapon menu and the pickup list
+    for (const m of s.weaponDefs.values()) {
+      for (const k of ['ammo', 'weapon', 'weapon_s']) { const a = m.get(k); if (a) files.add(a.file.toLowerCase()); }
+    }
     await Promise.all([...files].map(async (f) => {
       const bytes = await fs.read(`sprites/${f}.spr`);
       if (!bytes) { s.missing.push(`sprites/${f}.spr`); return; }
@@ -193,15 +196,24 @@ export class HudSprites {
     if (!sheet) return null;
     const key = `${rgb.join(',')}:${gammaKey()}`;
     let c = sheet.tinted.get(key);
-    if (c) return c;
+    if (c) {
+      // most recently used last (the oldest is dropped first)
+      sheet.tinted.delete(key);
+      sheet.tinted.set(key, c);
+      return c;
+    }
     const fr = sheet.sprite.frames[0];
     if (!fr) return null;
     c = tintAdditive(fr.rgba, fr.width, fr.height, rgb, sheet.sprite.texFormat === 1) ?? undefined;
     if (!c) return null;
+    // colours that fade (the money after a change) make a new tint every frame: keep the latest
+    if (sheet.tinted.size >= MAX_TINTS) sheet.tinted.delete(sheet.tinted.keys().next().value!);
     sheet.tinted.set(key, c);
     return c;
   }
 }
+
+const MAX_TINTS = 48;
 
 /**
  * A sprite picture times rgb / 255 as a canvas to draw with 'lighter': the added colour stored

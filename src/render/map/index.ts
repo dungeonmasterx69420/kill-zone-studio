@@ -353,6 +353,10 @@ export class BspMap implements MapModel {
     return this.probe.lightAt(point);
   }
 
+  lightRawAt(point: Vec3): [number, number, number] {
+    return this.probe.lightRawAt(point);
+  }
+
   lightOnLine(model: number, start: Vec3, end: Vec3): [number, number, number] | null {
     return this.probe.lightOnLine(model, start, end);
   }

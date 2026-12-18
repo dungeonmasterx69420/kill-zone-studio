@@ -224,7 +224,8 @@ export class ShotSim {
       const { forward, right, up } = angleVectors([s.angles[0], s.angles[1], 0]);
       const side = (50 + rand(i, 80) * 40) * (port ? th.side : -1);
       const fu = 75 + rand(i, 81) * 100, ff = 25 + rand(i, 82) * 125;
-      const pv = ps?.velocity ?? [0, 0, 0];
+      // the recorder's own event carries the velocity his game threw the shell with
+      const pv = (port && s.velocity) || ps?.velocity || [0, 0, 0];
       const origin: Vec3 = [0, 0, 0], vel: Vec3 = [0, 0, 0];
       const viewHeight = ps?.ducking ? 12 : 28;
       for (let k = 0; k < 3; k++) {

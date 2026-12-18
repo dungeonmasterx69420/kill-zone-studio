@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import type { BspFile } from '../../formats/bsp.ts';
 import type { LightmapAtlas } from './lightmap.ts';
+import { tileKeyOf } from './textures.ts';
 import type { MapTexture, MapTextureSet } from './textures.ts';
 
 export interface SurfaceGroup {
@@ -33,8 +34,42 @@ interface Builder {
 }
 
 /** Faces of a model, grouped. Faces with tool textures ("aaatrigger", "clip", ...) are left out. */
+/**
+ * The engine's table for random tiling textures: 20 x 20 numbers it draws with RandomLong(0, 0x7fff)
+ * the first time it needs one. The game seeds its generator from the clock at start, so its own
+ * draw differs from one game launch to the next; this one is fixed.
+ */
+const TILE_TABLE: Int32Array = (() => {
+  const t = new Int32Array(400);
+  let x = 0x2545f491;
+  for (let i = 0; i < 400; i++) {
+    x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+    t[i] = (x >>> 0) % 0x8000;
+  }
+  return t;
+})();
+
+/**
+ * R_TextureAnimation for a random tiling texture ("-0name".."-9name"): the variant a face draws
+ * comes from the table cell its texture position (texturemins over the texture size) falls in.
+ */
+function tileVariant(variants: MapTexture[], minS: number, minT: number, w: number, h: number): MapTexture {
+  const tx = Math.floor((minS + w * 65536) / w) % 20;
+  const ty = Math.floor((minT + h * 65536) / h) % 20;
+  return variants[TILE_TABLE[tx * 20 + ty] % variants.length];
+}
+
 export function buildModelGeometry(bsp: BspFile, model: number, atlas: LightmapAtlas, texSet: MapTextureSet): ModelGeometry {
   const m = bsp.models[model];
+  // random tiling sets, "-0".."-9" in order (the engine needs every number up to the last one)
+  const tiles = new Map<string, MapTexture[]>();
+  for (const t of texSet.textures) {
+    const k = tileKeyOf(t.name);
+    if (!k) continue;
+    let list = tiles.get(k);
+    if (!list) tiles.set(k, (list = []));
+    list[Number(t.name[1])] = t;
+  }
   const surf = atlas.surf;
   const builders = new Map<unknown, Map<number, Builder>>();
   let skyBuilder: Builder | null = null;
@@ -44,8 +79,14 @@ export function buildModelGeometry(bsp: BspFile, model: number, atlas: LightmapA
   for (let f = m.firstFace; f < end; f++) {
     const ti = bsp.faceTexinfo[f];
     const mt = bsp.texinfoMiptex[ti];
-    const tex = texSet.textures[mt];
+    let tex = texSet.textures[mt];
     if (!tex || tex.kind === 'skip') continue;
+    const tileKey = tileKeyOf(tex.name);
+    const variants = tileKey ? tiles.get(tileKey) : undefined;
+    if (variants && variants.length > 1 && Array.from(variants).every((x) => !!x?.texture)) {
+      tex = tileVariant(variants, surf.texMinS[f], surf.texMinT[f], tex.width || 64, tex.height || 64);
+    }
+    if (tex.kind === 'skip') continue;
     let b: Builder;
     if (tex.kind === 'sky') {
       if (!skyBuilder) skyBuilder = { kind: 'sky', texture: null, lmPage: -1, pos: [], uv: [], lm: [], idx: [], faces: 0 };

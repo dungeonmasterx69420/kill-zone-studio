@@ -95,7 +95,16 @@ export type GameMsg =
   | { t: number; k: 'hltvfov'; slot: number; fov: number }
   | { t: number; k: 'radar'; slot: number; origin: [number, number, number] }
   | { t: number; k: 'spectator'; slot: number; on: number }
-  | { t: number; k: 'userinfo'; slot: number; userId: number; info: Record<string, string> };
+  | { t: number; k: 'userinfo'; slot: number; userId: number; info: Record<string, string> }
+  /** Money with its second byte: 1 = the HUD shows the change next to the money. */
+  | { t: number; k: 'money'; money: number; showDelta: boolean }
+  /** ShowTimer: the round clock is shown again (a planted bomb hides it). */
+  | { t: number; k: 'showtimer' }
+  /** StatusText / StatusValue: the line about the player under the crosshair ("Enemy: name"). */
+  | { t: number; k: 'statustext'; line: number; text: string }
+  | { t: number; k: 'statusvalue'; index: number; value: number }
+  /** AmmoPickup (id = ammo type, count), WeapPickup (id = weapon), ItemPickup (name = HUD sprite). */
+  | { t: number; k: 'pickup'; kind: 'ammo' | 'weapon' | 'item'; id: number; count: number; name: string };
 
 export interface HudRaw {
   health: [number, number][];       // [time, value]
@@ -105,7 +114,7 @@ export interface HudRaw {
   curWeapon: [number, number, number][];   // [time, weapon id, clip] (active weapon only)
   ammo: [number, number, number][];        // [time, ammo id, amount]
   fov: [number, number][];
-  icons: [number, string, number][];       // [time, icon name, status 0 off / 1 on / 2 flash]
+  icons: [number, string, number, number?][];   // [time, icon name, status 0 off / 1 on / 2 flash, colour 0xRRGGBB]
   weaponList: { name: string; ammo1: number; max1: number; ammo2: number; max2: number; slot: number; pos: number; id: number; flags: number }[];
 }
 
@@ -159,6 +168,8 @@ export interface RawShot {
   fparam?: [number, number]; iparam?: [number, number];
   /** bparam1 / bparam2 of a weapon event (pistols: bparam1 = that was the last round in the clip). */
   bparam?: [number, number];
+  /** The shooter's velocity in the event args (only the recorder's own events carry it). */
+  velocity?: [number, number, number];
 }
 
 /** Event script -> the args flag that tells the silencer state (the game's weapon code:
@@ -188,6 +199,10 @@ export interface RawDemo {
   /** recorded by an HLTV proxy */
   hltv: boolean;
   skyName: string;
+  /** sv_skycolor and sv_skyvec from svc_newmovevars (null when not sent). */
+  sky: { color: [number, number, number]; vec: [number, number, number] } | null;
+  /** The map's own decals (TE_BSPDECAL): decal name, brush entity and its model ("*n") when on one. */
+  staticDecals: { origin: [number, number, number]; decal: string; entity: number; model: string }[];
   frameCount: number;
   frameTime: Float64Array;
   serverTime: Float64Array;
@@ -367,6 +382,8 @@ export class DemoParser {
   protected serverNameMsg = '';
   protected mapFile = '';
   protected skyName = '';
+  protected sky: RawDemo['sky'] = null;
+  protected staticDecals: { origin: [number, number, number]; index: number; entity: number; model: number }[] = [];
   protected serverTime = 0;
   protected descs = new Map<string, DeltaDesc>();
   protected dEntity: DeltaDesc | null = null;
@@ -405,6 +422,8 @@ export class DemoParser {
   protected frameIndex = -1;       // timeline frame being parsed (-1 during signon)
   protected inPlayback = false;
   protected lastOwnFov = 90;
+  /** The demo has the recorder's own view frames (type 4): their zoom wins over the server's. */
+  protected ownFovSeen = false;
   protected recLast = new Float64Array(3);
   protected recHasLast = false;
 
@@ -715,8 +734,14 @@ export class DemoParser {
             break;
           case 3: this.ownCommand(q, time); break;   // console command
           case 4: {
+            // The recorder's own view as his game drew it: playback takes the zoom from here, and
+            // it can end later than the server's (the AWP stays zoomed until its own frame says so).
             const fov = this.dv.getFloat32(q + 28, true);
-            if (fov > 0 && fov < 180) this.lastOwnFov = fov;
+            if (fov > 0 && fov < 180) {
+              this.lastOwnFov = fov;
+              this.ownFovSeen = true;
+              if (this.frameIndex >= 0 && this.frameIndex < this.N) this.pov.fov[this.frameIndex] = fov;
+            }
             break;
           }
           case 6: this.ownEvent(q, time); break;
@@ -977,8 +1002,13 @@ export class DemoParser {
     const m = this.m;
     m.skip(16 * 4);
     m.u8();
-    m.skip(2 * 4 + 6 * 4);
+    m.skip(2 * 4);   // rollangle, rollspeed
+    const color: [number, number, number] = [m.f32(), m.f32(), m.f32()];
+    const vec: [number, number, number] = [m.f32(), m.f32(), m.f32()];
     this.skyName = m.str();
+    // What the server's light_environment really set: the map's own keys can disagree (de_tuscan
+    // has "pitch -60" before "angles 0 81 0", and the later key wins, so its sun is flat).
+    if ([...color, ...vec].every(Number.isFinite)) this.sky = { color, vec };
   }
 
   /** svc_pings: per player a 5 bit index (slot - 1), 12 bits of latency in milliseconds, 7 bits of loss. */
@@ -1170,7 +1200,30 @@ export class DemoParser {
       case 'Health': this.hud.health.push([t, m.u8()]); break;
       case 'Battery': this.hud.armor.push([t, m.i16()]); break;
       case 'ArmorType': this.hud.armorType.push([t, m.u8()]); break;
-      case 'Money': this.hud.money.push([t, m.i32()]); break;
+      case 'Money': {
+        const money = m.i32();
+        this.hud.money.push([t, money]);
+        msgs.push({ t, k: 'money', money, showDelta: m.left() > 0 && m.u8() !== 0 });
+        break;
+      }
+      case 'ShowTimer': msgs.push({ t, k: 'showtimer' }); break;
+      case 'StatusText': {
+        const line = m.u8();
+        msgs.push({ t, k: 'statustext', line, text: m.left() > 0 ? m.str() : '' });
+        break;
+      }
+      case 'StatusValue': {
+        const index = m.u8();
+        msgs.push({ t, k: 'statusvalue', index, value: m.left() >= 2 ? m.i16() : 0 });
+        break;
+      }
+      case 'AmmoPickup': {
+        const id = m.u8();
+        msgs.push({ t, k: 'pickup', kind: 'ammo', id, count: Math.abs(m.left() > 0 ? m.u8() : 0), name: '' });
+        break;
+      }
+      case 'WeapPickup': msgs.push({ t, k: 'pickup', kind: 'weapon', id: m.u8(), count: 0, name: '' }); break;
+      case 'ItemPickup': msgs.push({ t, k: 'pickup', kind: 'item', id: 0, count: 0, name: m.str() }); break;
       case 'CurWeapon': {
         const state = m.u8(), wid = m.i8(), clip = m.i8();
         // Weapon number 0 names no weapon: the game leaves what it shows as it is (MsgFunc_CurWeapon
@@ -1227,7 +1280,9 @@ export class DemoParser {
       case 'StatusIcon': {
         const status = m.u8();
         const nm = m.str();
-        this.hud.icons.push([t, nm, status]);
+        // an icon switched on comes with its colour
+        const rgb = status !== 0 && m.left() >= 3 ? (m.u8() << 16) | (m.u8() << 8) | m.u8() : undefined;
+        this.hud.icons.push(rgb === undefined ? [t, nm, status] : [t, nm, status, rgb]);
         break;
       }
       case 'SpecHealth': msgs.push({ t, k: 'spechealth', health: m.u8() }); break;
@@ -1341,7 +1396,7 @@ export class DemoParser {
       pv.health[fi] = rec[cf.health];
       pv.cdx[fi] = rec[cf.ox]; pv.cdy[fi] = rec[cf.oy]; pv.cdz[fi] = rec[cf.oz];
       const fov = rec[cf.fov];
-      pv.fov[fi] = fov > 0 ? fov : this.lastOwnFov;
+      pv.fov[fi] = fov > 0 && !this.ownFovSeen ? fov : this.lastOwnFov;
       if (cf.weapons >= 0) {
         const bits = rec[cf.weapons] >>> 0;
         if (bits !== this.lastWeaponBits) { this.lastWeaponBits = bits; this.ownWeaponBits.push([this.frameTimeNow, bits]); }
@@ -1746,6 +1801,9 @@ export class DemoParser {
       return;
     }
     const shot: RawShot = { time: time + delay, slot, event: name, origin, angles, own: true, packetEntity: slot };
+    // event_args_t velocity at +32: what his game threw his shells with (EV_GetDefaultShellInfo)
+    const velocity: [number, number, number] = [dv.getFloat32(a + 32, true), dv.getFloat32(a + 36, true), dv.getFloat32(a + 40, true)];
+    if (velocity.every((v) => Number.isFinite(v) && Math.abs(v) < 10000)) shot.velocity = velocity;
     shot.fparam = [dv.getFloat32(a + 48, true), dv.getFloat32(a + 52, true)];
     shot.iparam = [dv.getInt32(a + 56, true), dv.getInt32(a + 60, true)];
     // event_args_t: bparam1 at +64, bparam2 at +68
@@ -1823,9 +1881,13 @@ export class DemoParser {
     const size = P.TE_SIZE[type];
     if (size === undefined) throw new MsgError(`unknown temp entity ${type}`);
     if (type === 13) {
-      m.skip(8);
-      const ent = m.i16();
-      if (ent) m.skip(2);
+      // TE_BSPDECAL: a decal of the map itself (infodecal: signs, painted marks), sent while the
+      // game loads; it stays for the whole game (FDECAL_PERMANENT), round restarts included.
+      const origin: [number, number, number] = [m.i16() / 8, m.i16() / 8, m.i16() / 8];
+      const index = m.i16();
+      const entity = m.i16();
+      const model = entity ? m.i16() : 0;
+      this.staticDecals.push({ origin, index, entity, model });
       return;
     }
     if (type === 29) {
@@ -1880,6 +1942,14 @@ export class DemoParser {
         break;
       case 112: // PLAYERDECAL (spray logo): player, pos, entity, decal number
         this.effects.push({ time, type: 'other', origin: pos(1), slot: this.b[start], data: { te: 'spray', entity: dv.getInt16(start + 7, true) } });
+        break;
+      case 124: // PLAYERATTACHMENT: player, height, model, life in tenths (CS: the radio icon over a team mate)
+        this.effects.push({ time, type: 'other', origin: [0, 0, co(1)], slot: this.b[start], data: {
+          te: 'attach', sprite: this.models[dv.getInt16(start + 3, true)] ?? '', life: dv.getInt16(start + 5, true) / 10,
+        } });
+        break;
+      case 125: // KILLPLAYERATTACHMENTS: player
+        this.effects.push({ time, type: 'other', origin: [0, 0, 0], slot: this.b[start], data: { te: 'unattach' } });
         break;
       case 104: case 118: // DECAL / DECALHIGH: pos, texture, entity
         this.effects.push({ time, type: 'decal', origin: pos(0), data: { decal: this.decalName(this.b[start + 6] + (type === 118 ? 256 : 0)), entity: dv.getInt16(start + 7, true) } });
@@ -1936,6 +2006,8 @@ export class DemoParser {
       recorderSlot: this.hltv ? 0 : this.recorderSlot,
       hltv: this.hltv,
       skyName: this.skyName,
+      sky: this.sky,
+      staticDecals: this.staticDecals.map((d) => ({ origin: d.origin, decal: this.decalName(d.index), entity: d.entity, model: d.entity ? this.models[d.model] ?? '' : '' })),
       frameCount: this.N,
       frameTime: this.frameTime,
       serverTime: this.serverTimes,

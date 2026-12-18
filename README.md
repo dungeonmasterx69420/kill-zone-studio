@@ -12,7 +12,7 @@ their HLTV demos for you.
 
 ![Clips screen: an HLTV demo of de_inferno with a 4K clip picked, its start and end on the timeline under the view, and four clips kept for the movie](docs/screenshots/clips-screen.png)
 
-![Edit screen: the four kept clips on the movie timeline, with x-ray, slow motion, camera, HUD and zoom ranges on the effect lanes and a transition between each pair](docs/screenshots/edit-screen.png)
+![Edit screen: the four kept clips on the movie timeline, with x-ray, slow motion, camera, HUD and field of view ranges on the effect lanes and a transition between each pair](docs/screenshots/edit-screen.png)
 
 ## What it does
 

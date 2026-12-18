@@ -4,6 +4,75 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Grenades the demo never shows are put back. A demo carries at most 256 objects at a time, and on
+  maps full of props a newly thrown grenade often does not fit: the game then plays its bounces
+  and the pop but draws nothing. The Studio now draws it from the thrower's throw (16 units ahead
+  of the eye) through every bounce the demo recorded to where it went off, for flashbangs, HE and
+  smoke grenades, in HLTV demos and your own recordings.
+- The radio icon over a team mate's head when they use a radio command, as the server sends it:
+  it stays over the player, plays its frames once a second and goes when its time is up or when
+  the server takes it away.
+- The map's own painted marks and signs (its infodecals). The game puts them on while the map
+  loads and keeps them through every round, under bullet marks and sprays; the Studio left them
+  out.
+
+### Changed
+
+- The view in your own recordings now trails the demo the way the game's playback does: the game
+  reads each recorded frame on the first frame it draws after it and shows the view from 20 ms
+  before that, so how far it trails depends on how often it draws. The Studio works this out for
+  the frame rate of the video it makes, which brings the view to within a few milliseconds of the
+  game's. Shots, sounds and weapon animations still come when they are read, ahead of the view, as
+  in the game.
+- Lighting of players and weapons:
+  - The sun comes from the light settings the demo's server sent, not from the map file. The two
+    can disagree: on de_tuscan the map's keys give a steep sun, but the game's is flat.
+  - Away from the sun, models take the floor's light before any brightness curve, one light cell
+    under them, as the engine does, instead of a smoothed and curved value.
+  - Dynamic lights (muzzle flashes, explosions) add to that light as the engine does: the shade
+    follows the strength of the combined light direction, not its brightest colour.
+- Maps with random tiling textures (names starting with "-0" to "-9") now pick a variant for each
+  surface from the engine's table, by the surface's place on the texture, instead of the one named
+  in the map file. The game draws that table at random each time it starts, so the variants can
+  still differ from one game launch to the next.
+- Zooming in your own recordings follows your own game, which the demo keeps in your recorded view
+  frames, instead of the server: the AWP now stays zoomed as long as it did for you. The scope
+  goes with your HUD's zoom, one frame before the picture's, so for one frame the picture is still
+  zoomed without the scope, as in the game.
+- Your own shells fly out with the speed your game gave them, which the demo keeps in your own
+  shot events, instead of the speed worked out from your movement.
+- Explosion fire sprites (HE grenades, the C4 and the ones a server sends) start 10 units up and
+  rise 8 units a second, as in the game.
+
+- The HUD of your own recordings follows the game in more places, each read from the game's
+  client library and checked against clips of the game:
+  - The money turns green after a gain and red after a purchase and fades back to orange over
+    5 seconds, with the amount gained or spent shown above it for 2.5 seconds when the server
+    asks for it (the kill reward, a purchase).
+  - The weapon menu is drawn while you pick a weapon by number key: the five rows along the top,
+    the open row with its weapons and how many rounds of each you carry, the picked one
+    highlighted. It follows your hud_fastswitch.
+  - What you buy or pick up is listed on the right for hud_drawhistory_time seconds (5 when your
+    config does not set it): ammo with the number of rounds, weapons, armour and other items.
+  - The line about the player under your crosshair ("Enemy: arc", "Friend: name  Health: 87%"),
+    bottom left or in the middle as your hud_centerid says, in that player's team colour.
+  - The kill feed shows the names as they were when the kill happened, so a server's kill-assist
+    name ("jean + zywoo") is shown like in the game.
+  - The icons on the left are the ones the server sends, in the game's order and colours, so
+    the armour reminder after a respawn is shown too, and an icon the server sets to blink (the
+    C4 in a bomb site, the armour reminder) blinks red.
+  - The round clock is not drawn from the plant until the next round, as in the game, instead of
+    a blinking C4 or a red 0:00. From 30 seconds left it flips between full red and orange, faster
+    as the time runs out, and it keeps counting down after a round ends.
+  - In the freeze time the round clock counts down to the last time the server sent, as the game
+    does, so at some round starts it no longer shows a second more than the game.
+- The weapon menu sounds: with hud_fastswitch on, the next and previous weapon keys switch at once
+  with the sound of picking a row, as in the game.
+
 ## [1.7.0] - 2026-12-14
 
 ### Added

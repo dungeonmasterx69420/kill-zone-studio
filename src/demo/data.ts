@@ -60,6 +60,9 @@ export interface RoundClockData {
   /** Clock anchor: at anchorTime the round clock showed anchorSeconds (freeze end, or the first RoundTime seen). */
   anchorTime: number;
   anchorSeconds: number;
+  /** When the freeze time clock reaches 0:00 as the game counts it (the last RoundTime at the round
+   *  start); missing when not known (HLTV, older data). */
+  freezeClockEnd?: number;
 }
 
 export interface HudData {
@@ -67,6 +70,9 @@ export interface HudData {
   weaponId: Series; clip: Series;
   ammo: { id: number; s: Series }[];
   icons: { name: string; s: Series }[];     // value 0 off, 1 on, 2 flashing
+  /** The StatusIcon messages in the order they came, with the colour (0xRRGGBB, -1 unknown).
+   *  Missing in data saved by older versions. */
+  iconEvents?: { t: number; name: string; status: number; rgb: number }[];
   weaponList: { name: string; id: number; ammo1: number; ammo2: number; slot: number }[];
 }
 

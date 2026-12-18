@@ -215,6 +215,7 @@ export class Viewer implements ViewerApi {
     }
     this.syncColor();
     this.lighting = new ModelLighting(map);
+    this.lighting.useDemoSky(this.tl?.info.sky);
   }
 
   /** Models use the map's colour settings (module B's optional `gamma` getter), defaults without. */
@@ -235,6 +236,7 @@ export class Viewer implements ViewerApi {
     this.effects.setTimeline(tl);
     this.viewModel.setTimeline(tl);
     if (!tl) return;
+    this.lighting.useDemoSky(tl.info.sky);
     // files that were not there for an earlier demo may be there now (fetched, or put in the game folder)
     this.studio.retryMissing();
     this.sprites.retryMissing();

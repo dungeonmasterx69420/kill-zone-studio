@@ -449,6 +449,7 @@ export class StudioApp implements AppContext {
     const camera = this.cameraSpec();
     let snap;
     try {
+      tl.viewStep = 0;
       snap = tl.sample(time);
     } catch (err) {
       if (this.renderErrors++ === 0) console.error('[app] timeline.sample failed', err);

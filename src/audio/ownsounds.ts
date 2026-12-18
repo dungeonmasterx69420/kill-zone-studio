@@ -12,6 +12,7 @@
 //    ("%!MRAD_FIREINHOLE"); the game plays it centred, whoever made the call and wherever they are.
 import type { DemoTimeline } from '../contract/types.ts';
 import { CHAN_AUTO, type PlannedSound } from './catalog.ts';
+import { weaponMenuSteps, type MenuStep } from '../hud/hudlogic.ts';
 
 /** Studio model event number of "play this sound" on the client (HUD_StudioEvent). */
 const EVENT_SOUND = 5004;
@@ -165,96 +166,29 @@ export function commandSounds(tl: DemoTimeline): { sounds: PlannedSound[]; sente
 // The HUD makes a sound each time a number key reaches its weapon menu (CHudAmmo and
 // WeaponsResource::SelectSlot in the game's client): "wpn_hudon" when a row is picked, "wpn_moveselect"
 // when the same row is stepped through, "wpn_select" when fire confirms the choice and "wpn_hudoff"
-// when the menu is closed. With hud_fastswitch 1 a row holding a single weapon switches at once,
-// but the sound of picking the row is played all the same, so every weapon change by number key
-// is heard. The demo holds the keys (command frames), not the sounds.
+// when the menu is closed. With hud_fastswitch 1 a row holding a single weapon, and the next or
+// previous weapon key, switch at once, but the sound of picking a row is played all the same, so
+// every weapon change by key is heard. The demo holds the keys (command frames), not the sounds.
 
-const SOUND_ROW = 'common/wpn_hudon.wav';
-const SOUND_STEP = 'common/wpn_moveselect.wav';
-const SOUND_CHOSEN = 'common/wpn_select.wav';
-const SOUND_CLOSED = 'common/wpn_hudoff.wav';
+const SOUNDS: Record<NonNullable<MenuStep['sound']>, string> = {
+  row: 'common/wpn_hudon.wav',
+  step: 'common/wpn_moveselect.wav',
+  chosen: 'common/wpn_select.wav',
+  closed: 'common/wpn_hudoff.wav',
+};
 /** The engine plays the HUD's sounds on the player's item channel (hudPlaySoundByName). */
 const CHAN_ITEM = 3;
-/** Rows of the weapon menu (the game's MAX_WEAPON_SLOTS): number keys 1 to 6. */
-const LAST_ROW = 5;
-/** The suit: a bit the game sets for every player, not a weapon. */
-const SUIT_BIT = 0x80000000;
-
-type Chosen = { slot: number; position: number } | 'list' | null;
 
 /**
- * The sounds of the recorder's weapon menu. `fastSwitch` is the viewer's hud_fastswitch (the game
- * runs the recorded keys through the HUD of whoever plays the demo).
+ * The sounds of the recorder's weapon menu (the menu itself: weaponMenuSteps in src/hud/hudlogic.ts).
+ * `fastSwitch` is the viewer's hud_fastswitch (the game runs the recorded keys through the HUD of
+ * whoever plays the demo).
  */
 export function weaponMenuSounds(tl: DemoTimeline, fastSwitch: boolean): PlannedSound[] {
-  const menu = tl.weaponMenu;
   const recorder = tl.info.recorderSlot;
-  if (!menu || !menu.keys.length || !recorder) return [];
-  const rows = new Map<number, { id: number; position: number }[]>();
-  for (const w of menu.weapons) {
-    let r = rows.get(w.slot);
-    if (!r) rows.set(w.slot, (r = []));
-    r.push({ id: w.id, position: w.position });
-  }
-  for (const r of rows.values()) r.sort((a, b) => a.position - b.position);
-
-  const out: PlannedSound[] = [];
-  const play = (time: number, sample: string) => out.push({
-    time, entity: recorder, channel: CHAN_ITEM, sample, volume: 1, attenuation: 1, pitch: 100,
-    origin: null, stop: false, local: false, global: false, source: 'hud',
-  });
-  let carriedAt = -1, bits = 0;
-  const carriedKnown = menu.carried.length > 0;
-  let menuAt = 0, menuSlots = 0, menuUntil = -1, menuUp = false;
-  let roundAt = 0;
-  let chosen: Chosen = null;
-  const has = (id: number) => !carriedKnown || (id < 32 && (bits & (1 << id)) !== 0);
-  const first = (slot: number) => rows.get(slot)?.find((w) => has(w.id)) ?? null;
-  const next = (slot: number, position: number) => rows.get(slot)?.find((w) => w.position > position && has(w.id)) ?? null;
-
-  for (const key of menu.keys) {
-    const t = key.time;
-    while (carriedAt + 1 < menu.carried.length && menu.carried[carriedAt + 1].time <= t) bits = menu.carried[++carriedAt].bits;
-    for (; menuAt < menu.textMenus.length && menu.textMenus[menuAt].time <= t; menuAt++) {
-      const m = menu.textMenus[menuAt];
-      menuSlots = m.slots;
-      menuUp = m.slots !== 0;
-      menuUntil = m.seconds > 0 ? m.time + m.seconds : -1;
-    }
-    if (menuUp && menuUntil > 0 && t >= menuUntil) menuUp = false;
-    // a new round puts the HUD back as it starts
-    while (roundAt < tl.rounds.length && tl.rounds[roundAt].startTime <= t) { roundAt++; chosen = null; }
-    const view = tl.recorderViewAt?.(t) ?? null;
-    const hud = tl.recorderHudAt(t);
-    const dead = !!view?.spectating || (hud !== null && hud.health <= 0);
-    if (dead) chosen = null;
-
-    const slotKey = /^slot(\d+)$/.exec(key.command);
-    if (slotKey) {
-      const slot = Number(slotKey[1]) - 1;
-      // a text menu takes the number keys before the weapon menu sees them
-      if (menuUp) { if (menuSlots & (1 << slot)) menuUp = false; continue; }
-      if (slot > LAST_ROW || dead) continue;
-      if (carriedKnown && (bits & ~SUIT_BIT) === 0) continue;
-      let w: { id: number; position: number } | null;
-      if (chosen === null || chosen === 'list' || chosen.slot !== slot) {
-        play(t, SOUND_ROW);
-        w = first(slot);
-        // one weapon in the row and fast switch on: the game changes to it without opening the menu
-        if (w && fastSwitch && !next(slot, w.position)) continue;
-      } else {
-        play(t, SOUND_STEP);
-        w = next(chosen.slot, chosen.position) ?? first(slot);
-      }
-      chosen = w ? { slot, position: w.position } : fastSwitch ? null : 'list';
-    } else if (key.command === '+attack') {
-      if (!dead && chosen !== null) { play(t, SOUND_CHOSEN); chosen = null; }
-    } else if (key.command === 'cancelselect') {
-      if (chosen !== null) { play(t, SOUND_CLOSED); chosen = null; }
-    } else if (!dead && (chosen === null || chosen === 'list')) {
-      // invnext / invprev: the menu opens on the weapon in hand without a sound
-      chosen = { slot: -1, position: -1 };
-    }
-  }
-  return out;
+  if (!recorder) return [];
+  return weaponMenuSteps(tl, fastSwitch).flatMap((s) => (s.sound ? [{
+    time: s.time, entity: recorder, channel: CHAN_ITEM, sample: SOUNDS[s.sound], volume: 1, attenuation: 1, pitch: 100,
+    origin: null, stop: false, local: false, global: false, source: 'hud' as const,
+  }] : []));
 }

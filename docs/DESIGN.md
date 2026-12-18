@@ -202,8 +202,48 @@ were read out of the game's client library; the function they come from is named
   units of 1/480 of the height). The game puts each team's mean latency in the other team's line;
   so does the Studio.
 
+- Money (CHudAccountBalance, Money message): the change is the new amount less the one the HUD
+  had, and ResetHUD sets that back to 0. After a change the colour goes from green (gain) or red
+  (spent) back to orange and the brightness from 228 to 100 over 5 s. With the message's second
+  byte set the change is drawn above the money with the plus or minus sprite for 2.5 s.
+- Round clock (CHudRoundTimer): seconds are cut, not rounded, so 0:00 shows for the last second.
+  From 30 seconds it flips to red (255 16 16 at full brightness) and back every 0.8 s, 0.4 s from
+  20, 0.2 s from 10, 0.1 s from 5 and 0.05 s from 2. It is not drawn while IsBombPlanted(): from a
+  BombDrop with the planted flag to the next ShowTimer, nothing else clears it, so a player's
+  demo from a server that sends no ShowTimer has no clock after the first plant, as in the game.
+  For an HLTV demo the next RoundTime brings it back. It keeps counting after the round ends.
+  The RoundTime message only stores its value and the next Draw adds the time, so only the last
+  one in a frame counts. At a round start servers often send the freeze time and then, with the
+  player's ResetHUD, the whole seconds left (15, then 14): the game's freeze clock then reaches
+  0:00 a second before the freeze ends, and so does the Studio's (`freezeClockEnd`).
+- Status icons (CHudStatusIcons, StatusIcon): every icon the server switches on, with the colour it
+  sends, in list order: an icon keeps its place or takes the first free one (`statusIconList`),
+  drawn upward from the middle at x 5, 5 apart. Status 2 blinks, red 250 0 0 and the icon's colour
+  by turns, 0.1 s each (the C4 in a bomb site, the armour reminder after a respawn).
+- Status line (CHudStatusBar, StatusText and StatusValue): the server's text has parts split by
+  line breaks, each starting with the number of the value that must be set; %p is a player's name
+  and gives the line his team colour, %c Friend / Enemy / Hostage, %h Health, %i a number.
+  hud_centerid 0: x 10, 2.75 number heights above the bottom; else centred, hud_centerid lines
+  below the middle. Yellow 255 178 0 otherwise. Not drawn while spectating.
+- Weapon menu (CHudAmmo::DrawWList): the key handling is `weaponMenuSteps`, shared with the menu
+  sounds. Row headers at y 10 from x 138 (70 below 640 wide), 5 apart; the open row is as wide as
+  its weapon pictures (170), each 45 high and 5 apart, drawn at 192 (128 and red when out of
+  ammo) with the selection frame on the picked one, and the rounds bar 20 x 4 at x + 10, y + 3;
+  the other rows show a 20 x 20 box per weapon at 128 (red at 96 when empty).
+- Pickup list (HistoryResource, AmmoPickup, WeapPickup, ItemPickup): a row per pickup from the
+  bottom right, row n at H - (50 n + 162), `hud_drawhistory_time` seconds each, brightness 80 per
+  second left (at most 255). Rows restart at the bottom when the list is empty or the next row
+  would start less than 100 from the top; ammo of 0 rounds is left out.
+- Kill feed names: the game copies both names when the kill message comes, so the names are taken
+  in message order, not by time (`deathNoticeNames`), cut to 31 bytes.
+
 The game shows the ammo count of a demo when the server's CurWeapon message arrives, not at the
 shot: it does not predict the clip while it plays a demo. The Studio does the same.
+
+Apart from that freeze time second, the round clock of the comparison clips is sometimes a
+second off the game's. That is the rig, not the Studio: the rig skips ahead with `startmovie` at 4 frames a second, so the game reads a
+RoundTime that arrives during the skip on the next quarter second and its clock runs up to a
+quarter second late. The Studio anchors the clock at the message's own time.
 
 ## Camera paths and field of view
 

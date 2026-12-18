@@ -94,15 +94,15 @@ test('pieces fall at half the speed shells do, and every bounce is written down'
 
 // ------------------------------------------------------------------ explosion light on models
 
-test('a dynamic light adds its reach to a model and pulls the light direction its way', () => {
+test('a dynamic light adds its reach to a model and pulls the light vector its way', () => {
   const light: Vec3 = [20, 20, 20];
-  const dir: Vec3 = [0, 0, -1];
-  const any = addDlightsToModel([{ origin: [100, 0, 0], radius: 150, color: [255, 190, 40] }], [0, 0, 0], light, dir);
-  assert.equal(any, true);
-  assert.ok(Math.abs(light[0] - 70) < 1e-9 && Math.abs(light[1] - (20 + 50 * 190 / 255)) < 1e-9, `light ${light}`);
-  assert.ok(dir[0] < -0.5, `the light now comes from +X: travels along ${dir}`);
+  const vec: Vec3 = [0, 0, -20];
+  const added = addDlightsToModel([{ origin: [100, 0, 0], radius: 150, color: [255, 190, 40] }], [0, 0, 0], light, vec);
+  assert.equal(added, 50);
+  assert.ok(Math.abs(light[0] - (20 + 50 * 255 / 256)) < 1e-9 && Math.abs(light[1] - (20 + 50 * 190 / 256)) < 1e-9, `light ${light}`);
+  assert.ok(Math.abs(vec[0] + 50) < 1e-9 && vec[2] === -20, `the light now comes from +X too: ${vec}`);
   const far: Vec3 = [20, 20, 20];
-  assert.equal(addDlightsToModel([{ origin: [400, 0, 0], radius: 150, color: [255, 255, 255] }], [0, 0, 0], far, [0, 0, -1]), false);
+  assert.equal(addDlightsToModel([{ origin: [400, 0, 0], radius: 150, color: [255, 255, 255] }], [0, 0, 0], far, [0, 0, -20]), 0);
   assert.deepEqual(far, [20, 20, 20]);
 });
 

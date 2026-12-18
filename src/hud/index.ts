@@ -35,7 +35,9 @@ export async function loadHudConfig(fs: GameFS): Promise<HudConfig> {
     conColor: parseRgb(cv.get('con_color'), [255, 180, 30]),
     sayTextTime: Math.max(1, num('hud_saytext_time', 5)),
     radarOpaque: num('cl_radartype', 0) !== 0,
-    plantedC4Icon: true,
+    centerId: num('hud_centerid', 0),
+    fastSwitch: num('hud_fastswitch', 0) !== 0,
+    historyTime: num('hud_drawhistory_time', 5),
   };
 }
 

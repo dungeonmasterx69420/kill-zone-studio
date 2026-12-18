@@ -7,6 +7,8 @@ import type {
 import { ENT_BLOCK } from './data.ts';
 import type { RoundClockData, Series, TLData, TrackData } from './data.ts';
 import { bsearchLE, lerpAngleDeg, normAngle, seriesAt, weaponShort } from './util.ts';
+import { statusIconList } from './hudextra.ts';
+import { findLostGrenades, lostGrenadeAt, type LostGrenade } from './lostgrenades.ts';
 
 const CODE_TEAM: Team[] = ['NONE', 'T', 'CT', 'SPEC'];
 const TEAM_CODE: Record<Team, number> = { NONE: 0, T: 1, CT: 2, SPEC: 3 };
@@ -52,6 +54,7 @@ export class Timeline implements DemoTimeline {
   /** The underlying data (typed arrays), for modules that want direct access. */
   readonly data: TLData;
 
+  viewStep = 0;
   private ft: Float64Array;
   private n: number;
   private trackBySlot: (TrackData | null)[] = [];
@@ -362,9 +365,35 @@ export class Timeline implements DemoTimeline {
     };
   }
 
+  private lost: LostGrenade[] | null = null;
+
+  /** Grenades the stream left out (too many entities), worked out from their sounds. */
+  get lostGrenades(): readonly LostGrenade[] {
+    if (this.lost) return this.lost;
+    const e = this.data.ents;
+    const ft = this.ft;
+    this.lost = [];
+    this.lost = findLostGrenades({
+      sounds: this.sounds, effects: this.effects, maxClients: this.info.maxClients, models: this.resources.models,
+      inStream: (index, from, to) => {
+        for (let life = 0; life < e.lifeIndex.length; life++) {
+          if (e.lifeIndex[life] !== index) continue;
+          const a = ft[e.lifeStart[life]] ?? Infinity, b = e.lifeEnd[life] ? ft[e.lifeEnd[life]] ?? Infinity : Infinity;
+          if (a <= to && b >= from) return true;
+        }
+        return false;
+      },
+      animEvents: (slot) => this.playerAnimEvents(slot),
+      player: (slot, t) => this.playerAt(slot, t),
+      slots: this.playerSlots,
+    });
+    return this.lost;
+  }
+
   private entitiesAt(time: number, f: number): EntityState[] {
     const e = this.data.ents;
     const out: EntityState[] = [];
+    this.addLostGrenades(time - this.entityLag(), out);
     const models = this.resources.models;
     const ft = this.ft;
     // the place comes from where the game's delayed clock is, the rest from the newest state
@@ -412,13 +441,62 @@ export class Timeline implements DemoTimeline {
     return out;
   }
 
+  private addLostGrenades(rt: number, out: EntityState[]): void {
+    for (const g of this.lostGrenades) {
+      if (g.start > rt) break;
+      const at = lostGrenadeAt(g, rt);
+      if (!at) continue;
+      out.push({
+        index: g.index, modelIndex: this.resources.models.indexOf(g.model), model: g.model, kind: 'studio',
+        origin: at.origin, angles: at.angles, sequence: 0, frame: 0, frameRate: 0, animTime: g.start,
+        skin: 0, body: 0, scale: 0, effects: 0, renderMode: 0, renderAmt: 0, renderColor: [0, 0, 0],
+        renderFx: 0, movetype: 10, owner: g.thrower, aiment: 0,
+      });
+    }
+  }
+
+  /**
+   * The demo time whose view the game draws at `now` (hw.dll CL_DemoInterpolate). A net frame
+   * stamped T is read in the first drawn frame whose clock is past T, and its view goes into a
+   * history stamped with that clock; the view drawn is the history at clock - 0.02, linear
+   * between the first entry older than that and the one after it. Events, the field of view,
+   * weapon animations and sounds take effect when read, so they lead the view by 20 ms and more.
+   * HLTV demos draw the spectator's own camera instead.
+   */
+  private demoViewTime(now: number): number {
+    if (this.info.hltv) return now;
+    const step = this.viewStep;
+    if (!(step > 0)) return now - 0.025;
+    const ft = this.ft;
+    const t = now - 0.02;
+    // drawn frames are at now, now - step, ...: a frame read at the first of them past its time
+    const stamp = (T: number): number => now - (Math.ceil((now - T) / step - 1e-6) - 1) * step;
+    const k0 = bsearchLE(ft, now - 1e-6);
+    if (k0 < 0) return now;
+    let prev = k0;
+    for (let i = k0 - 1; i >= 0 && i >= k0 - 30; i--) {
+      const sc = stamp(ft[i]);
+      if (t > sc) {
+        const sp = stamp(ft[prev]);
+        if (sp === sc) return ft[k0];
+        const fr = Math.min(1, Math.max(0, (t - sc) / (sp - sc)));
+        return ft[i] + fr * (ft[prev] - ft[i]);
+      }
+      prev = i;
+    }
+    return ft[k0];
+  }
+
   private povAt(time: number, f: number, f1: number, a: number): PovState | null {
     if (!this.info.recorderSlot) return null;
     const p = this.data.pov;
-    let ox = p.ox[f], oy = p.oy[f], oz = p.oz[f];
-    if (f1 !== f) {
-      const dx = p.ox[f1] - ox, dy = p.oy[f1] - oy, dz = p.oz[f1] - oz;
-      if (dx * dx + dy * dy + dz * dz < 64 * 64) { ox += dx * a; oy += dy * a; oz += dz * a; }
+    // where the view is and where it looks come from the game's view history
+    const v = this.frameAt(this.demoViewTime(time));
+    const vf = v.f, vf1 = v.f1, va = v.a;
+    let ox = p.ox[vf], oy = p.oy[vf], oz = p.oz[vf];
+    if (vf1 !== vf) {
+      const dx = p.ox[vf1] - ox, dy = p.oy[vf1] - oy, dz = p.oz[vf1] - oz;
+      if (dx * dx + dy * dy + dz * dz < 64 * 64) { ox += dx * va; oy += dy * va; oz += dz * va; }
     }
     const obs = p.obsMode[f];
     const target = p.obsTarget[f];
@@ -427,14 +505,14 @@ export class Timeline implements DemoTimeline {
     const wi = bsearchLE(wa.t, time);
     return {
       origin: [ox, oy, oz],
-      angles: [lerpAngleDeg(p.pitch[f], p.pitch[f1], a), lerpAngleDeg(p.yaw[f], p.yaw[f1], a), lerpAngleDeg(p.roll[f], p.roll[f1], a)],
+      angles: [lerpAngleDeg(p.pitch[vf], p.pitch[vf1], va), lerpAngleDeg(p.yaw[vf], p.yaw[vf1], va), lerpAngleDeg(p.roll[vf], p.roll[vf1], va)],
       punchAngle: [lerp(p.punchP[f], p.punchP[f1], a), lerp(p.punchY[f], p.punchY[f1], a), lerp(p.punchR[f], p.punchR[f1], a)],
       fov: p.fov[f] || 90,
       viewEntity: obs !== 0 && target > 0 ? target : p.viewEnt[f],
       viewModel: vm ? this.resources.models[vm] || null : null,
       weaponAnim: wi >= 0 ? { sequence: wa.seq[wi], body: wa.body[wi], startTime: wa.t[wi] } : null,
       spectating: obs !== 0,
-      bob: p.bob ? lerp(p.bob[f], p.bob[f1], a) : 0,
+      bob: p.bob ? lerp(p.bob[vf], p.bob[vf1], va) : 0,
     };
   }
 
@@ -479,7 +557,7 @@ export class Timeline implements DemoTimeline {
     const r = this.rounds[i];
     const c = this.clock[i];
     const liveLeft = (t: number) => Math.max(0, c.anchorSeconds - (t - c.anchorTime));
-    if (time < r.freezeEndTime) return { round: r, phase: 'freeze', secondsLeft: r.freezeEndTime - time };
+    if (time < r.freezeEndTime) return { round: r, phase: 'freeze', secondsLeft: Math.max(0, (c.freezeClockEnd ?? r.freezeEndTime) - time) };
     const planted = r.bombPlantTime !== null && r.bombPlantTime <= r.endTime;
     if (time >= r.endTime) {
       return { round: r, phase: 'over', secondsLeft: planted ? 0 : liveLeft(r.endTime) };
@@ -555,7 +633,13 @@ export class Timeline implements DemoTimeline {
       hasDefuser: this.iconOn('defuser', time),
       hasBomb: this.iconOn('c4', time),
       inBuyZone: this.iconOn('buyzone', time),
+      icons: this.statusIconsAt(time),
     };
+  }
+
+  private statusIconsAt(time: number): StatusIconState[] | undefined {
+    const ev = this.data.hud?.iconEvents;
+    return ev ? statusIconList(ev, time) : undefined;
   }
 
   healthAt(slot: number, time: number): number | null {
@@ -657,6 +741,16 @@ export class Timeline implements DemoTimeline {
   get audioMessages(): readonly AudioMessageEvent[] { return this.data.hudExtra?.audioMessages ?? NO_EVENTS; }
   get commandSounds(): readonly CommandSoundEvent[] { return this.data.hudExtra?.commandSounds ?? NO_EVENTS; }
   get weaponMenu(): WeaponMenuData | undefined { return this.data.hudExtra?.weaponMenu; }
+  // undefined in data saved by older versions: the HUD then draws as it did before them
+  get moneyChanges(): readonly MoneyChangeEvent[] | undefined { return this.data.hudExtra?.moneyChanges; }
+  get clockHidden(): readonly { from: number; to: number }[] | undefined { return this.data.hudExtra?.clockHidden; }
+  get statusBar(): readonly StatusBarEvent[] | undefined { return this.data.hudExtra?.statusBar; }
+  get pickups(): readonly PickupEvent[] | undefined { return this.data.hudExtra?.pickups; }
+
+  ammoCountAt(ammoType: number, time: number): number | null {
+    const am = this.data.hud?.ammo.find((x) => x.id === ammoType);
+    return am ? seriesAt(am.s, time, 0) : null;
+  }
 
   private ownAnims: { time: number; sequence: number }[] | null = null;
   get ownWeaponAnims(): readonly { time: number; sequence: number }[] {
@@ -727,3 +821,7 @@ type AudioMessageEvent = import('../contract/types.ts').AudioMessageEvent;
 type CommandSoundEvent = import('../contract/types.ts').CommandSoundEvent;
 type WeaponMenuData = import('../contract/types.ts').WeaponMenuData;
 type SpectatorUpdateEvent = import('../contract/types.ts').SpectatorUpdateEvent;
+type MoneyChangeEvent = import('../contract/types.ts').MoneyChangeEvent;
+type StatusBarEvent = import('../contract/types.ts').StatusBarEvent;
+type PickupEvent = import('../contract/types.ts').PickupEvent;
+type StatusIconState = import('../contract/types.ts').StatusIconState;

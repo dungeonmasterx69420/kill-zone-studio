@@ -2,7 +2,7 @@
 import type { Vec3 } from '../../contract/types.ts';
 import { CONTENTS_SKY, CONTENTS_SOLID, type BspFile } from '../../formats/bsp.ts';
 import type { GammaTables } from './gamma.ts';
-import { sampleFaceLight, type FaceSurfaces } from './lightmap.ts';
+import { sampleFaceLight, sampleFaceRaw, type FaceSurfaces } from './lightmap.ts';
 
 const DIST_EPSILON = 0.03125;
 
@@ -161,6 +161,20 @@ export class LightProbe {
     return [this.tmp[0] / 255, this.tmp[1] / 255, this.tmp[2] / 255];
   }
 
+  private raw = false;
+
+  /** The raw light of the floor below `p` (one luxel, before any curve), as models are lit by it. */
+  lightRawAt(p: Vec3): [number, number, number] {
+    const end: Vec3 = [p[0], p[1], p[2] - 2048];
+    this.raw = true;
+    try {
+      if (!this.recurse(this.bsp.models[0].headNode[0], p, end)) return [0, 0, 0];
+    } finally {
+      this.raw = false;
+    }
+    return [this.tmp[0], this.tmp[1], this.tmp[2]];
+  }
+
   /** Light (as drawn, 0..1) of the first lit face of a model that the line start -> end crosses, null when none. */
   lightOnLine(model: number, start: Vec3, end: Vec3): [number, number, number] | null {
     const m = this.bsp.models[model];
@@ -193,7 +207,7 @@ export class LightProbe {
       const ds = s - this.surf.texMinS[f], dt = t - this.surf.texMinT[f];
       if (ds < 0 || dt < 0) continue;
       if (ds > (this.surf.lmW[f] - 1) * 16 || dt > (this.surf.lmH[f] - 1) * 16) continue;
-      return sampleFaceLight(b, this.surf, this.tables, f, s, t, this.tmp);
+      return this.raw ? sampleFaceRaw(b, this.surf, f, s, t, this.tmp) : sampleFaceLight(b, this.surf, this.tables, f, s, t, this.tmp);
     }
     // back side
     return this.recurse(b.nodeChildren[node * 2 + (side ^ 1)], mid, end);

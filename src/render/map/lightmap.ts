@@ -214,6 +214,30 @@ export function fillLightmapAtlas(bsp: BspFile, atlas: LightmapAtlas, tables: Ga
  * Light of a face at texture-space position (s, t), bilinear between samples, after the light curve
  * and style sum (0..255 per channel, same numbers as the atlas). null if the face has no samples.
  */
+/**
+ * The raw light of one luxel (RecursiveLightPoint: no filtering, every style times its value),
+ * 0..255 per channel and more: what the engine's model lighting starts from.
+ */
+export function sampleFaceRaw(bsp: BspFile, surf: FaceSurfaces, f: number, s: number, t: number, out: [number, number, number]): boolean {
+  const ofs = bsp.faceLightOfs[f];
+  const ns = surf.numStyles[f];
+  const w = surf.lmW[f], h = surf.lmH[f];
+  if (bsp.lighting.length === 0) { out[0] = out[1] = out[2] = 255; return true; }
+  if (ofs < 0 || ns === 0 || w <= 0) { out[0] = out[1] = out[2] = 0; return true; }
+  const size = w * h;
+  if (ofs + size * 3 * ns > bsp.lighting.length) return false;
+  const x = Math.min(w - 1, Math.max(0, Math.floor((s - surf.texMinS[f]) / 16)));
+  const y = Math.min(h - 1, Math.max(0, Math.floor((t - surf.texMinT[f]) / 16)));
+  const L = bsp.lighting;
+  for (let c = 0; c < 3; c++) {
+    let v = 0;
+    for (let st = 0; st < ns; st++) v += L[ofs + st * size * 3 + (y * w + x) * 3 + c] * surf.styleScale[bsp.faceStyles[f * 4 + st]];
+    out[c] = Math.floor(v);
+  }
+  if (out[0] === 0) out[0] = 1;
+  return true;
+}
+
 export function sampleFaceLight(bsp: BspFile, surf: FaceSurfaces, tables: GammaTables, f: number, s: number, t: number, out: [number, number, number]): boolean {
   const ofs = bsp.faceLightOfs[f];
   const ns = surf.numStyles[f];

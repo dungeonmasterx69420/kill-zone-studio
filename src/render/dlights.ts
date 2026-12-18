@@ -99,27 +99,21 @@ vec3 elightAdd(vec3 wp, vec3 n) {
 
 /**
  * What the dlights add to a model at `origin` (the engine's StudioDynamicLight): each light in
- * reach adds radius minus distance, in the 0..255 light units, and pulls the light direction its way.
- * `light` and `dir` are changed in place; returns whether any light reached.
+ * reach adds radius minus distance, in the 0..255 light units, to the colour and pulls the light
+ * vector `vec` (direction times strength) its way. `light` and `vec` are changed in place;
+ * returns the sum of what the lights added.
  */
-export function addDlightsToModel(list: DLight[], origin: Vec3, light: Vec3, dir: Vec3): boolean {
-  let any = false;
-  let total = Math.max(light[0], light[1], light[2]);
-  const v: Vec3 = [dir[0] * total, dir[1] * total, dir[2] * total];
+export function addDlightsToModel(list: DLight[], origin: Vec3, light: Vec3, vec: Vec3): number {
+  let sum = 0;
   for (const l of list) {
     const dx = origin[0] - l.origin[0], dy = origin[1] - l.origin[1], dz = origin[2] - l.origin[2];
     const r = Math.hypot(dx, dy, dz);
     const add = l.radius - r;
     if (add <= 0) continue;
-    any = true;
-    total += add;
+    sum += add;
     const k = r > 1 ? add / r : add;
-    v[0] += dx * k; v[1] += dy * k; v[2] += dz * k;
-    for (let c = 0; c < 3; c++) light[c] += (l.color[c] / 255) * add;
+    vec[0] += dx * k; vec[1] += dy * k; vec[2] += dz * k;
+    for (let c = 0; c < 3; c++) light[c] += (l.color[c] / 256) * add;
   }
-  if (any) {
-    const len = Math.hypot(v[0], v[1], v[2]) || 1;
-    dir[0] = v[0] / len; dir[1] = v[1] / len; dir[2] = v[2] / len;
-  }
-  return any;
+  return sum;
 }

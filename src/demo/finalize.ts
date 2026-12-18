@@ -25,6 +25,34 @@ function makeSeries(pairs: [number, number][]): Series {
   return { t: Float64Array.from(t), v: Float64Array.from(v) };
 }
 
+/** A name as the kill feed keeps it: at most 31 bytes (the game copies it into a 32-byte field). */
+export function feedName(name: string): string {
+  const bytes = new TextEncoder().encode(name);
+  if (bytes.length <= 31) return name;
+  let n = 31;
+  while (n > 0 && (bytes[n] & 0xc0) === 0x80) n--;   // do not cut a letter in two
+  return new TextDecoder().decode(bytes.subarray(0, n));
+}
+
+/**
+ * The names the kill feed shows for each kill message. The game copies both names from its player
+ * list the moment the message comes (CHudDeathNotice::MsgFunc_DeathMsg), so a name changed in the
+ * same frame just before it (a kill-assist plugin's "killer + assister") is the one shown. A slot
+ * the demo never named is left out.
+ */
+export function deathNoticeNames(msgs: readonly GameMsg[]): Map<GameMsg, { killer: string | undefined; victim: string | undefined }> {
+  const out = new Map<GameMsg, { killer: string | undefined; victim: string | undefined }>();
+  const now: string[] = [];
+  for (const m of msgs) {
+    if (m.k === 'userinfo' && m.slot >= 1 && m.slot <= 64 && m.info.name !== undefined) now[m.slot] = m.info.name;
+    else if (m.k === 'death') {
+      const name = (slot: number) => (now[slot] !== undefined ? feedName(now[slot]) : undefined);
+      out.set(m, { killer: name(m.killer), victim: name(m.victim) });
+    }
+  }
+  return out;
+}
+
 export function teamFromString(s: string): Team {
   const u = s.toUpperCase();
   if (u === 'TERRORIST' || u === 'T') return 'T';
@@ -106,7 +134,7 @@ const PLAYER_SOUND = /^(player\/(pl_|bhit|die|death|headshot)|weapons\/knife_)/;
 // ------------------------------------------------------------------ finalize
 
 /** RoundTime messages less than 0.6 s apart, or (reset) one HLTV round reset. */
-interface RTGroup { t: number; values: number[]; reset: boolean }
+interface RTGroup { t: number; values: number[]; reset: boolean; lastT: number }
 interface WinEv { t: number; winner: Team | null; reason: string }
 interface RoundWork {
   start: number;
@@ -207,10 +235,10 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
   for (const m of msgs) {
     const g = groups[groups.length - 1];
     if (m.k === 'roundreset') {
-      if (!(g && g.reset && m.t - g.t <= 0.6)) groups.push({ t: m.t, values: [], reset: true });
+      if (!(g && g.reset && m.t - g.t <= 0.6)) groups.push({ t: m.t, values: [], reset: true, lastT: m.t });
     } else if (m.k === 'roundtime') {
-      if (g && !g.reset && m.t - g.t <= 0.6) g.values.push(m.seconds);
-      else groups.push({ t: m.t, values: [m.seconds], reset: false });
+      if (g && !g.reset && m.t - g.t <= 0.6) { g.values.push(m.seconds); g.lastT = m.t; }
+      else groups.push({ t: m.t, values: [m.seconds], reset: false, lastT: m.t });
     }
   }
   const firstReset = groups.findIndex((g) => g.reset);
@@ -422,6 +450,15 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
   const live = new Set<number>(match.filter((i) => !rw[i].aborted));
   const rounds: RoundInfo[] = [];
   const roundClock: RoundClockData[] = [];
+  // The game's clock in the freeze time runs to the last RoundTime of the round start (CHudRoundTimer
+  // keeps only the last value), which can be a second short of the freeze end: a player's ResetHUD
+  // syncs the timer with the whole seconds left (15, then 14).
+  const freezeClock = (r: RoundWork): { freezeClockEnd?: number } => {
+    const g = r.startGroup >= 0 ? groups[r.startGroup] : null;
+    if (!g || g.reset || !g.values.length || r.freezeEnd === null || r.freezeEnd <= r.start) return {};
+    const last = g.values[g.values.length - 1];
+    return last > 0 && last <= 60 ? { freezeClockEnd: g.lastT + last } : {};
+  };
   let liveCounter = 0;
   const matchStartsMid = match.length > 0 && !rw[match[0]].restartBefore;
   for (let i = 0; i < rw.length; i++) {
@@ -443,7 +480,7 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
       number: i + 1, liveNumber, warmup: liveNumber === 0, startTime: r.start, freezeEndTime: Math.min(r.freezeEnd ?? r.start, r.end),
       endTime: r.end, winner: r.winner, reason: r.reason, scoreT: r.scoreT, scoreCT: r.scoreCT, bombPlantTime: r.plant,
     });
-    roundClock.push({ freezeSeconds: r.freezeSeconds, anchorTime: r.anchorTime, anchorSeconds: r.anchorSeconds });
+    roundClock.push({ freezeSeconds: r.freezeSeconds, anchorTime: r.anchorTime, anchorSeconds: r.anchorSeconds, ...freezeClock(r) });
   }
   const c4Samples = rounds.filter((r) => r.bombPlantTime !== null && r.reason === '#Target_Bombed').map((r) => r.endTime - (r.bombPlantTime ?? 0));
   c4Samples.sort((a, b) => a - b);
@@ -534,8 +571,10 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
 
   // -------------------------------------------------------------- kills
   const kills: KillEvent[] = [];
+  const feedNames = deathNoticeNames(msgs);
   for (const m of msgs) {
     if (m.k !== 'death') continue;
+    const names = feedNames.get(m);
     const ri = roundIndexAt(m.t);
     const killerTeam = m.killer ? teamAt(m.killer, m.t - 0.001) : 'NONE';
     const victimTeam = teamAt(m.victim, m.t - 0.001);
@@ -545,6 +584,8 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
       killerTeam, victimTeam,
       killerOrigin: m.killer > 0 ? posAt(m.killer, m.t, 2) : null,
       victimOrigin: posAt(m.victim, m.t, 2),
+      killerName: m.killer > 0 ? names?.killer ?? feedName(nameAt(m.killer, m.t)) : '',
+      victimName: names?.victim ?? feedName(nameAt(m.victim, m.t)),
     });
   }
 
@@ -719,6 +760,7 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
     if (s.silenced !== undefined) shot.silenced = s.silenced;
     if (s.fparam) shot.spread = [s.fparam[0], s.fparam[1]];
     if (s.iparam) shot.punch = eventPunch(w, s.iparam);
+    if (s.velocity) shot.velocity = s.velocity;
     if (s.bparam && s.bparam[0] && LAST_ROUND_FLAG.has(w)) shot.lastRound = true;
     if (s.event === 'events/elite_left.sc') shot.leftHand = true;
     shots.push(shot);
@@ -829,6 +871,7 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
     money: makeSeries(h.money), fov: makeSeries(h.fov),
     weaponId: makeSeries(h.curWeapon.map(([t, id]) => [t, id])), clip: makeSeries(h.curWeapon.map(([t, , c]) => [t, c])),
     ammo: [], icons: [], weaponList: h.weaponList.map((w) => ({ name: w.name, id: w.id, ammo1: w.ammo1, ammo2: w.ammo2, slot: w.slot })),
+    iconEvents: h.icons.map(([t, name, status, rgb]) => ({ t: t === -Infinity ? t0 : t, name, status, rgb: rgb ?? -1 })),
   } : null;
   if (hud) {
     const byAmmo = new Map<number, [number, number][]>();
@@ -929,7 +972,7 @@ export function finalize(raw: RawDemo, parseMs: number): TLData {
   const info: DemoInfo = {
     fileName: raw.fileName, mapName: raw.mapName || mapFromFile(raw.mapFile), gameDir: raw.gameDir,
     demoProtocol: raw.demoProtocol, netProtocol: raw.netProtocol, serverName: raw.serverName, maxClients: maxc,
-    recorderSlot: rec, hltv: raw.hltv, startTime: t0, endTime: tEnd, frameCount: N, skyName: raw.skyName,
+    recorderSlot: rec, hltv: raw.hltv, startTime: t0, endTime: tEnd, frameCount: N, skyName: raw.skyName, sky: raw.sky, staticDecals: raw.staticDecals,
     cutOff: raw.cutOff, skippedBytes: raw.skippedBytes,
   };
   void models;

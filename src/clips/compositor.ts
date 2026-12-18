@@ -187,7 +187,7 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
   const maxSamples = clampSamples(job.output.samples);
   const fps = job.output.fps > 0 ? job.output.fps : 60;
   /** The demo at the moment of the sample drawn last: samples of one moment share it. */
-  let moment: { tl: AppContext['timeline']; time: number; snap: Snapshot } | null = null;
+  let moment: { tl: AppContext['timeline']; time: number; step: number; snap: Snapshot } | null = null;
   const held = [makeCanvas(), makeCanvas()];
   const heldCtx = held.map(ctx2d);
   const refine = [0, 1].map(() => ({ key: '', done: 0, count: 0, epoch: -1, begun: false }));
@@ -241,6 +241,8 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
     const tl = app.timeline;
     if (!tl) return false;
     sizeViewer(w, h);
+    // the game's view trails by a step that depends on how often it draws (one video frame here)
+    tl.viewStep = layer.speed / fps;
     const snap = tl.sample(layer.demoTime);
     lastCamera = app.viewer.render(snap, from ?? layer.camera, viewOptions(layer, from));
     return true;
@@ -289,7 +291,11 @@ export function createJobSource(job: RenderJob, app: AppContext, options: JobSou
     const s = blurSamples(count)[n];
     const t = plan.pieces[layer.piece].outStart + layer.local;
     const at = layer.shutter > 0 && s.back > 0 ? plan.sampleLayer(layer, sampleTime(t, layer.shutter, fps, s.back)) : layer;
-    if (!moment || moment.tl !== tl || moment.time !== at.demoTime) moment = { tl, time: at.demoTime, snap: tl.sample(at.demoTime) };
+    const step = layer.speed / fps;
+    if (!moment || moment.tl !== tl || moment.time !== at.demoTime || moment.step !== step) {
+      tl.viewStep = step;
+      moment = { tl, time: at.demoTime, step, snap: tl.sample(at.demoTime) };
+    }
     const cam = blend.add(slot, moment.snap, at.camera, {
       ...viewOptions(at),
       // a muzzle flash lasts one frame of the video, however many pictures that frame is made of
