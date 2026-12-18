@@ -257,3 +257,14 @@ export const BUY_WINDOW = 20;
 /** lost-save: the round counts as lost for the player once it has been so for this long while he
  *  was alive (time to see it and decide). */
 export const SAVE_DECIDE = 2;
+
+// ------------------------------------------------------------------ practice plan
+
+/** How much one finding weighs when habits are ranked (cost times how often): a lost round counts
+ *  three, the player's death two, a lost fight one, and a mistake with no cost seen half. A starting
+ *  point: a round is worth more than one life, a life more than a fight. */
+export const PRACTICE_WEIGHT = { round: 3, death: 2, fight: 1, none: 0.5 } as const;
+/** Drills in the practice plan. */
+export const PRACTICE_DRILLS = 3;
+/** The player's own moments shown on a drill card. */
+export const PRACTICE_MOMENTS = 3;

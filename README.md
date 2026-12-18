@@ -202,9 +202,11 @@ More about how it works is in [docs/DESIGN.md](docs/DESIGN.md), and how releases
 ## FAQ
 
 **Does it start the game or touch my game files?**
-No. It only reads maps, models, sprites, sounds and settings from your Counter-Strike 1.6 folder.
-It never starts the game and never writes into the game folder. Server files it fetches go into
-its own data folder.
+It never starts the game. It reads maps, models, sprites, sounds and settings from your
+Counter-Strike 1.6 folder. The one file it can write there is `cstrike\kz_practice.cfg`, the
+Trainer's practice config, and only after it shows you the file and you press Save. It never
+replaces a file of that name it did not write, and never touches `config.cfg`, `autoexec.cfg`,
+`userconfig.cfg` or `server.cfg`. Server files it fetches go into its own data folder.
 
 **Why do I need Counter-Strike 1.6 installed?**
 The game's maps, models, sounds and HUD graphics belong to Valve and cannot be shipped with this

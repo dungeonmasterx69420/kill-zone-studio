@@ -13,6 +13,7 @@ import { detectGameDir, findGameDirs, isGameDir } from './gamedir.ts';
 import { downloadedDemoFiles, killzoneRoutes, setKzDownloadDir } from './sources/killzone.ts';
 import { contentFile, contentRoutes } from './content.ts';
 import { RETURN_PATH, steamReturnWaiting, steamRoutes } from './steam.ts';
+import { practiceRoutes } from './practice.ts';
 
 export interface StudioConfig {
   gameDir: string;          // Half-Life folder (contains hl.exe, cstrike, valve)
@@ -233,6 +234,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
   try {
     for (const h of extraRoutes) if (await h(req, res, url)) return true;
     if (await steamRoutes(req, res, url)) return true;
+    if (await practiceRoutes(req, res, url, async () => (await loadConfig()).gameDir)) return true;
     if (url.pathname.startsWith('/api/kz/')) { await loadConfig(); if (await killzoneRoutes(req, res, url)) return true; }
     if (await handleExportRoutes(req, res, url, async () => (await loadConfig()).outputDir)) return true;
     if (await contentRoutes(req, res, url, {

@@ -373,3 +373,15 @@
 .trainer-measure { margin: 0 0 3px; }
 .trainer-compare { width: 100%; margin: 4px 0; font-size: 11px; }
 .trainer-compare td, .trainer-compare th { padding: 2px 4px; text-align: left; }
+.trainer-habits { flex: 0 1 auto; }
+.trainer-save { margin: 6px 0 0; }
+.trainer-moments { margin: 2px 0 0; }
+.trainer-moment { cursor: pointer; gap: 6px; }
+.trainer-moment > :first-child { flex: none; width: 58px; }
+.trainer-steps { margin: 2px 0 0; padding: 0 0 0 20px; }
+.trainer-steps > li { margin: 0 0 3px; }
+.trainer-savebody { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; user-select: text; -webkit-user-select: text; }
+.trainer-cfg { margin: 0; max-height: 220px; overflow: auto; padding: 4px 6px; background: var(--ControlBG); border: 1px solid; border-color: var(--sunken); font: 11px/14px Consolas, 'Courier New', monospace; white-space: pre; }
+.trainer-cmds { display: flex; flex-direction: column; gap: 2px; margin: 0 0 4px 6px; }
+.trainer-cmd { display: flex; gap: 10px; align-items: baseline; }
+.trainer-cmd > code { flex: none; width: 150px; font: 12px Consolas, 'Courier New', monospace; color: var(--BrightBaseText); }

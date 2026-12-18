@@ -3,11 +3,13 @@
 // in the 3D view, and the practice tab. Watching demos, Clips, Edit and Export never need any of it.
 //
 // Left column: the review (Rounds and Practice tabs). Right column: the picked finding with its
-// numbers and the buttons that play it, or the demo next to kill-zone.net when none is picked.
+// numbers and the buttons that play it, the picked drill card, or the demo next to kill-zone.net
+// when neither is picked.
 // Entering the screen remembers the time, camera, speed and x-ray; leaving puts them back.
 import type { FindingMark, StudioApp } from '../app/app.ts';
 import { isTyping } from '../app/cameracontrol.ts';
 import { roundPlayStart } from '../app/nav.ts';
+import { practiceTarget, savePractice } from '../app/practiceapi.ts';
 import { SteamApi, type SiteStats, type SteamStatus } from '../app/steamapi.ts';
 import { trainerInput } from '../app/trainerinput.ts';
 import type { CameraSpec } from '../contract/modules.ts';
@@ -17,13 +19,15 @@ import { formatClock, TEAM_COLOR } from '../core/goldsrc.ts';
 import { analyzeInSlices } from '../trainer/analyze.ts';
 import { TrainerContext, type TrainerInput } from '../trainer/context.ts';
 import { enemyOf, playable, playWindow, project, SLOW, stepFinding, type PlayWindow } from '../trainer/play.ts';
+import { costText, drillMinutes, practicePlan, type Habit, type PracticePlan } from '../trainer/practice.ts';
+import { NEVER_WRITTEN, practiceCfg, startCommands } from '../trainer/practicecfg.ts';
 import { compareWithSite, type SiteComparison } from '../trainer/sitecompare.ts';
 import { aimTable } from '../trainer/sitestats.ts';
-import { RULE_GROUPS, type Finding, type Measure, type Review, type RuleGroup } from '../trainer/types.ts';
+import { RULE_GROUPS, type DrillId, type Finding, type Measure, type Review, type RuleGroup } from '../trainer/types.ts';
 import { findSignedInPlayer, type WhoResult } from '../trainer/who.ts';
 import { clear, errorText, h } from './dom.ts';
 import { desktop } from './updates.ts';
-import { button, checkBox, ProgressBar, Tabs } from './widgets.ts';
+import { button, checkBox, Dialog, ProgressBar, Tabs } from './widgets.ts';
 
 /** Shown under the sign-in button, word for word. */
 export const SIGN_IN_NOTE = 'Opens steamcommunity.com in your browser. This program never sees your password.';
@@ -95,7 +99,7 @@ export function measureText(m: Measure): { value: string; limit: string } {
 }
 
 interface Saved { tl: DemoTimeline | null; time: number; speed: number; camera: CameraSpec; watched: number; xray: boolean }
-interface Reviewed { slot: number; input: TrainerInput; review: Review; compared?: { siteKey: string; rows: SiteComparison[] } }
+interface Reviewed { slot: number; input: TrainerInput; review: Review; compared?: { siteKey: string; rows: SiteComparison[] }; plan?: PracticePlan }
 
 export class TrainerScreen {
   /** The review: Rounds and Practice tabs (left column). */
@@ -129,6 +133,12 @@ export class TrainerScreen {
   private enemyView = false;
   private proof = true;
   private renderKey = '';
+  /** The tab shown in the left column (0 Rounds, 1 Practice). */
+  private tab = 0;
+  /** The drill card shown in the right column when no finding is picked. */
+  private drill: DrillId | null = null;
+  /** The drill card a finding was played from ("Back to the drill"). */
+  private drillBack: DrillId | null = null;
 
   constructor(app: StudioApp, steam = new SteamApi()) {
     this.app = app;
@@ -141,6 +151,8 @@ export class TrainerScreen {
       this.site = null;
       this.selected = null;
       this.window = null;
+      this.drill = null;
+      this.drillBack = null;
       if (this.on) void this.refresh();
     });
     app.on('tick', () => this.tick());
@@ -349,13 +361,51 @@ export class TrainerScreen {
 
   private reviewTabs(r: Reviewed): HTMLElement {
     const tabs = new Tabs('trainer-tabs');
+    tabs.active = this.tab;
     const rounds = h('div.trainer-tab');
     const practice = h('div.trainer-tab');
-    tabs.add('Rounds', rounds);
-    tabs.add('Practice', practice);
+    tabs.add('Rounds', rounds, () => { this.tab = 0; });
+    tabs.add('Practice', practice, () => { this.tab = 1; });
     this.fillRounds(rounds, r.review);
-    practice.append(h('div.vg-list-empty', null, 'The practice plan is not made yet. It will turn the habits that cost you most into drills.'));
+    this.fillPractice(practice, r);
     return tabs.el;
+  }
+
+  private planOf(r: Reviewed): PracticePlan {
+    return (r.plan ??= practicePlan(r.review));
+  }
+
+  /** The Practice tab: the habits that cost most, the worst three with a drill card. */
+  private fillPractice(el: HTMLElement, r: Reviewed): void {
+    const plan = this.planOf(r);
+    const dim = (t: string) => h('div.vg-label-dim.trainer-line', null, t);
+    if (!plan.top.length) {
+      el.replaceChildren(h('div.vg-list-empty', null, 'No mistakes found in this match, so there is nothing to practise from it.'));
+      return;
+    }
+    const list = h('div.vg-list.trainer-list.trainer-habits');
+    const row = (hb: Habit, rank: number | null) => {
+      const el = h('div.vg-list-row', { 'data-drill': hb.drill.id, title: rank ? `${hb.drill.habit}: show the drill` : `${hb.drill.habit} (only the worst three get a drill)` },
+        h('span.trainer-what', null, `${rank ? `${rank}. ` : ''}${hb.drill.habit}`),
+        h('span.num', null, `${hb.count}x`),
+        h('span.num.vg-label-dim', null, `score ${hb.score}`));
+      if (rank) {
+        if (this.drill === hb.drill.id) el.classList.add('is-selected');
+        el.addEventListener('click', () => this.showDrill(hb.drill.id));
+      } else el.classList.add('is-dim', 'trainer-none');
+      return el;
+    };
+    plan.top.forEach((hb, i) => list.append(row(hb, i + 1)));
+    if (plan.habits.length > plan.top.length) {
+      list.append(h('div.vg-list-row.trainer-round.trainer-none', null, h('span', null, 'Other habits')));
+      for (const hb of plan.habits.slice(plan.top.length)) list.append(row(hb, null));
+    }
+    const save = button('Save practice config...', () => this.openSave(r), { title: 'Write kz_practice.cfg for a local server on this map (you see it first)' });
+    el.replaceChildren(
+      dim('What cost you most in this match, worst first. Each finding counts by its cost: a lost round 3, your death 2, a lost fight 1, no cost seen 0.5. The worst three get a drill.'),
+      list,
+      plan.teamNotes ? dim(`${plan.teamNotes} team note${plan.teamNotes === 1 ? ' is' : 's are'} not counted: they are about how the team played.`) : '',
+      h('div.trainer-buttons.trainer-save', null, save));
   }
 
   private fillRounds(el: HTMLElement, review: Review): void {
@@ -379,7 +429,7 @@ export class TrainerScreen {
         h('span.trainer-what', null, `${titleOf(f)}${f.count ? ` (${f.count} times)` : ''}${f.teamNote ? ' (team note)' : ''}`),
         h('span.num.vg-label-dim', null, clock));
       if (this.selected?.id === f.id) el.classList.add('is-selected');
-      el.addEventListener('click', () => this.pick(f, true));
+      el.addEventListener('click', () => { this.drill = null; this.pick(f, true); });
       return el;
     };
     for (const rs of review.rounds) {
@@ -430,6 +480,10 @@ export class TrainerScreen {
       return;
     }
     const f = this.selected;
+    if (!f && this.drill) {
+      this.appendDrill(el, r, this.drill);
+      return;
+    }
     if (!f) {
       el.append(h('div.vg-label.trainer-line', null, 'Pick a finding to play it. N plays the next one, Shift+N the one before.'));
       this.appendComparison(el, r);
@@ -462,12 +516,14 @@ export class TrainerScreen {
     const next = button('Next finding', () => this.step(1), { title: 'The finding after this one (N)' });
     const proof = checkBox('Proof overlay', this.proof, (v) => { this.proof = v; },
       'While a finding plays: its numbers and the players it is about, drawn over the picture. Never in a video.');
+    const back = this.drillBack;
+    const backBtn = back ? button('Back to the drill', () => this.showDrill(back), { title: 'The drill card this moment is from' }) : null;
     el.append(
       h('div.vg-label-bright.trainer-title', null, `${title}${f.count ? ` (${f.count} times)` : ''}`),
       h('div.vg-label-dim.trainer-line', null, `${where}. ${SEVERITY_WORD[f.severity]} cost.`),
       h('div.trainer-buttons', null, playBtn, slowBtn, enemyBtn),
       h('div.trainer-buttons', null, prev, next),
-      h('div.trainer-buttons', null, proof.el),
+      h('div.trainer-buttons', null, proof.el, backBtn ?? ''),
       section('What happened', h('div.vg-label', null, f.happened), measures),
       f.costNote ? section('What it cost', h('div.vg-label', null, f.costNote)) : '',
       f.others.length ? section('Players', h('div.vg-label', null, f.others.map((o) => `${o.name} (${o.role})`).join(', '))) : '',
@@ -503,10 +559,106 @@ export class TrainerScreen {
       table);
   }
 
+  // ------------------------------------------------------------ the practice plan
+
+  private showDrill(id: DrillId): void {
+    this.selected = null;
+    this.window = null;
+    this.drill = id;
+    this.drillBack = null;
+    for (const row of this.left.querySelectorAll<HTMLElement>('.trainer-habits [data-drill]')) row.classList.toggle('is-selected', row.dataset.drill === id);
+    for (const row of this.left.querySelectorAll('.trainer-finding.is-selected')) row.classList.remove('is-selected');
+    this.renderDetail();
+  }
+
+  /** A drill card: the habit with its count, the player's own moments, the steps, what passes and
+   *  what to look for next match. */
+  private appendDrill(el: HTMLElement, r: Reviewed, id: DrillId): void {
+    const plan = this.planOf(r);
+    const rank = plan.top.findIndex((x) => x.drill.id === id);
+    const hb = plan.top[rank];
+    if (!hb) { this.drill = null; this.renderDetail(); return; }
+    const d = hb.drill;
+    const tl = this.app.timeline;
+    const section = (head: string, ...kids: (Node | string)[]) => h('div.trainer-section', null, h('div.vg-label-bright', null, head), ...kids);
+    const label = (t: string, dim = false) => h(dim ? 'div.vg-label-dim' : 'div.vg-label', null, t);
+    const where = hb.rounds ? `in ${hb.rounds} of ${plan.rounds} rounds` : 'over the whole match';
+    const moments = hb.moments.map((f) => {
+      const title = r.review.checks.find((c) => c.rule === f.rule)?.title ?? f.rule;
+      const clock = tl ? formatClock(Math.max(0, tl.roundClockAt(f.at).secondsLeft)) : '';
+      const row = h('div.vg-list-row.trainer-moment', { title: f.happened },
+        h('span', null, `Round ${f.liveRound}`), h('span.num.vg-label-dim', null, clock),
+        h('span.trainer-what', null, `${title} (${SEVERITY_WORD[f.severity].toLowerCase()} cost)`));
+      row.addEventListener('click', () => this.pick(f, true, id));
+      return row;
+    });
+    const steps = h('ol.trainer-steps', null, ...d.steps.map((s) => h('li.vg-label', null, `${s.text} (${s.minutes} min)`)));
+    const target = hb.target ? `at most ${hb.target}` : 'none';
+    el.append(
+      h('div.vg-label-bright.trainer-title', null, `Drill ${rank + 1}: ${d.habit}`),
+      label(`${hb.count} time${hb.count === 1 ? '' : 's'} ${where}: ${costText(hb.costs)}. Score ${hb.score}.`, true),
+      label(`Found by: ${hb.rules.map((x) => `${x.title} (${x.count})`).join(', ')}.`, true),
+      section('Why it costs', label(d.why)),
+      moments.length ? section('Your moments (click to play)', h('div.vg-list.trainer-moments', null, ...moments)) : '',
+      section(`Practice, about ${drillMinutes(d)} minutes`,
+        label(d.where === 'local' ? `On a local server on ${r.review.map}, with the practice config (no bots needed).` : 'Nothing to do on a server: a habit for the next match.', true),
+        steps),
+      section('Passed when', label(d.pass)),
+      section('Next match', label(`Watch for: ${d.next}`), label(`This match: ${hb.count} ${where}. Next time, in as many rounds: ${target}.`, true)),
+      h('div.trainer-buttons.trainer-save', null, button('Save practice config...', () => this.openSave(r), { title: 'Write kz_practice.cfg for a local server on this map (you see it first)' })),
+    );
+  }
+
+  /** Shows the practice config, where it goes and how to start it; writes it only on Save. */
+  private openSave(r: Reviewed): void {
+    const plan = this.planOf(r);
+    const map = r.review.map;
+    const text = practiceCfg(map, plan.top.map((x) => x.drill));
+    const d = new Dialog('Save practice config', { width: 640 });
+    const status = h('div.vg-label.trainer-line', null, 'Looking for the game folder...');
+    const cmds = h('div.trainer-cmds', null, ...startCommands(map).map((c) =>
+      h('div.trainer-cmd', null, h('code', null, c.command), h('span.vg-label-dim', null, c.comment))));
+    const body = h('div.trainer-savebody', null,
+      status,
+      h('div.vg-label-bright', null, 'What the file says'),
+      h('pre.trainer-cfg', null, text.replace(/\r\n/g, '\n')),
+      h('div.vg-label-bright', null, `To practise, type these in the game's console, one at a time`),
+      cmds,
+      h('div.vg-label-dim.trainer-line', null, 'The console opens with the ~ key once "Enable developer console" is ticked in Options, Keyboard, Advanced.'),
+      h('div.vg-label-dim.trainer-line', null, `Nothing is written until you press Save. The program never changes ${NEVER_WRITTEN.join(', ')}, and never your keys, mouse, video or sound.`));
+    d.body.insertBefore(body, d.buttons);
+    const close = button('Cancel', () => d.close(), { cls: 'dlg-btn' });
+    const save = button('Save', () => void go(), { isDefault: true, cls: 'dlg-btn' });
+    save.disabled = true;
+    d.buttons.append(save, close);
+    const go = async () => {
+      save.disabled = true;
+      try {
+        const done = await savePractice(text);
+        status.textContent = `Saved as ${done.path}.`;
+        save.hidden = true;
+        close.textContent = 'Close';
+      } catch (err) {
+        status.textContent = errorText(err);
+        save.disabled = false;
+      }
+    };
+    d.open();
+    practiceTarget().then((t) => {
+      if (t.state === 'other') {
+        status.textContent = `${t.path} is already there and was not written by this program, so it is left as it is. Move or rename it to save a new practice config.`;
+        return;
+      }
+      status.textContent = t.state === 'ours' ? `It replaces the practice config saved before: ${t.path}` : `It is saved as ${t.path}`;
+      save.disabled = false;
+    }, (err) => { status.textContent = errorText(err); });
+  }
+
   // ------------------------------------------------------------ playing a finding
 
-  private pick(f: Finding, play: boolean): void {
+  private pick(f: Finding, play: boolean, fromDrill: DrillId | null = null): void {
     this.selected = f;
+    this.drillBack = fromDrill;
     for (const row of this.left.querySelectorAll('.trainer-finding')) {
       const on = (row as HTMLElement).dataset.id === f.id;
       row.classList.toggle('is-selected', on);

@@ -128,6 +128,7 @@ server/         the local API
                           real folder case, drive letter kept, \\server\share skipped)
   server/paths.ts         data, video and download folders
   server/sources/killzone.ts   kill-zone.net match list and demo downloads
+  server/practice.ts      the Trainer's practice config (the one file written into the game folder)
   server/main.ts          the program without the installer (Edge app window)
 electron/       installed program: main.ts, updatetext.ts, preload.cjs
 src/hud/, src/audio/    CS 1.6 HUD and game sound
@@ -821,7 +822,7 @@ The local server (`server/content.ts`) saves fetched files in `<data>/server-fil
 (lower case) and `/api/file` searches that folder after cstrike, cstrike_downloads, valve and
 valve_downloads. It is one folder for every server, like the game's own cstrike_downloads: the
 first file saved under a path is the one used. `<data>/server-files.json` records where each file
-came from. Nothing is written into the game folders.
+came from. Fetched files never go into the game folders.
 
 The address comes out of a file from somewhere else, so it is not trusted:
 
@@ -912,6 +913,8 @@ commands are left out.
 | POST | `/api/kz/cancel?id=` | JSON `{}` | `KzJob` once the download has stopped and its `.part` files are deleted (`error` "Stopped."); a finished job stays as it is; 404 for an unknown job |
 | GET | `/api/kz/sitelink?site=nyc&name=&map=&player=...[&path=]` | | `{ link, reason }`: for a demo with no Steam IDs, the name kill-zone.net shows for the signed-in account in the demo's match (see "Steam sign-in"); 409 when nobody is signed in |
 | GET | `/api/kz/trainer?site=nyc&name=&map=&player=...[&path=][&me=]` | | `{ match, player, problems }`: the demo's match page and the signed-in player's own page, read into sections (see "kill-zone.net stats"); 409 when nobody is signed in |
+| GET | `/api/trainer/practice` | | `{ path, state }`: where the practice config goes and whether one is there (`none`, `ours`, `other`) |
+| PUT | `/api/trainer/practice` | JSON `{ text }` | `{ path }`: writes `cstrike\kz_practice.cfg` after `checkPracticeCfg` (400); 409 for a file the program did not write (see "The practice config") |
 | GET | `/api/steam` | | `{ steamId64, steamId, waiting, result }`: the signed-in account (or null), a sign-in waiting, how the last one ended |
 | POST | `/api/steam/signin` | JSON `{}` | `{ url, expires }`: the Steam address to open in the player's browser |
 | POST | `/api/steam/cancel` / `/api/steam/signout` | JSON `{}` | the status; stops the waiting sign-in / deletes the saved account |
@@ -922,7 +925,7 @@ other than the server's own address (or the installed program's page address), o
 `Sec-Fetch-Site` other than `same-origin` / `none` get 403; requests from programs without those
 headers (tests, tools) are allowed. The one exception is Steam's redirect to `/api/steam/return` while a sign-in
 waits (see "Steam sign-in"). `PUT /api/config`, the two export `begin` routes,
-`/api/kz/download`, `/api/kz/cancel` and the `/api/steam` POST routes take `Content-Type: application/json` only (415 otherwise). Network paths
+`/api/kz/download`, `/api/kz/cancel`, `PUT /api/trainer/practice` and the `/api/steam` POST routes take `Content-Type: application/json` only (415 otherwise). Network paths
 (`\\server\share`) are refused in settings and in `/api/reveal`. Unfinished exports: a quitting
 program deletes their `.part` files, and markers in `<data>/tmp` let the next start delete what a
 crash left behind.
@@ -1065,12 +1068,12 @@ is open. kill-zone.net is read at the same time and never waited for.
   shown" when the filter hides them). Habits over the whole match come last. Under the list, the
   rules that were not checked with their reason, and those checked only in part, once each.
   Clicking a round goes to its start.
-- "Practice" tab: the practice plan made from the findings (not built yet: the tab says so).
+- "Practice" tab: the practice plan (see "The practice plan"), its drill cards in the right column.
 - Right column: the picked finding (what happened with every number and its limit, what it cost,
   the players, what to do instead, measured or estimated) and its buttons: Play again, Slow motion
   (0.25x), Enemy's view (the first enemy of the finding, in first person), Previous finding, Next
-  finding, and the Proof overlay check box. With no finding picked: the demo's counts next to
-  kill-zone.net's (see "kill-zone.net stats").
+  finding, and the Proof overlay check box. With no finding picked: the picked drill card, or the
+  demo's counts next to kill-zone.net's (see "kill-zone.net stats").
 - Clicking a finding plays it (`playWindow`): from 3 s before its start or key moment, whichever
   is earlier, until 1.5 s after its end or key moment, inside its round; playback stops there by
   itself. Seeking more than a second outside that stretch lets it go.
@@ -1085,6 +1088,48 @@ is open. kill-zone.net is read at the same time and never waited for.
   (orange for a high cost, dimmer for medium, grey for low).
 - Keys: N plays the next finding, Shift+N the one before (from the picked finding, or from the
   playhead with none picked). The Clips screen's watching keys work here too.
+
+## The practice plan (`src/trainer/practice.ts`, `src/trainer/drills.ts`)
+
+The "Practice" tab turns the review into what to practise. A habit is one drill and every rule
+that leads to it (each finding names its drill: shooting while moving and stopping too late are
+both "Shooting before you have stopped"). Team notes are left out and counted on their own: they
+are about how the team played.
+
+- Ranking: cost times how often. Each finding adds `PRACTICE_WEIGHT` of its cost (a lost round 3,
+  the player's death 2, a lost fight 1, no cost seen 0.5; `src/trainer/config.ts`); ties go to the
+  more frequent habit. The tab lists every habit with its count and score, worst first; the worst
+  three (`PRACTICE_DRILLS`) get a drill card in the right column.
+- A drill card: the habit, how many times in how many of the match's rounds and what those cost,
+  the rules that found it, why it costs, up to three of the player's own moments (the most costly,
+  from different rounds while there are enough; clicking one plays it, and "Back to the drill"
+  returns), the steps with minutes, what counts as passed, and what to watch for next match with
+  this match's count and half of it as the aim.
+- The drills are written by hand in `drills.ts`, one per drill id: stock CS 1.6 on a local server
+  on the map just played, no bots, nothing to download. Aim drills may name the kill-zone.net aim
+  servers as text. Their text has no `;`, `"` or `//` (it is printed with `echo`; a test checks).
+
+## The practice config (`src/trainer/practicecfg.ts`, `server/practice.ts`)
+
+"Save practice config..." (Practice tab and drill card) opens a window with the whole file, the
+path it goes to, and the console commands that start the practice on the map just played
+(`disconnect`, `maxplayers 2`, `sv_lan 1`, `map <map>`, then `exec kz_practice.cfg` in the game).
+Nothing is written until Save is pressed.
+
+- The file is `cstrike\kz_practice.cfg` in the game folder; the server picks the name, the page
+  only sends the text. It is the only file the program writes into the game folder.
+- Its first line is `PRACTICE_MARKER`. Before writing, the server reads the first line of a file
+  already there: one without the marker (or a folder) was not written by this program and is
+  never replaced (409); a new file is created with `wx`, so one that appears in the meantime is
+  not overwritten either. `config.cfg`, `autoexec.cfg`, `userconfig.cfg` and `server.cfg` are
+  never written.
+- What may be in it (`checkPracticeCfg`, run by the server on every write): comments, `echo` with
+  one quoted text (the drill steps), and these settings at these values only, each with a comment
+  above it: `mp_freezetime 0`, `mp_roundtime 9`, `mp_buytime 9`, `mp_startmoney 16000`,
+  `mp_timelimit 0`, `mp_limitteams 0`, `mp_autoteambalance 0`, `mp_autokick 0`, `sv_restart 1`.
+  No binds, aliases, mouse, video or sound settings, and no `;`. Each command was found in the
+  game's own files (the settings in `cstrike\dlls\mp.dll`, the console commands in `hw.dll` and
+  `swds.dll`), so none of them gives an unknown-command error.
 
 ## The CS 1.6 look
 
