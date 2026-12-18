@@ -12,6 +12,7 @@ import { DATA_DIR, DEFAULT_OUTPUT_DIR, DEFAULT_DOWNLOAD_DIR } from './paths.ts';
 import { detectGameDir, findGameDirs, isGameDir } from './gamedir.ts';
 import { downloadedDemoFiles, killzoneRoutes, setKzDownloadDir } from './sources/killzone.ts';
 import { contentFile, contentRoutes } from './content.ts';
+import { RETURN_PATH, steamReturnWaiting, steamRoutes } from './steam.ts';
 
 export interface StudioConfig {
   gameDir: string;          // Half-Life folder (contains hl.exe, cstrike, valve)
@@ -202,9 +203,10 @@ export function allowPageOrigin(origin: string): void { pageOrigins.add(origin.t
 /** Only the app's own pages may use the API: no other web site, no other local port, no sandboxed
  *  or file:// page (Origin "null"), no DNS rebinding. Requests without Origin and Sec-Fetch-Site
  *  come from programs on this PC (tests, tools), not from a browser page. */
-function allowed(req: IncomingMessage): boolean {
+function allowed(req: IncomingMessage, url: URL): boolean {
   const host = (req.headers.host ?? '').toLowerCase();
   if (!LOCAL_HOST.test(host)) return false;
+  if (steamRedirect(req, url)) return true;
   // sent by current browsers on every request: "same-origin" from the app's pages, "none" when
   // the address is typed in; another site or port gives "cross-site" / "same-site"
   const site = req.headers['sec-fetch-site'];
@@ -214,12 +216,23 @@ function allowed(req: IncomingMessage): boolean {
   return true;
 }
 
+/** Steam's redirect after a sign-in comes from steamcommunity.com, so the browser marks it
+ *  cross-site. It may reach exactly one route (server/steam.ts RETURN_PATH): a GET page load in the
+ *  browser (no Origin, Sec-Fetch-Mode "navigate"), and only while a sign-in waits for it. */
+function steamRedirect(req: IncomingMessage, url: URL): boolean {
+  if (url.pathname !== RETURN_PATH || req.method !== 'GET' || req.headers.origin !== undefined) return false;
+  const mode = req.headers['sec-fetch-mode'];
+  if (mode !== undefined && mode !== 'navigate') return false;
+  return steamReturnWaiting();
+}
+
 export async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   const url = new URL(req.url ?? '/', 'http://localhost');
   if (!url.pathname.startsWith('/api/')) return false;
-  if (!allowed(req)) { sendJson(res, 403, { error: 'Kill-Zone Demo Studio only answers its own pages' }); return true; }
+  if (!allowed(req, url)) { sendJson(res, 403, { error: 'Kill-Zone Demo Studio only answers its own pages' }); return true; }
   try {
     for (const h of extraRoutes) if (await h(req, res, url)) return true;
+    if (await steamRoutes(req, res, url)) return true;
     if (url.pathname.startsWith('/api/kz/')) { await loadConfig(); if (await killzoneRoutes(req, res, url)) return true; }
     if (await handleExportRoutes(req, res, url, async () => (await loadConfig()).outputDir)) return true;
     if (await contentRoutes(req, res, url, {

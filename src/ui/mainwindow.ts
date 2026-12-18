@@ -16,6 +16,7 @@ import { ViewArea, type Aspect } from './viewarea.ts';
 import { button } from './widgets.ts';
 import { reportNote } from '../app/serverfiles.ts';
 import { openServerFiles } from './serverfiles.ts';
+import { openTrainer } from './trainer.ts';
 
 export interface MainWindowActions {
   openBrowser: () => void;
@@ -81,6 +82,8 @@ export class MainWindow {
       h('div.studio-top', null,
         button('Open Demo...', () => actions.openBrowser(), { title: 'Choose a demo to open' }),
         screens,
+        // apart from the three screens: the Trainer reviews the signed-in player's own play
+        h('div.studio-screens', null, button('Trainer', () => openTrainer(app), { title: 'Review your own play in this demo (sign in with Steam)' })),
         this.view.backBtn,
         this.title,
         this.titleNote,

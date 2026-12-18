@@ -908,12 +908,18 @@ commands are left out.
 | POST | `/api/kz/download?site=nyc&id=` | JSON `{}` | `KzJob`; downloads and unpacks the match's HLTV demo |
 | GET | `/api/kz/job?id=` | | `KzJob` (`downloading`, `unpacking`, `done` with `file`, `error` with a plain sentence) |
 | POST | `/api/kz/cancel?id=` | JSON `{}` | `KzJob` once the download has stopped and its `.part` files are deleted (`error` "Stopped."); a finished job stays as it is; 404 for an unknown job |
+| GET | `/api/kz/sitelink?site=nyc&name=&map=&player=...[&path=]` | | `{ link, reason }`: for a demo with no Steam IDs, the name kill-zone.net shows for the signed-in account in the demo's match (see "Steam sign-in"); 409 when nobody is signed in |
+| GET | `/api/steam` | | `{ steamId64, steamId, waiting, result }`: the signed-in account (or null), a sign-in waiting, how the last one ended |
+| POST | `/api/steam/signin` | JSON `{}` | `{ url, expires }`: the Steam address to open in the player's browser |
+| POST | `/api/steam/cancel` / `/api/steam/signout` | JSON `{}` | the status; stops the waiting sign-in / deletes the saved account |
+| GET | `/api/steam/return?state=&openid...` | | Steam's redirect: a short HTML page (the one route another site may reach, only while a sign-in waits) |
 
 Request rules: only the app's own pages may call the API. Requests with `Origin: null`, an Origin
 other than the server's own address (or the installed program's page address), or
 `Sec-Fetch-Site` other than `same-origin` / `none` get 403; requests from programs without those
-headers (tests, tools) are allowed. `PUT /api/config`, the two export `begin` routes,
-`/api/kz/download` and `/api/kz/cancel` take `Content-Type: application/json` only (415 otherwise). Network paths
+headers (tests, tools) are allowed. The one exception is Steam's redirect to `/api/steam/return` while a sign-in
+waits (see "Steam sign-in"). `PUT /api/config`, the two export `begin` routes,
+`/api/kz/download`, `/api/kz/cancel` and the `/api/steam` POST routes take `Content-Type: application/json` only (415 otherwise). Network paths
 (`\\server\share`) are refused in settings and in `/api/reveal`. Unfinished exports: a quitting
 program deletes their `.part` files, and markers in `<data>/tmp` let the next start delete what a
 crash left behind.
@@ -933,6 +939,63 @@ the match list is empty and downloads fail.
 
 
 ffmpeg is optional (fallback only); with it installed, `ffprobe` is handy to check exported files.
+
+## Steam sign-in (`server/steam.ts`, `src/trainer/who.ts`, `src/ui/trainer.ts`)
+
+The Trainer reviews only the signed-in player's own play. This is a rule of the app, not
+security: the code is open source and the demos are public, so anyone can read any player's
+demo with other tools. The sign-in only decides which player the Trainer opens. Watching demos,
+Clips, Edit and Export never ask for it and work with no connection.
+
+How it works (Steam OpenID 2.0, no Steam Web API key):
+
+1. The Trainer window's "Sign in through Steam" button (with the note "Opens steamcommunity.com in
+   your browser. This program never sees your password.") calls `POST /api/steam/signin`. The
+   server makes a one-time random state (24 bytes) that expires after 10 minutes and answers the
+   address of `https://steamcommunity.com/openid/login` with `checkid_setup`, realm
+   `http://127.0.0.1:<port>/` and return address `http://127.0.0.1:<port>/api/steam/return?state=<state>`.
+   The port is the server's own (the installed program picks a free one on every start), read
+   from the request's socket, not from its Host header.
+2. The page opens that address in the player's own browser (`shell.openExternal` through the
+   desktop bridge, or a new tab without Electron). Steam's page is never shown inside the app.
+3. Steam sends the browser back to `/api/steam/return`. The browser marks that request
+   cross-site, which the request rules refuse. Exactly this one route is let through for it: a
+   GET page load (`Sec-Fetch-Mode: navigate`, no `Origin`) to a local address, and only while a
+   sign-in waits. Nothing else is loosened.
+4. Any reply carrying the waiting state ends that sign-in (the state is good once); a reply
+   without it changes nothing. `openid.mode=cancel` is "Sign-in cancelled". Otherwise every one
+   of these must hold, or nothing is saved: namespace OpenID 2.0, `op_endpoint` exactly
+   `https://steamcommunity.com/openid/login`, `return_to` exactly the address sent, `claimed_id`
+   and `identity` equal and exactly `https://steamcommunity.com/openid/id/7656119` plus 10 digits,
+   a `response_nonce` that starts with a time and was not accepted before, and a signature over
+   `op_endpoint`, `claimed_id`, `identity`, `return_to`, `response_nonce` and `assoc_handle`.
+   Then the same fields go back to Steam with `openid.mode=check_authentication`, and only
+   `is_valid:true` saves the account. No answer from Steam is "no connection".
+5. Only the SteamID64 is kept, in `<data>/steam-account.json` (`{ "steamId64": "..." }`), until
+   "Sign out" deletes it. A player who signed in once can review demos with no connection.
+6. The page Steam's redirect lands on says how it ended, removes the reply from the address bar
+   and sends no referrer.
+
+Never asked for, shown, logged or saved: a Steam password, login name, Steam Guard code, cookie or
+session token. The reply and its full address are never written to a log, an error message or a
+crash report (`test/steam-signin.test.ts` checks the console).
+
+Which player is the signed-in account (`findSignedInPlayer`): the player whose `PlayerInfo.steamId`
+is the same account (the universe digit of `STEAM_X:Y:Z` is ignored; a player who reconnected into
+another slot: the slot seen most). A demo with Steam IDs where none is the account: "You are not
+in this demo", even when a player has the same name. A demo with no Steam IDs at all: the server
+looks the demo up on kill-zone.net (`GET /api/kz/sitelink`): the match the download index names
+for it, or else the match in the site's list on the same map, within two days of the date in the
+file name, whose match page lists at least 6 of the demo's player names and clearly more than any
+other (the site shows times in its own time zone, so the time alone does not decide). The match
+page links each player to a player page, and the one whose header shows the signed-in SteamID
+gives the name; exactly one player in the demo must have used that name. A name alone is never
+enough. The match found for a demo (`<data>/kz-demo-matches.json`) and the pages read
+(`<data>/kz-pages/`) are kept, so the next time needs no network. The SteamID never leaves the
+program: the server reads the saved one and compares it with the pages.
+
+One person can have several Steam accounts (kill-zone.net lists them as different players); the
+Trainer opens the demos of the account signed in.
 
 ## The CS 1.6 look
 
