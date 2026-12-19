@@ -4,6 +4,17 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The Trainer's proof overlay says "Your speed now" and labels you "you", like the rest of the
+  Trainer, instead of using your name.
+
+### Fixed
+
+- Drill cards cut round numbers of two digits to "Round ...".
+
 ## [3.0.0] - 2026-12-18
 
 ### Added

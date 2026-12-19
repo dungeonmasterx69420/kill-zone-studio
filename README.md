@@ -19,6 +19,8 @@ kill-zone.net stats site and downloads their HLTV demos for you.
 
 ![Edit screen: the four kept clips on the movie timeline, with x-ray, slow motion, camera, HUD and field of view ranges on the effect lanes and a transition between each pair](docs/screenshots/edit-screen.png)
 
+![Trainer, Rounds tab: a slow reaction in round 2 of an HLTV demo on de_dust2 playing in first person, with its numbers drawn over the picture, the enemy boxed and an orange frame at the key moment, and on the right what happened, what it cost and what to do instead](docs/screenshots/trainer-rounds.png)
+
 ## What it does
 
 - **Plays any CS 1.6 demo in 3D.** Your own `.dem` recordings and HLTV demos (GoldSrc protocol 48),
@@ -122,6 +124,10 @@ the privacy policy are in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
    config...** shows you the file and writes `kz_practice.cfg` into `cstrike` when you press
    Save, with the console commands to start it on the map you played. Leaving the Trainer puts the
    demo back as you were watching it. Demos that are not yours show "You are not in this demo".
+
+![Trainer, Practice tab: the habits of the match ranked by cost, and the drill card for the worst one, "Shooting before you have stopped", with three moments to play, four steps with minutes, what counts as passed and what to watch for next match](docs/screenshots/trainer-practice.png)
+
+![Save practice config window: the whole kz_practice.cfg with a comment above each command, where it is saved, and the five console commands that start it on de_dust2](docs/screenshots/trainer-save.png)
 
 **Back to the demo**, next to the three screen buttons, returns to watching the demo from any
 screen, at the time you left it.

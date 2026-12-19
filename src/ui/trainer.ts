@@ -741,7 +741,7 @@ export class TrainerScreen {
     const cam = this.app.lastCamera;
     if (cam) {
       const marks = f.others.map((o) => ({ slot: o.slot, label: `${o.name} (${o.role})` }));
-      if (cam.slot !== r.slot) marks.push({ slot: r.slot, label: `${r.review.player.name} (you)` });
+      if (cam.slot !== r.slot) marks.push({ slot: r.slot, label: 'you' });
       g.font = `${px(11)}px Tahoma, Verdana, sans-serif`;
       for (const o of marks) {
         if (o.slot === cam.slot) continue;
@@ -775,7 +775,7 @@ export class TrainerScreen {
         return { text: `${m.label}: ${x.value}${x.limit ? `  (${x.limit})` : ''}`, color: 'rgb(230,232,226)' };
       }),
     ];
-    if (speed !== null) lines.push({ text: `${r.review.player.name}'s speed now: ${speed} u/s`, color: 'rgb(190,196,186)' });
+    if (speed !== null) lines.push({ text: `Your speed now: ${speed} u/s`, color: 'rgb(190,196,186)' });
     g.font = `${px(12)}px Tahoma, Verdana, sans-serif`;
     const lh = px(16);
     const bw = Math.min(w - px(20), Math.max(...lines.map((l) => g.measureText(l.text).width)) + px(16));

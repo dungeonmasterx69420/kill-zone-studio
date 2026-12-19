@@ -377,7 +377,7 @@
 .trainer-save { margin: 6px 0 0; }
 .trainer-moments { margin: 2px 0 0; }
 .trainer-moment { cursor: pointer; gap: 6px; }
-.trainer-moment > :first-child { flex: none; width: 58px; }
+.trainer-moment > :first-child { flex: none; width: 68px; white-space: nowrap; }
 .trainer-steps { margin: 2px 0 0; padding: 0 0 0 20px; }
 .trainer-steps > li { margin: 0 0 3px; }
 .trainer-savebody { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; user-select: text; -webkit-user-select: text; }
