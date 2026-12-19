@@ -10,8 +10,12 @@ from them, with optional editing tools. It looks like CS 1.6's own menus (VGUI2 
   any extra folders, the video folder and earlier kill-zone downloads (newest first); "Browse..."
   or drag and drop opens a `.dem` from anywhere. "kill-zone.net" lists the matches of
   https://nyc.kill-zone.net/stats/ and downloads a match's HLTV demo (a zip, unpacked into the
-  download folder) before opening it. These requests and the update check of the installed program
-  are the only network traffic.
+  download folder) before opening it.
+- Network traffic, all of it: the kill-zone.net match list and demo downloads above; server files
+  missing from the game folders ("A server's own files"); the update check of the installed
+  program; the Trainer's Steam sign-in ("Steam sign-in") and its kill-zone.net pages
+  ("kill-zone.net stats"). Nothing else goes out. The SteamID is only in the sign-in's confirmation
+  to Steam (Steam's own reply, sent back to it); no request to kill-zone.net carries it.
 - Parses the whole demo once (Web Worker, progress bar), then plays it with random access.
 - 3D view: the map (BSP + WAD textures + lightmaps + sky), players (studio models with CS
   animations, held weapons), first-person weapon, grenades/bomb/doors, smoke clouds, explosions,

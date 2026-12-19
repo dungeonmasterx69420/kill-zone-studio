@@ -4,6 +4,54 @@ All notable changes to this project are listed here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] - 2026-12-18
+
+### Added
+
+- The Trainer, a fourth screen next to Clips, Edit and Export. It reviews the signed-in player's
+  own play in the open demo and finds what went wrong in every round, with 22 fixed rules in four
+  groups:
+  - aim and movement: shooting while moving, stopping too late, shooting in the air, crosshair
+    away from the enemy, long sprays at range, slow reaction;
+  - deaths and duels: peeking more than one enemy, peeking again while hurt, dying while
+    reloading, dying with a grenade in hand, losing a fight you had the edge in, peeking a held
+    angle without utility;
+  - teamplay: deaths nobody traded, missed trades, stacking one bomb site, late rotations;
+  - utility and economy: flashing your team, flashes that blinded nobody, dying with grenades
+    unused, HE grenades that did no damage, buys out of step with the team, weapons lost in a lost
+    round.
+  No AI and no API keys: the same demo always gives the same review. Every finding shows its
+  numbers and the limits they were held against, keeps what happened apart from what to do
+  instead, says whether it is measured or estimated, and only blames what the player could know
+  at the time. A rule a demo has no data for is listed as "not checked" with the reason.
+  Warmup, knife and restart rounds are skipped.
+- Steam sign-in for the Trainer (Steam OpenID in the player's own browser, no Steam Web API key).
+  The program never sees the password; only the Steam ID is kept, on the PC, until "Sign out".
+  The Trainer finds the player by the Steam ID in the demo, or for a demo without Steam IDs by
+  kill-zone.net's player pages, never by name alone, and opens only the signed-in player's own
+  review. Someone not in the demo, or not signed in, gets a plain message and no review.
+- The Rounds tab: every round with side, result, kills and whether the player died, and its
+  findings, the most costly first, with a filter for the four groups. Clicking a finding plays it
+  from about 3 s before until shortly after, in first person, with Play again, Slow motion, the
+  enemy's view and the next and previous finding (N and Shift+N). A proof overlay draws the
+  finding's numbers and boxes the players it is about while it plays; it is never in a video.
+  Findings are marked on the round strip and the scrubber on this screen only.
+- kill-zone.net stats next to the review: the demo's counts beside the match page's, each side
+  counted its own way, and the player's own page. The pages are read from the site's HTML, saved,
+  and used again without a connection; the review never needs them.
+- The Practice tab: habits ranked by cost times how often, and a drill card for the worst three
+  with the player's own moments to play, steps with minutes, what counts as passed and what to
+  watch for next match. "Save practice config..." shows `kz_practice.cfg` and writes it into
+  `cstrike` only on Save, for a local server on the map just played: stock CS 1.6 commands only,
+  each with a comment, no bots and no key, mouse, video or sound changes. It never replaces a file
+  it did not write and never touches `config.cfg`, `autoexec.cfg`, `userconfig.cfg` or
+  `server.cfg`.
+
+### Changed
+
+- Leaving the Trainer puts back the time, camera, watched player, speed and x-ray of the demo.
+  Watching demos, Clips, Edit and Export work as in 2.0.0, with no sign-in and no connection.
+
 ## [2.0.0] - 2026-12-17
 
 ### Added
