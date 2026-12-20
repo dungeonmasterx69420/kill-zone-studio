@@ -34,13 +34,8 @@ export interface ModuleProblems {
 export const SPEEDS = [0.25, 0.5, 1, 2, 4, 8];
 
 /** The three screens a video is made on, in order. */
-export type VideoScreen = 'clips' | 'edit' | 'export';
-export const SCREENS: VideoScreen[] = ['clips', 'edit', 'export'];
-/** The screens: the three a video is made on, and the Trainer (the signed-in player's review). */
-export type Screen = VideoScreen | 'trainer';
-
-/** A Trainer finding on the round strip and the scrubber (shown on the Trainer screen only). */
-export interface FindingMark { time: number; round: number; severity: 'high' | 'medium' | 'low' }
+export type Screen = 'clips' | 'edit' | 'export';
+export const SCREENS: Screen[] = ['clips', 'edit', 'export'];
 
 /** AppState plus the app shell's own view settings. */
 export interface StudioState extends AppState {
@@ -133,13 +128,6 @@ export class StudioApp implements AppContext {
   /** Width over height the view is letterboxed to in place of its own View setting, or null. The
    *  Export screen sets it to the shape of the video that will be made (setViewShape). */
   viewShape: number | null = null;
-  /** Trainer findings marked on the round strip and the scrubber; the Trainer screen sets them.
-   *  `findingMarksVersion` changes with them. */
-  findingMarks: FindingMark[] | null = null;
-  findingMarksVersion = 0;
-  /** Drawn over the demo's picture in the main view after the HUD (the Trainer's proof overlay),
-   *  canvas pixels w x h. Never called for a preview or an export, which draw their own frames. */
-  overlayDraw: ((ctx: CanvasRenderingContext2D, w: number, h: number, time: number) => void) | null = null;
   /** Never create an AudioContext (tests: ?mute=1). */
   readonly muted: boolean;
 
@@ -506,9 +494,6 @@ export class StudioApp implements AppContext {
           if (this.hudErrors++ === 0) console.error('[app] hud.draw failed', err);
           this.problems.hud = `The HUD failed to draw: ${(err as Error).message}`;
         }
-      }
-      if (this.overlayDraw) {
-        try { this.overlayDraw(ctx, pw, ph, time); } catch (err) { console.error('[app] overlay failed', err); }
       }
     }
 

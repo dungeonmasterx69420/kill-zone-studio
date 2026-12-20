@@ -1536,8 +1536,7 @@ export class Project {
 
   /** The job the main view plays on this screen (null: the demo itself). */
   private screenJob(): RenderJob | null {
-    // the Trainer shows the demo itself
-    if (!this.demo?.ready || this.screen === 'trainer') return null;
+    if (!this.demo?.ready) return null;
     if (this.screen === 'edit') return this.movieJob();
     if (this.screen === 'export') return this.targetJob();
     const h = this.selected();

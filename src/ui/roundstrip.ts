@@ -30,8 +30,7 @@ export class RoundStrip {
   private rebuild(): void {
     const app = this.app, tl = app.timeline, st = app.stats;
     const slot = app.state.watched;
-    const marks = app.state.screen === 'trainer' ? app.findingMarks : null;
-    const key = `${tl ? tl.info.fileName + tl.info.endTime : ''}|${slot}|${!!app.analysis}|${!!this.strings}|${marks ? app.findingMarksVersion : ''}`;
+    const key = `${tl ? tl.info.fileName + tl.info.endTime : ''}|${slot}|${!!app.analysis}|${!!this.strings}`;
     if (key === this.key) return;
     this.key = key;
     this.cur = -2;
@@ -55,7 +54,7 @@ export class RoundStrip {
       if (r.warmup) cls.push('is-warmup');
       else if (r.winner === 'T') cls.push('is-t');
       else if (r.winner === 'CT') cls.push('is-ct');
-      const kmarks = h('div.rs-marks', null, ...kills.map((k) => h('i', { class: k.headshot ? 'rs-k is-hs' : 'rs-k' })));
+      const marks = h('div.rs-marks', null, ...kills.map((k) => h('i', { class: k.headshot ? 'rs-k is-hs' : 'rs-k' })));
       const lines = [`Round ${roundName(r)}${r.warmup ? '' : ` (${r.scoreT} : ${r.scoreCT})`}`];
       if (r.reason) lines.push(localize(this.strings, r.reason));
       lines.push(`Length ${formatClock(Math.max(0, r.endTime - r.freezeEndTime))}`);
@@ -63,14 +62,10 @@ export class RoundStrip {
         const hs = kills.filter((k) => k.headshot).length;
         lines.push(`${name}: ${kills.length} kill${kills.length === 1 ? '' : 's'}${hs ? `, ${hs} headshot${hs === 1 ? '' : 's'}` : ''}${rk?.died ? ', died' : ''}`);
       }
-      // the Trainer's findings in this round, as a second row of marks
-      const found = marks ? marks.filter((m) => m.round === r.number) : [];
-      if (found.length) lines.push(`${found.length} finding${found.length === 1 ? '' : 's'} of the Trainer`);
       lines.push('Click to jump to the end of freeze time.');
       const el = h('div', { class: cls.join(' '), title: lines.join('\n') },
         h('div.rs-num', null, r.warmup ? 'W' : String(r.liveNumber || r.number)),
-        kmarks,
-        marks ? h('div.rs-marks.rs-findings', null, ...found.map((m) => h('i', { class: `rs-f is-${m.severity}` }))) : null,
+        marks,
         label === '3K' || label === '4K' || label === 'ACE' ? h('span.vg-badge', { class: label === 'ACE' ? 'is-ace' : null }, label) : h('span.rs-nobadge'),
       );
       el.addEventListener('click', () => jumpToRound(app, r.number));

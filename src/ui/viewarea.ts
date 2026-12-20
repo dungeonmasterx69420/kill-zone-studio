@@ -17,7 +17,7 @@ export class ViewArea implements ViewSurface {
   private presence: HTMLElement;
   private center: HTMLElement;
   /** Shown in the top bar whenever the view is not the demo itself: on the Edit and Export
-   *  screens, and while a clip plays on the Clips screen (the Trainer shows the demo). */
+   *  screens, and while a clip plays on the Clips screen. */
   readonly backBtn: HTMLButtonElement;
   private aspect: Aspect;
   private rect = { width: 0, height: 0 };
@@ -51,8 +51,7 @@ export class ViewArea implements ViewSurface {
   /** "Back to the demo" shows whenever the view is not the demo itself. */
   private updateBack(): void {
     const app = this.app;
-    const demoScreen = app.state.screen === 'clips' || app.state.screen === 'trainer';
-    this.backBtn.hidden = !app.timeline || (demoScreen && !app.frameSource);
+    this.backBtn.hidden = !app.timeline || (app.state.screen === 'clips' && !app.frameSource);
   }
 
   /** The viewer was replaced (real viewer after the stub, or the other way round). */

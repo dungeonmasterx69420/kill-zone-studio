@@ -8,12 +8,20 @@
 // along +Y, pitch > 0 looks DOWN, pitch < 0 looks up.
 import * as THREE from 'three';
 import type { Team, Vec3 } from '../contract/types.ts';
-import { angleVectors } from './angles.ts';
-
-// The angle and eye maths live in ./angles.ts (no Three.js there, so plain Node can use it).
-export { angleBetween, anglesTo, angleVectors, eyeOrigin, lerp, lerpAngle, wrapDegrees } from './angles.ts';
 
 const DEG = Math.PI / 180;
+
+/** GoldSrc AngleVectors: forward, right, up unit vectors for [pitch, yaw, roll] degrees. */
+export function angleVectors(a: Vec3): { forward: Vec3; right: Vec3; up: Vec3 } {
+  const sy = Math.sin(a[1] * DEG), cy = Math.cos(a[1] * DEG);
+  const sp = Math.sin(a[0] * DEG), cp = Math.cos(a[0] * DEG);
+  const sr = Math.sin(a[2] * DEG), cr = Math.cos(a[2] * DEG);
+  return {
+    forward: [cp * cy, cp * sy, -sp],
+    right: [-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp],
+    up: [cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp],
+  };
+}
 
 const _m = new THREE.Matrix4();
 const _x = new THREE.Vector3(), _y = new THREE.Vector3(), _z = new THREE.Vector3();
@@ -38,6 +46,23 @@ export function orientCamera(cam: THREE.Camera, origin: Vec3, angles: Vec3): voi
 export function verticalFov(csFov: number): number {
   const h = csFov * DEG;
   return (2 * Math.atan(Math.tan(h / 2) * (3 / 4))) / DEG;
+}
+
+/** Eye position of a player from its entity origin (hull centre). */
+export function eyeOrigin(origin: Vec3, ducking: boolean): Vec3 {
+  return [origin[0], origin[1], origin[2] + (ducking ? 12 : 17)];
+}
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+/** Interpolate angles in degrees along the shortest way. */
+export function lerpAngle(a: number, b: number, t: number): number {
+  let d = (b - a) % 360;
+  if (d > 180) d -= 360;
+  if (d < -180) d += 360;
+  return a + d * t;
 }
 
 /** In-game colours (cl_dll: g_ColorRed / g_ColorBlue, HUD yellowish 255 160 0). */

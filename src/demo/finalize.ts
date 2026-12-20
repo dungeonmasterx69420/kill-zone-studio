@@ -7,7 +7,6 @@ import type { GameMsg, RawDemo } from './parser.ts';
 import { ENT_BLOCK } from './data.ts';
 import type { EntData, HudData, RoundClockData, Series, TLData, TrackData } from './data.ts';
 import { bsearchLE, seriesAt } from './util.ts';
-import { steamIdFrom64 } from '../core/steamid.ts';
 import { buildHudExtra, chatSenderColours } from './hudextra.ts';
 
 // ------------------------------------------------------------------ small helpers
@@ -66,6 +65,15 @@ const TEAM_CODE: Record<Team, number> = { NONE: 0, T: 1, CT: 2, SPEC: 3 };
 const CODE_TEAM: Team[] = ['NONE', 'T', 'CT', 'SPEC'];
 /** Units a player entity moves between two demo frames only when the game teleports it (a spawn). */
 const SPAWN_JUMP = 64;
+
+/** SteamID64 "7656119xxxxxxxxxx" -> "STEAM_0:Y:Z" (Y = low bit, Z = the rest of the account number). */
+function steamIdFrom64(sid: string | undefined): string | null {
+  if (!sid || !/^\d{17}$/.test(sid)) return null;
+  const base = 76561197960265728n;
+  const v = BigInt(sid) - base;
+  if (v <= 0n || v > 0xffffffffn) return null;
+  return `STEAM_0:${v & 1n}:${v >> 1n}`;
+}
 
 const WIN_REASONS: Record<string, Team | null> = {
   '#Terrorists_Win': 'T', '#Target_Bombed': 'T', '#VIP_Assassinated': 'T', '#Terrorists_Escaped': 'T',

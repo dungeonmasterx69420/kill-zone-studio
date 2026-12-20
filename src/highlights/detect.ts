@@ -8,7 +8,6 @@ import {
   CLIP_PAD_AFTER, CLIP_PAD_BEFORE, CLUTCH_MAX_LEAD, CLUTCH_MIN_ENEMIES, KILL_TAG_LABEL, MULTIKILL_GAP, SPECIAL_KILLS,
 } from './config.ts';
 import { coverageOf, multiKillLabel } from '../demo/analysis.ts';
-import { SmokeIndex } from '../demo/smoke.ts';
 
 type Tracer = Pick<MapModel, 'traceLine'>;
 
@@ -57,7 +56,19 @@ const EYE_SLACK = 4;
 const SCOPE_BEFORE = 0.4;
 const SCOPE_AFTER = 0.15;
 
-/** Smoke clouds and their dense part: src/demo/smoke.ts. The line must run at least this far inside the smoke. */
+/** Smoke as the renderer draws it (src/render/effects.ts, the game's own layout): a ring of puffs
+ *  90..110 units around the grenade at 45..60 units up lasts 30.2 s from its first smoke event, each
+ *  175..225 across; the thrown puffs further out are thinner and not counted. */
+const SMOKE_LIFE = 30.2;
+const SMOKE_ANCHOR_SPAN = 3.5;
+/** The dense part of a cloud: a cylinder around the grenade. Smaller than the drawn puffs on purpose. */
+const SMOKE_RADIUS = 150;
+const SMOKE_BOTTOM = -30;
+const SMOKE_TOP = 150;
+/** Count a cloud only once it has grown (seconds after its first event) and before it thins out. */
+const SMOKE_GROWN = 1;
+const SMOKE_THIN = 5;
+/** The line must run at least this far inside the smoke. */
 const SMOKE_MIN_INSIDE = 32;
 
 /** Jump shot: no ground within this far below the standing feet (origin - 36), under the hull centre
@@ -71,9 +82,12 @@ const ARC_STEP = 0.1;
 const ARC_BEND = -4;
 const ARC_BEND_NO_MAP = -6;
 
+interface SmokeCloud { start: number; anchors: { t: number; o: Vec3 }[]; grounded: { t: number; o: Vec3 }[] | null }
+
 interface TlCache {
   shots: Map<number, ShotEvent[]>;
-  smoke: SmokeIndex;
+  clouds: SmokeCloud[];
+  groundedFor: Tracer | null;
 }
 const caches = new WeakMap<DemoTimeline, TlCache>();
 
@@ -87,9 +101,32 @@ function cacheOf(tl: DemoTimeline): TlCache {
     l.push(s);
   }
   for (const l of shots.values()) l.sort((a, b) => a.time - b.time);
-  c = { shots, smoke: new SmokeIndex(tl) };
+  c = { shots, clouds: smokeClouds(tl), groundedFor: null };
   caches.set(tl, c);
   return c;
+}
+
+/** Smoke grenades from the smoke events, grouped the same way the renderer groups them. */
+function smokeClouds(tl: DemoTimeline): SmokeCloud[] {
+  const clouds: (SmokeCloud & { lastT: number; lastO: Vec3 })[] = [];
+  const events = tl.effects.filter((e) => e.type === 'smoke').sort((a, b) => a.time - b.time);
+  for (const e of events) {
+    const d = e.data ?? {};
+    const first = Number(d.bparam2 ?? 1) === 0;
+    let c = first ? undefined : clouds.find((k) => e.time - k.lastT <= 1.6
+      && Math.hypot(e.origin[0] - k.lastO[0], e.origin[1] - k.lastO[1]) <= 400);
+    if (!c) {
+      c = { start: e.time, anchors: [], grounded: null, lastT: e.time, lastO: e.origin };
+      clouds.push(c);
+    }
+    c.lastT = e.time;
+    c.lastO = e.origin;
+    if (e.time - c.start <= SMOKE_ANCHOR_SPAN || c.anchors.length === 0) {
+      const ox = Number(d.fparam1 ?? 0) || 0, oy = Number(d.fparam2 ?? 0) || 0;
+      c.anchors.push({ t: e.time, o: [e.origin[0] + ox, e.origin[1] + oy, e.origin[2]] });
+    }
+  }
+  return clouds.map(({ start, anchors }) => ({ start, anchors, grounded: null }));
 }
 
 /** The killer's last shot in the SHOT_WINDOW before the kill (any weapon), or null. */
@@ -208,8 +245,38 @@ function isNoscope(tl: DemoTimeline, kill: KillEvent, shotTime: number): boolean
 
 /** Through smoke: the line from the killer's eye to the victim's chest runs at least SMOKE_MIN_INSIDE
  *  units through the dense part of a smoke cloud that was up at the kill. */
-function isThroughSmoke(c: TlCache, kill: KillEvent, map: Tracer | null, eye: Vec3, victim: Vec3): boolean {
-  return c.smoke.insideLength(eye, victim, kill.time, map) >= SMOKE_MIN_INSIDE;
+function isThroughSmoke(tl: DemoTimeline, c: TlCache, kill: KillEvent, map: Tracer | null, eye: Vec3, victim: Vec3): boolean {
+  const t = kill.time;
+  const active = c.clouds.filter((s) => t >= s.start + SMOKE_GROWN && t <= s.start + SMOKE_LIFE - SMOKE_THIN);
+  if (!active.length) return false;
+  if (map && c.groundedFor !== map) {
+    for (const s of c.clouds) s.grounded = null;
+    c.groundedFor = map;
+  }
+  const anchors: Vec3[] = [];
+  for (const s of active) {
+    if (map && !s.grounded) {
+      // like the renderer: puffs do not start in mid-air
+      const g = s.anchors.filter((a) => map.traceLine(add(a.o, 0, 0, 8), add(a.o, 0, 0, -48)).fraction < 1);
+      s.grounded = g.length ? g : [s.anchors[s.anchors.length - 1]];
+    }
+    anchors.push((s.grounded ?? s.anchors)[0].o); // the cloud centres on the grenade where it went off
+  }
+  if (!anchors.length) return false;
+  const len = Math.hypot(victim[0] - eye[0], victim[1] - eye[1], victim[2] - eye[2]);
+  const step = 4;
+  const n = Math.max(1, Math.ceil(len / step));
+  let inside = 0;
+  for (let i = 0; i <= n; i++) {
+    const f = i / n;
+    const x = eye[0] + (victim[0] - eye[0]) * f, y = eye[1] + (victim[1] - eye[1]) * f, z = eye[2] + (victim[2] - eye[2]) * f;
+    for (const a of anchors) {
+      const dz = z - a[2];
+      if (dz < SMOKE_BOTTOM || dz > SMOKE_TOP) continue;
+      if ((x - a[0]) ** 2 + (y - a[1]) ** 2 <= SMOKE_RADIUS * SMOKE_RADIUS) { inside++; break; }
+    }
+  }
+  return inside * (len / n) >= SMOKE_MIN_INSIDE;
 }
 
 /** Jump shot: the killer was in the air at the shot. He shows the jump animation (CS plays it only
@@ -217,7 +284,7 @@ function isThroughSmoke(c: TlCache, kill: KillEvent, map: Tracer | null, eye: Ve
  *  fall over the shot. With a map also no ground under the hull centre or any corner within
  *  GROUND_GAP below the standing feet (so a ducked player on the ground never counts). The trace sees
  *  only the world, so standing on a box that is a brush entity looks like air: the bend rules that out. */
-export function isJumpShot(tl: DemoTimeline, slot: number, t: number, map: Tracer | null): boolean {
+function isJumpShot(tl: DemoTimeline, slot: number, t: number, map: Tracer | null): boolean {
   const p = presentAt(tl, slot, t);
   if (!p || (p.gaitSequence !== GAIT_JUMP && p.gaitSequence !== GAIT_LONGJUMP)) return false;
   const a = presentAt(tl, slot, t - ARC_STEP), b = presentAt(tl, slot, t + ARC_STEP);
@@ -246,7 +313,7 @@ export function killTags(tl: DemoTimeline, kill: KillEvent, map?: Tracer | null)
     const victim = presentAt(tl, kill.victim, kill.time - 0.02);
     if (map && eye && victim && isWallbang(tl, kill, map, eye, shotTime)) tags.add('wallbang');
     if (isNoscope(tl, kill, shotTime)) tags.add('noscope');
-    if (eye && victim && isThroughSmoke(c, kill, map ?? null, eye, add(victim.origin, 0, 0, victim.ducking ? 6 : 10))) tags.add('smoke');
+    if (eye && victim && isThroughSmoke(tl, c, kill, map ?? null, eye, add(victim.origin, 0, 0, victim.ducking ? 6 : 10))) tags.add('smoke');
     if (isJumpShot(tl, kill.killer, shotTime, map ?? null)) tags.add('jump');
   }
   return ALL_TAGS.filter((t) => tags.has(t));

@@ -3,23 +3,18 @@
 # Kill-Zone Demo Studio
 
 Open your Counter-Strike 1.6 demos, watch them in 3D without starting the game, and cut raw clips
-out of them. Editing tools are there when you want them, and never applied unless you ask. The
-Trainer reviews your own play in a match, round by round, and turns your most costly habits into
-practice drills.
+out of them. Editing tools are there when you want them, and never applied unless you ask.
 
-It is a free, open-source Windows program. Watching demos and making videos need no account and no
-sign-in: demos you already have open without any connection, using the game files of your own
-Counter-Strike 1.6 install. Only the Trainer asks you to sign in with Steam, once, so it knows which
-player is you. A built-in kill-zone.net tab also lists the public pug matches of the
-kill-zone.net stats site and downloads their HLTV demos for you.
+It is a free, open-source Windows program. No account and no sign-in: demos you already have open
+without any connection, using the game files of your own Counter-Strike 1.6 install. A built-in
+kill-zone.net tab also lists the public pug matches of the kill-zone.net stats site and downloads
+their HLTV demos for you.
 
 <p align="center"><img src="docs/screenshots/splash.png" width="480" height="300" alt="Start-up splash: a camcorder screen with a blinking REC light, a tape counter, the Kill-Zone Studio title, a made-up loading line and a filling bar"></p>
 
 ![Clips screen: an HLTV demo of de_inferno with a 4K clip picked, its start and end on the timeline under the view, and four clips kept for the movie](docs/screenshots/clips-screen.png)
 
 ![Edit screen: the four kept clips on the movie timeline, with x-ray, slow motion, camera, HUD and field of view ranges on the effect lanes and a transition between each pair](docs/screenshots/edit-screen.png)
-
-![Trainer, Rounds tab: a slow reaction in round 2 of an HLTV demo on de_dust2 playing in first person, with its numbers drawn over the picture, the enemy boxed and an orange frame at the key moment, and on the right what happened, what it cost and what to do instead](docs/screenshots/trainer-rounds.png)
 
 ## What it does
 
@@ -50,13 +45,6 @@ kill-zone.net stats site and downloads their HLTV demos for you.
   depth of field with focus on a player or a distance and keyed focus pulls,
   and pick a transition between clips. **Export**
   makes the video. Edits are saved per demo, can be undone, and are only rendered when you export.
-- **The Trainer: what you did wrong, and what to practise.** Sign in with Steam and it reviews
-  your own play in the open demo, round by round: aim and movement, deaths and duels, teamplay,
-  utility and economy. Each mistake plays in the 3D view from a few seconds before, with its
-  numbers drawn over the picture, and says what to do instead. The habits that cost you most
-  become drills, with a practice config for a local server on the map you played. Mistakes are
-  found by fixed rules, not AI: the same demo always gives the same review, every finding shows
-  its numbers, and checks a demo has no data for are listed as "not checked" instead of guessed.
 
 ## What you need
 
@@ -115,20 +103,6 @@ the privacy policy are in [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
    **Add to queue** lines the export up instead, and **Render all** renders everything in the
    queue. Sizes and frame rates your PC cannot encode are greyed out.
 
-5. **Trainer (optional).** Click **Trainer** at the top. The first time, click **Sign in through
-   Steam**: Steam's own page opens in your browser, and the program never sees your password. Once
-   you are signed in, open a demo you played in; the Trainer finds you by your Steam ID and reviews
-   your play. The **Rounds** tab lists every round with its mistakes, the most costly first; click
-   one to play it, with **Slow motion**, **Enemy's view** and the next and previous mistake.
-   The **Practice** tab ranks your habits and shows a drill for the worst three. **Save practice
-   config...** shows you the file and writes `kz_practice.cfg` into `cstrike` when you press
-   Save, with the console commands to start it on the map you played. Leaving the Trainer puts the
-   demo back as you were watching it. Demos that are not yours show "You are not in this demo".
-
-![Trainer, Practice tab: the habits of the match ranked by cost, and the drill card for the worst one, "Shooting before you have stopped", with three moments to play, four steps with minutes, what counts as passed and what to watch for next match](docs/screenshots/trainer-practice.png)
-
-![Save practice config window: the whole kz_practice.cfg with a comment above each command, where it is saved, and the five console commands that start it on de_dust2](docs/screenshots/trainer-save.png)
-
 **Back to the demo**, next to the three screen buttons, returns to watching the demo from any
 screen, at the time you left it.
 
@@ -173,13 +147,6 @@ On the Edit screen:
 
 While the fly camera is on, W A S D Q E move it, so Q, W and S do not trim or split until it is off.
 
-On the Trainer screen the watching keys above work, and:
-
-| Key | Action |
-|---|---|
-| N | Play the next mistake |
-| Shift + N | Play the mistake before |
-
 ### Where files go
 
 - Settings: `%APPDATA%\Kill-Zone Demo Studio`
@@ -187,11 +154,6 @@ On the Trainer screen the watching keys above work, and:
 - Demos downloaded from kill-zone.net: `Downloads\Kill-Zone Demo Studio` (changeable in Settings)
 - Rough cuts and the movie: saved inside the program, per demo. Edits made in a version before 1.2
   are converted the first time the demo is opened; the old data stays on the PC
-- The Trainer's Steam sign-in: `steam-account.json` in the settings folder, holding only your
-  Steam ID; **Sign out** deletes it
-- kill-zone.net pages the Trainer read: `kz-pages` in the settings folder, so a review still
-  shows them without a connection
-- The practice config: `cstrike\kz_practice.cfg` in your game folder, only when you press Save
 
 ### Privacy
 
@@ -205,25 +167,10 @@ these network requests only:
   written in the demo. The request is the one the game itself makes for such a file (it names
   the file and says "Half-Life"), with nothing about you in it. "Get missing server files" in Settings turns it off;
 - the installed version checks this repository's GitHub Releases for updates (the portable version
-  does not);
-- **Sign in through Steam** (Trainer) opens `https://steamcommunity.com/openid/login` in your own
-  browser. You sign in on Steam's page; the program never asks for, sees or keeps your password,
-  login name, Steam Guard code, cookies or session. Steam then sends your browser back to the
-  program's own address on your PC (`127.0.0.1`), and the program sends that reply (which names
-  your Steam account, as Steam gave it) back to the same Steam address once to confirm Steam
-  really sent it. No Steam Web API key is used. Only your
-  Steam ID is kept, on your PC, until you sign out. Your browser keeps that return address in its
-  history like any page you visit, and it has your Steam ID in it;
-- when you are signed in and the Trainer opens a demo you are in (or one without Steam IDs, to
-  find you in it), it reads public pages of nyc.kill-zone.net: the match list, to find the demo's
-  match (not needed for a demo downloaded here or matched before), the match pages of matches on
-  that map and day, and the player pages of the demo's match until one shows your Steam ID (your
-  name in the demo first, so usually one). Your own player page is read again when the saved copy
-  is over 30 minutes old. These requests only name page numbers: your Steam ID is compared on your
-  PC and never sent. Pages are saved and used again, also without a connection.
+  does not).
 
-Everything else, including exporting clips, the Trainer's review itself and the practice config,
-works without a connection, and so does opening a demo whose files are all on your PC.
+Everything else, including exporting clips, works without a connection, and so does opening a demo
+whose files are all on your PC.
 
 ## Build from source
 
@@ -255,11 +202,9 @@ More about how it works is in [docs/DESIGN.md](docs/DESIGN.md), and how releases
 ## FAQ
 
 **Does it start the game or touch my game files?**
-It never starts the game. It reads maps, models, sprites, sounds and settings from your
-Counter-Strike 1.6 folder. The one file it can write there is `cstrike\kz_practice.cfg`, the
-Trainer's practice config, and only after it shows you the file and you press Save. It never
-replaces a file of that name it did not write, and never touches `config.cfg`, `autoexec.cfg`,
-`userconfig.cfg` or `server.cfg`. Server files it fetches go into its own data folder.
+No. It only reads maps, models, sprites, sounds and settings from your Counter-Strike 1.6 folder.
+It never starts the game and never writes into the game folder. Server files it fetches go into
+its own data folder.
 
 **Why do I need Counter-Strike 1.6 installed?**
 The game's maps, models, sounds and HUD graphics belong to Valve and cannot be shipped with this
@@ -271,25 +216,8 @@ demos. In your own recordings, other players only appear while the server sent t
 program says when a player is "not in this demo right now" instead of guessing.
 
 **Does it upload my demos or videos anywhere?**
-No. Nothing is uploaded. The only sign-in is the Trainer's Steam sign-in, and only your Steam ID is
-kept, on your PC. Downloads from kill-zone.net only go one way, onto your PC.
-
-**Why does the Trainer need a Steam sign-in?**
-To know which player in a demo is you, by the Steam ID the demo or kill-zone.net shows for each
-player (never by name alone). It opens only your own review; there is no way to pick another
-player. That is a rule of the program, not a security wall: the code is open and the demos are
-public, so anyone can read any player's demo with other tools.
-
-**Does the Trainer use AI or need an API key?**
-No. Mistakes are found by fixed rules with their limits written in the source
-(`src/trainer/config.ts`), so the same demo always gives the same review. Every finding shows its
-numbers, small samples show how many cases a percentage is out of, and checks a demo has no data
-for are listed as "not checked" with the reason.
-
-**Does the Trainer work with my own recordings?**
-Yes. Your own recordings only have other players while the server sent them to you, and no
-enemy health, so some checks are listed as "not checked" or "checked in part" for them. HLTV demos
-from kill-zone.net have everything.
+No. Nothing is uploaded; there is no account. Downloads from kill-zone.net only go one way, onto your
+PC.
 
 **Do I need a kill-zone.net account?**
 No. The kill-zone.net tab reads the public match list of the stats site, and the demos are public

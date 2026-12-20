@@ -1,7 +1,6 @@
 // Keyboard shortcuts (docs/DESIGN.md): Space play/pause on every screen; on the Clips screen also
 // Left/Right 5 s, Shift+Left/Right kill, PgUp/PgDn round, X x-ray, H HUD, F free camera, C chase
-// camera, 1-0 watch player, Tab scoreboard (the same on the Trainer screen). The Edit screen's
-// keys are in src/edit/timeline.ts.
+// camera, 1-0 watch player, Tab scoreboard. The Edit screen's keys are in src/edit/timeline.ts.
 import type { StudioApp } from './app.ts';
 import type { CameraControl } from './cameracontrol.ts';
 import { isTyping } from './cameracontrol.ts';
@@ -14,9 +13,8 @@ export function installKeys(app: StudioApp, cams: CameraControl, playerOrder: ()
     if (document.querySelector('.vg-modal-layer')) return;
     const k = ev.key;
     let handled = true;
-    // the Edit and Export screens play the movie: only Space is shared. The Trainer shows the demo
-    // and keeps these keys (its own N and Shift+N are in src/ui/trainer.ts).
-    if (app.state.screen !== 'clips' && app.state.screen !== 'trainer' && k !== ' ') return;
+    // the other screens play the movie: only Space is shared
+    if (app.state.screen !== 'clips' && k !== ' ') return;
     switch (k) {
       case ' ':
         app.togglePlay();

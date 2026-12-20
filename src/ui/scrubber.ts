@@ -1,6 +1,5 @@
 // Time slider drawn like vgui2's Slider (dark track, tick marks, raised knob) with the watched
-// player's kills above the track and round starts below it; on the Trainer screen its findings on
-// the track. Drag to seek.
+// player's kills above the track and round starts below it. Drag to seek.
 import type { StudioApp } from '../app/app.ts';
 import { formatDuration, h } from './dom.ts';
 import { roundName } from './roundslist.ts';
@@ -9,7 +8,7 @@ const PAD = 7;
 const C = {
   bg: 'rgb(76,88,68)', track: 'rgb(31,31,31)', bright: 'rgb(136,145,128)', dark: 'rgb(40,46,34)',
   tick: 'rgb(127,140,127)', tickDim: 'rgb(98,110,90)', kill: 'rgb(216,222,211)', hs: 'rgb(255,160,0)',
-  t: 'rgba(255,64,64,0.55)', ct: 'rgba(153,204,255,0.55)', found: 'rgb(255,160,0)', foundDim: 'rgba(255,160,0,0.6)',
+  t: 'rgba(255,64,64,0.55)', ct: 'rgba(153,204,255,0.55)',
 };
 
 export class Scrubber {
@@ -55,8 +54,7 @@ export class Scrubber {
     const cw = this.el.clientWidth, ch = this.el.clientHeight;
     const dpr = window.devicePixelRatio || 1;
     const r = this.range();
-    const marks = this.app.state.screen === 'trainer' ? this.app.findingMarks : null;
-    const key = `${cw}x${ch}@${dpr}|${r?.join(',')}|${this.now().toFixed(3)}|${this.app.state.watched}|${marks ? this.app.findingMarksVersion : ''}`;
+    const key = `${cw}x${ch}@${dpr}|${r?.join(',')}|${this.now().toFixed(3)}|${this.app.state.watched}`;
     if (key === this.drawn) return;
     this.drawn = key;
     const c = this.canvas;
@@ -102,14 +100,6 @@ export class Scrubber {
           const x = Math.round(this.xOf(k.time, cw, r));
           g.fillStyle = k.headshot ? C.hs : C.kill;
           g.fillRect(x - 1, ty - 8, 2, 5);
-        }
-      }
-      // the Trainer's findings, on the track
-      if (marks) {
-        for (const m of marks) {
-          const x = Math.round(this.xOf(m.time, cw, r));
-          g.fillStyle = m.severity === 'high' ? C.found : m.severity === 'medium' ? C.foundDim : C.tickDim;
-          g.fillRect(x - 1, ty, 3, 4);
         }
       }
     }
