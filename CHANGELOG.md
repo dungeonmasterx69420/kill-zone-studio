@@ -6,14 +6,13 @@ All notable changes to this project are listed here. The format is based on
 
 ## [Unreleased]
 
-### Changed
+## [3.1.0] - 2026-12-20
 
-- The Trainer's proof overlay says "Your speed now" and labels you "you", like the rest of the
-  Trainer, instead of using your name.
+### Removed
 
-### Fixed
-
-- Drill cards cut round numbers of two digits to "Round ...".
+- The Trainer, with its Steam sign-in, kill-zone.net stats, Practice tab and practice config.
+  The program is the same as 2.0.0 again, with no sign-in. A Steam ID saved by 3.0.0 stays in
+  the data folder unused, and a `kz_practice.cfg` it wrote stays in `cstrike` until you delete it.
 
 ## [3.0.0] - 2026-12-18
 
